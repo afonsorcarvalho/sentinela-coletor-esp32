@@ -24,7 +24,7 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT)
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only
-- [ ] T13 — UI: bring-up do painel + dashboard (LVGL)
+- [ ] T13 step 3 — UI: dashboard de tiles (bloqueado: precisa de `leitura_t` da T9 e do estado de MQTT da T10)
 - [ ] T14 — UI: detalhe, diagnóstico, alarme, provisionamento
 - [ ] T15 — Loop principal, rollover, watchdog
 - [ ] T16 — Flash encryption + secure boot v2
@@ -36,6 +36,16 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-27 — **T13 steps 1 e 2** (bring-up do painel + LVGL). Painel RGB 800×480
+  a 16 MHz com framebuffer na PSRAM, touch GT911 em `0x5D`, LVGL 9.2 com
+  `lv_timer_handler` a 5 ms e label "Sentinela" centrado. Timings e mapa dos EXIO
+  do CH422G apurados no demo oficial da Waveshare e registados em
+  [docs/HARDWARE.md](docs/HARDWARE.md) §2.1 e §5 — pendências 1 e 2 fechadas.
+  **Por confirmar com olhos no ecrã:** ninguém validou a imagem nem tocou no painel;
+  a prova em console é o `lvgl flush` e o `TouchPad_ID:0x39,0x31,0x31` do GT911.
+  LVGL e `esp_lcd_touch_gt911` entram por `src/idf_component.yml`, não por
+  `lib_deps` — ver [docs/BUILD.md](docs/BUILD.md).
 
 - 2026-07-27 — **T0 Bootstrap**. `pio test -e native` PASS (1 teste); `pio run -e coletor` SUCCESS;
   upload + `[coletor] vivo` confirmado na placa, com `esp_psram: SPI SRAM memory test OK`.

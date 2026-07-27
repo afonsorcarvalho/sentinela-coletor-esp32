@@ -16,8 +16,10 @@
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lvgl.h"
 
 static const char *TAG = "ui";
 
@@ -170,16 +172,77 @@ static void pintar(uint16_t cor_rgb565) {
     free(buf);
 }
 
-static void tarefa_toque(void *arg) {
+static uint32_t agora_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels) {
+    /* Sem câmara no CI, este log é a única prova de que o LVGL desenhou. */
+    static int n;
+    if (n < 3) {
+        ESP_LOGI(TAG, "lvgl flush #%d area %d,%d-%d,%d", n, (int)area->x1, (int)area->y1,
+                 (int)area->x2, (int)area->y2);
+    }
+    n++;
+    esp_lcd_panel_draw_bitmap(painel, area->x1, area->y1, area->x2 + 1, area->y2 + 1,
+                              pixels);
+    lv_display_flush_ready(disp);
+}
+
+static void ler_toque(lv_indev_t *indev, lv_indev_data_t *dados) {
     esp_lcd_touch_point_data_t ponto;
     uint8_t n = 0;
-    while (1) {
-        if (esp_lcd_touch_read_data(toque) == ESP_OK &&
-            esp_lcd_touch_get_data(toque, &ponto, &n, 1) == ESP_OK && n > 0) {
-            ESP_LOGI(TAG, "toque x=%u y=%u forca=%u", ponto.x, ponto.y, ponto.strength);
-        }
-        vTaskDelay(pdMS_TO_TICKS(20));
+    if (esp_lcd_touch_read_data(toque) == ESP_OK &&
+        esp_lcd_touch_get_data(toque, &ponto, &n, 1) == ESP_OK && n > 0) {
+        dados->point.x = ponto.x;
+        dados->point.y = ponto.y;
+        dados->state = LV_INDEV_STATE_PRESSED;
+        ESP_LOGI(TAG, "toque x=%u y=%u forca=%u", ponto.x, ponto.y, ponto.strength);
+    } else {
+        dados->state = LV_INDEV_STATE_RELEASED;
     }
+}
+
+/* ponytail: uma tarefa só mexe no LVGL, por isso não há mutex. Quando o
+ * dashboard for actualizado de fora (Task 13 step 3) passa a precisar de um. */
+static void tarefa_lvgl(void *arg) {
+    while (1) {
+        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+static void lvgl_iniciar(void) {
+    lv_init();
+    lv_tick_set_cb(agora_ms);
+
+    lv_display_t *disp = lv_display_create(LARGURA, ALTURA);
+    lv_display_set_flush_cb(disp, descarregar);
+
+    /* Render parcial em SRAM interna: o draw_bitmap copia daqui para o
+     * framebuffer da PSRAM.
+     * ponytail: 2 x 20 linhas = 64 KB de SRAM interna. Chega para o dashboard
+     * e deixa RAM para o mbedtls do MQTT (T10). Se a UI ficar lenta, subir as
+     * linhas ou passar para render directo no framebuffer. */
+    const size_t bytes = LARGURA * 20 * sizeof(uint16_t);
+    void *b1 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    void *b2 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    ESP_ERROR_CHECK((b1 && b2) ? ESP_OK : ESP_ERR_NO_MEM);
+    lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, ler_toque);
+
+    /* Mesmo azul do teste do painel: se o ecrã ficar azul mas sem texto, o
+     * problema é o LVGL; se ficar preto, é o painel. */
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0x0000FF), 0);
+
+    lv_obj_t *rotulo = lv_label_create(lv_screen_active());
+    lv_label_set_text(rotulo, "Sentinela");
+    lv_obj_set_style_text_font(rotulo, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(rotulo, lv_color_white(), 0);
+    lv_obj_center(rotulo);
+
+    xTaskCreate(tarefa_lvgl, "lvgl", 8192, NULL, 4, NULL);
 }
 
 void ui_iniciar(void) {
@@ -188,9 +251,9 @@ void ui_iniciar(void) {
     painel_iniciar();
     toque_iniciar();
 
-    pintar(0x001F); /* azul sólido — critério de aceitação do passo 1 */
+    pintar(0x001F); /* azul sólido: prova que o painel subiu, antes do LVGL */
     exio_definir(EXIO2_LCD_BL, 1);
 
-    xTaskCreate(tarefa_toque, "toque", 4096, NULL, 4, NULL);
-    ESP_LOGI(TAG, "painel e toque prontos");
+    lvgl_iniciar();
+    ESP_LOGI(TAG, "painel, toque e LVGL prontos");
 }
