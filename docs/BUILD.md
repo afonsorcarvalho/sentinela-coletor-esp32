@@ -10,6 +10,40 @@
 
 `pio test -e native` pode correr no Git Bash — não usa a toolchain do IDF.
 
+## Estado conhecido do ambiente (2026-07-27)
+
+| | |
+|---|---|
+| PlatformIO Core | 6.1.19 (`~/.platformio/penv`) |
+| Plataforma | pioarduino 54.3.21 → ESP-IDF 5.4.2 |
+| `click` no penv | **fixado em 8.1.8** — ver abaixo |
+| Placa | COM9 (USB Serial/JTAG nativo) |
+
+Build verificado no hardware: `[coletor] vivo` a cada segundo e
+`esp_psram: SPI SRAM memory test OK`.
+
+## Armadilha: `click` >= 8.2 quebra o esptool
+
+O `tool-esptoolpy` traz esptool 5.0.0, que chama `self.type.get_metavar(None)`.
+O Click 8.2 acrescentou o parâmetro `ctx` a esse método. Com click 8.3.3 o build
+compila e linka tudo e só morre no fim, ao gerar o `.bin`:
+
+```
+TypeError: ParamType.get_metavar() missing 1 required positional argument: 'ctx'
+  esptool/cli_util.py:295
+*** [.pio\build\coletor\bootloader.bin] Error 1
+```
+
+Correção (PlatformIO 6.1.19 aceita `click>=8.0.4,<9`, então não quebra o pio):
+
+```powershell
+& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m pip install "click==8.1.8"
+```
+
+Se um dia o PlatformIO se atualizar e voltar a puxar click >= 8.2, o sintoma
+volta. A alternativa definitiva é subir o `tool-esptoolpy` para uma versão
+compatível com o click novo.
+
 ## Armadilha: nunca rodar o build no Git Bash
 
 `pio run -e coletor` chamado de dentro do Git Bash **falha, e falha mentindo**.

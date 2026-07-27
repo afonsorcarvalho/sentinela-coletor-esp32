@@ -5,7 +5,7 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- [ ] T0 — Bootstrap PlatformIO + [docs/HARDWARE.md](docs/HARDWARE.md). Levantamento feito: SD é SPI (GPIO11/12/13, CS via CH422G EXIO4), **sem conflito com o painel RGB** → condição de parada não acionada. Falta build no alvo + commit.
+- (nada)
 
 ## Pendente
 
@@ -37,4 +37,10 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
-- (nada)
+- 2026-07-27 — **T0 Bootstrap**. `pio test -e native` PASS (1 teste); `pio run -e coletor` SUCCESS;
+  upload + `[coletor] vivo` confirmado na placa, com `esp_psram: SPI SRAM memory test OK`.
+  Levantamento em [docs/HARDWARE.md](docs/HARDWARE.md): microSD é SPI (GPIO11/12/13, CS via
+  CH422G EXIO4), **sem conflito com o painel RGB** → condição de parada do plano não acionada.
+  Duas armadilhas de ambiente resolvidas e registadas em [docs/BUILD.md](docs/BUILD.md):
+  build não pode correr no Git Bash (MSYS quebra o `idf_tools.py` em silêncio) e `click` teve
+  de ser fixado em 8.1.8 (8.2+ quebra o esptool).

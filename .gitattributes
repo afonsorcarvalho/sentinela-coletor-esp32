@@ -1,0 +1,7 @@
+# LF sempre. Do Task 1 em diante o repositorio guarda golden files gerados pelo
+# Python de referencia, comparados byte a byte com o que o firmware escreve.
+# Se o git converter para CRLF no checkout, o hash muda e o teste falha por um
+# motivo que nao tem nada a ver com o codigo.
+* text=auto eol=lf
+*.txt -text
+*.parcial -text
