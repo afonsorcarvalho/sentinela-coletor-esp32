@@ -190,7 +190,14 @@ static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixe
 static void ler_toque(lv_indev_t *indev, lv_indev_data_t *dados) {
     esp_lcd_touch_point_data_t ponto;
     uint8_t n = 0;
-    if (esp_lcd_touch_read_data(toque) == ESP_OK &&
+    esp_err_t erro = esp_lcd_touch_read_data(toque);
+    /* Sem isto, "GT911 mudo" e "ninguém tocou" dão o mesmo silêncio no console. */
+    static int primeira = 1;
+    if (primeira) {
+        primeira = 0;
+        ESP_LOGI(TAG, "gt911 primeira leitura: %s", esp_err_to_name(erro));
+    }
+    if (erro == ESP_OK &&
         esp_lcd_touch_get_data(toque, &ponto, &n, 1) == ESP_OK && n > 0) {
         dados->point.x = ponto.x;
         dados->point.y = ponto.y;
