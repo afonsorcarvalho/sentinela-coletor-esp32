@@ -42,8 +42,11 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
   `lv_timer_handler` a 5 ms e label "Sentinela" centrado. Timings e mapa dos EXIO
   do CH422G apurados no demo oficial da Waveshare e registados em
   [docs/HARDWARE.md](docs/HARDWARE.md) §2.1 e §5 — pendências 1 e 2 fechadas.
-  **Por confirmar com olhos no ecrã:** ninguém validou a imagem nem tocou no painel;
-  a prova em console é o `lvgl flush` e o `TouchPad_ID:0x39,0x31,0x31` do GT911.
+  **Confirmado no hardware pelo Afonso:** fundo azul e label "Sentinela" centrado
+  visíveis no ecrã; toque a responder, com um arrasto capturado na série
+  (`x=137→717` monotónico enquanto `y=173→99`). Eixos não trocados — x passa de 480,
+  y nunca passa. Espelhamento não verificado: exigiria tocar num canto conhecido,
+  e é irrelevante porque o hit-testing fica com o LVGL.
   LVGL e `esp_lcd_touch_gt911` entram por `src/idf_component.yml`, não por
   `lib_deps` — ver [docs/BUILD.md](docs/BUILD.md).
 
