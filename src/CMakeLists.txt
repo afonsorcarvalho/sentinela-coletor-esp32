@@ -1,6 +1,8 @@
-# This file was automatically generated for projects
-# without default 'CMakeLists.txt' file.
+# Glob só de .c: src/ é o componente "main" e passou a ter idf_component.yml,
+# que o CMake não sabe compilar.
 
-FILE(GLOB_RECURSE app_sources ${CMAKE_SOURCE_DIR}/src/*.*)
+FILE(GLOB_RECURSE app_sources ${CMAKE_SOURCE_DIR}/src/*.c)
 
-idf_component_register(SRCS ${app_sources})
+idf_component_register(SRCS ${app_sources}
+                       INCLUDE_DIRS "."
+                       REQUIRES esp_lcd driver)

@@ -47,13 +47,43 @@ qualificação térmica própria. Registrar como risco de projeto.
 | | | G7 | 21 | | |
 
 - Resolução **800×480**, IPS, 65K cores (RGB565: 5R+6G+5B = 16 linhas de dados).
-- **PCLK 21 MHz** é o valor de referência da wiki (benchmark LVGL: 26 fps single-core,
-  41 fps de interface). Demais parâmetros de timing (front/back porch, pulse width):
-  **NÃO CONFIRMADO na wiki** — extrair do demo `08_DrawColorBar` / `09_lvgl_Porting`
-  ou do `esp_lcd_panel_rgb` config do exemplo oficial.
+- Driver do painel: **ST7262** (datasheet na seção *Resources* da wiki).
+
+### 2.1 Timings — CONFIRMADOS
+
+**Fonte:** demo oficial ESP-IDF da Waveshare,
+`ESP32-S3-Touch-LCD-4.3B-BOX-Demo/ESP-IDF/08_lvgl_Porting/main/waveshare_rgb_lcd_port.c`,
+linhas 78–135 (struct `esp_lcd_rgb_panel_config_t`) e
+`.../main/waveshare_rgb_lcd_port.h`, linhas 33–68.
+Download: <https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-4.3B/ESP32-S3-Touch-LCD-4.3B-BOX-Demo.zip>
+(link na seção *Resources* da wiki).
+
+| Parâmetro | Valor | Onde |
+|---|---|---|
+| `pclk_hz` | **16 MHz** | `waveshare_rgb_lcd_port.h:36` (ramo `#else`, 800×480) |
+| `h_res` / `v_res` | 800 / 480 | `lvgl_port.h:31-32` |
+| `hsync_pulse_width` | **4** | `waveshare_rgb_lcd_port.c:92` |
+| `hsync_back_porch` | **8** | `waveshare_rgb_lcd_port.c:93` |
+| `hsync_front_porch` | **8** | `waveshare_rgb_lcd_port.c:94` |
+| `vsync_pulse_width` | **4** | `waveshare_rgb_lcd_port.c:95` |
+| `vsync_back_porch` | **8** | `waveshare_rgb_lcd_port.c:96` |
+| `vsync_front_porch` | **8** | `waveshare_rgb_lcd_port.c:97` |
+| `flags.pclk_active_neg` | **1** (dados válidos na borda de descida) | `waveshare_rgb_lcd_port.c:100` |
+| `data_width` / `bits_per_pixel` | 16 / 16 | `waveshare_rgb_lcd_port.h:40-41` |
+| `disp_gpio_num` | **-1** (não há GPIO de DISP) | `waveshare_rgb_lcd_port.h:43` |
+| `flags.fb_in_psram` | 1 | `waveshare_rgb_lcd_port.c:133` |
+| bounce buffer | `h_res × 10` px (2× 16 KB em SRAM interna) | `waveshare_rgb_lcd_port.h:42` + `Kconfig.projbuild:6` |
+
+> **Os 21 MHz da wiki são do modelo 1024×600, não deste.** O `#if ESP_PANEL_USE_1024_600_LCD`
+> em `waveshare_rgb_lcd_port.h:33-37` usa 21 MHz só nesse ramo; o 800×480 usa 16 MHz.
+> O benchmark LVGL de 26/41 fps citado na wiki foi medido no painel de 21 MHz.
+
+**Ordem das linhas de dados** (`data_gpio_nums[0..15]`, `waveshare_rgb_lcd_port.h:48-63`):
+`14, 38, 18, 17, 10, 39, 0, 45, 48, 47, 21, 1, 2, 42, 41, 40`
+— ou seja B3..B7, G2..G7, R3..R7. Bate com a tabela acima.
+
 - Backlight/`DISP`: **não é GPIO** — é `EXIO2` do expansor CH422G.
-- `LCD_RST`: citado no texto dos demos, mas **sem número de EXIO na tabela**.
-  NÃO CONFIRMADO — conferir no demo `05_IO_Test`.
+- `LCD_RST`: é **`EXIO3`** do CH422G — confirmado, ver §5.
 
 GPIOs ocupados pelo painel: `0,1,2,3,5,7,10,14,17,18,21,38,39,40,41,42,45,46,47,48`.
 
@@ -69,8 +99,15 @@ GPIOs ocupados pelo painel: `0,1,2,3,5,7,10,14,17,18,21,38,39,40,41,42,45,46,47,
 | TP_RST | CH422G **EXIO1** |
 
 Controlador **GT911** (capacitivo, 5 pontos, com interrupção). Endereço I2C: a
-varredura publicada na wiki mostra **`0x5D`** ocupado (o GT911 usa 0x5D ou 0x14
-conforme o nível do RST no boot).
+varredura publicada na wiki mostra **`0x5D`** ocupado.
+
+**Como o endereço é escolhido** (confirmado em `waveshare_rgb_lcd_port.c:40-69`):
+o GT911 lê o nível do pino **INT** na subida do **RST**. O demo põe GPIO4 como
+**saída em nível 0** antes de soltar `TP_RST` (EXIO1) → endereço **`0x5D`**.
+Se GPIO4 estiver alto nesse instante o chip responde em `0x14`.
+Consequência: GPIO4 só pode virar entrada de interrupção **depois** do reset —
+o demo nem faz isso, lê o touch por polling (`int_gpio_num = -1`,
+`waveshare_rgb_lcd_port.c:163`).
 
 ---
 
@@ -92,15 +129,43 @@ qualquer periférico externo tem de evitar essa faixa.
 
 ## 5. Expansor CH422G — o que ele controla
 
-| Pino | Função |
-|---|---|
-| EXIO0 | DI0 — entrada digital isolada 0 |
-| EXIO1 | TP_RST — reset do touch |
-| EXIO2 | DISP — enable do backlight do LCD |
-| EXIO4 | **SD_CS** — chip select do cartão TF, **ativo em nível baixo** |
-| EXIO5 | DI1 — entrada digital isolada 1 |
-| OD0 / OD1 | DO0 / DO1 — saídas digitais isoladas |
-| EXIO3 | NÃO CONFIRMADO (provável LCD_RST — verificar no `05_IO_Test`) |
+**Fonte:** `ESP32-S3-Touch-LCD-4.3B-BOX-Demo/ESP-IDF/05_IO_Test/lib/CH422G/CH422G.h`,
+linhas 60–68 (mapa dos IO) e 41–58 (protocolo). Mesmo zip da §2.1.
+
+| Pino | Máscara | Função | Fonte |
+|---|---|---|---|
+| EXIO0 | `0x01` | DI0 — entrada digital isolada 0 | `CH422G.h:60` |
+| EXIO1 | `0x02` | TP_RST — reset do touch | `CH422G.h:61` |
+| EXIO2 | `0x04` | DISP — enable do backlight do LCD | `CH422G.h:62` |
+| EXIO3 | `0x08` | **LCD_RST — reset do painel** (confirmado) | `CH422G.h:63` |
+| EXIO4 | `0x10` | **SD_CS** — chip select do TF, **ativo em nível baixo** | `CH422G.h:64` |
+| EXIO5 | `0x20` | DI1 — entrada digital isolada 1 | `CH422G.h:65` |
+| EXIO6/7 | `0x40`/`0x80` | sem função na placa | `CH422G.h:66-67` |
+| OD0 / OD1 | — | DO0 / DO1 — saídas digitais isoladas (comando `0x23`) | `CH422G.h:52-56` |
+
+**`USB_SEL` não existe no 4.3B.** O texto da wiki que o cita é do demo Arduino
+do modelo **4.3** (sem "B"); o `CH422G.h` do 4.3B não tem esse pino.
+
+### 5.1 Protocolo do CH422G — não tem registrador
+
+O chip **não usa endereço de escravo + registrador**: o endereço I2C **é** o comando
+(`CH422G.h:31-38`). Cada operação é uma escrita de 1 byte para o "endereço" certo:
+
+| "Endereço" | Operação | Byte de dados |
+|---|---|---|
+| `0x24` | modo | `0x01` IO_OE (IO0..7 como saída), `0x02` A_SCAN, `0x04` OD_EN, `0x08` SLEEP |
+| `0x38` | escreve saídas IO0..IO7 | bitmap das máscaras acima |
+| `0x26` | lê estado dos IO | (leitura) |
+| `0x23` | escreve saídas OC0..OC3 | `0x01`..`0x08` |
+
+**Armadilha:** `0x24 <- 0x01` põe **os oito** IO em saída de uma vez. Com isso o
+firmware passa a *acionar* DI0/DI1 em vez de os ler. O demo da Waveshare faz
+exatamente isso para subir o LCD. Quando a Task de IO isolado precisar ler DI0/DI1,
+tem de alternar o modo — e o LCD_RST/backlight ficam em aberto durante essa janela.
+
+**Sequência de bring-up usada pela Waveshare** (`waveshare_rgb_lcd_port.c:55-69, 193-216`):
+`0x24 <- 0x01`; `0x38 <- 0x2C` (TP_RST baixo); 100 ms; `0x38 <- 0x2E` (TP_RST alto);
+200 ms; e no fim `0x38 <- 0x1E` para ligar o backlight (`0x1A` desliga).
 
 ---
 
@@ -219,7 +284,8 @@ os que saem nos terminais de 3.5 mm (I2C externo) e o IO isolado via CH422G.
 
 ## 13. Pendências (`NÃO CONFIRMADO`)
 
-1. Timings completos do painel RGB (porches, pulse width) — extrair do demo oficial.
-2. EXIO de `LCD_RST` e de `USB_SEL`.
-3. Chip transceptor do RS-485 e se o barramento é isolado — ler esquemático.
-4. Deriva do PCF85063 — ler datasheet.
+1. Chip transceptor do RS-485 e se o barramento é isolado — ler esquemático.
+2. Deriva do PCF85063 — ler datasheet.
+
+Resolvidas na Task 13: timings do painel RGB (§2.1) e `LCD_RST` = EXIO3 (§5).
+`USB_SEL` não existe nesta placa (§5).
