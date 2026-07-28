@@ -6,4 +6,5 @@ FILE(GLOB_RECURSE app_sources ${CMAKE_SOURCE_DIR}/src/*.c)
 idf_component_register(SRCS ${app_sources}
                        INCLUDE_DIRS "."
                        REQUIRES esp_lcd driver esp_timer nvs_flash esp32_screen_dump
-                                fatfs sdmmc esp_driver_sdspi)
+                                fatfs sdmmc esp_driver_sdspi
+                                esp_wifi esp_netif esp_event lwip)

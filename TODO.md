@@ -63,10 +63,17 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
   Apanhado em `docs/capturas/t9-voltou-22s.png` (primeira tentativa, sobrescrita):
   rodape `3/3` com o conteudo da pagina 2. Estabiliza sozinho e nao e regressao da
   Task 9. Se incomodar, mover o `ui_mostrar_pagina` para o `ao_mudar_pagina`.
-- [ ] **Tela de configuracao nao aplica nada.** `ui_config.c` mostra e aceita SSID,
-  senha WiFi, host/porta do broker, `coletor_id` e credencial FTP, mas so o PIN
-  persiste. Ligar os campos ao agente de configuracao (T11) quando ele existir; ate
-  la a tela diz por escrito que se perdem ao reiniciar.
+- [ ] **Tela de configuracao aplica WiFi e PIN, o resto ainda nao.** Desde
+  2026-07-28 o SSID e a senha persistem em NVS (`wifi_ssid` / `wifi_senha`) e o
+  botao "Gravar WiFi" grava-os; o WiFi furou a fila da T11 porque sem rede nao ha
+  broker nem hora por NTP. Falta ligar host/porta do broker, `coletor_id` e
+  credencial FTP ao agente de configuracao (T11). O aviso no ecra diz quais
+  gravam e quais nao.
+- [ ] **O WiFi so liga no reinicio seguinte a gravacao.** `wifi_iniciar()` corre
+  uma vez no arranque e le o NVS ai. Gravar credenciais novas com o aparelho a
+  correr nao reconecta — o ecra diz isso por escrito, mas em campo obriga a um
+  reinicio que o tecnico pode nao esperar. Reconectar sem reiniciar quando a T11
+  existir, que e quem vai receber config em runtime de qualquer maneira.
 - [ ] **QR e fingerprint da chave publica sao de exemplo.** `PEM_EXEMPLO` /
   `FINGERPRINT_EXEMPLO` em `ui_config.c`, marcados como exemplo no ecra e no codigo.
   Trocar pela pubkey real quando o assinador (T7) existir.

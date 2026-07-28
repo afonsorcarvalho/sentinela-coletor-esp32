@@ -13,11 +13,15 @@
  * fica destrancada depois da primeira visita nao esta protegida por PIN nenhum,
  * esta protegida pela sorte de ninguem passar por ali a seguir.
  *
- * O QUE PERSISTE: so o PIN, em NVS ("coletor"/"pin_ui"). Os restantes campos
- * sao aceites e mostrados, mas NAO sao aplicados nem gravados — quem os consome
- * e o agente de configuracao (T11 do plano do firmware), que ainda nao existe.
- * A tela diz isso por escrito, porque um tecnico que confie num campo que nao
- * grava perde uma viagem.
+ * O QUE PERSISTE: o PIN ("coletor"/"pin_ui") e as credenciais de WiFi
+ * ("wifi_ssid" e "wifi_senha"). Os restantes campos sao aceites e mostrados mas
+ * NAO sao aplicados nem gravados — quem os consome e o agente de configuracao
+ * (T11 do plano do firmware), que ainda nao existe. A tela diz isso por escrito,
+ * porque um tecnico que confie num campo que nao grava perde uma viagem.
+ *
+ * O WiFi furou a fila da T11 porque e o no de que tudo o resto depende: sem
+ * rede nao ha broker, nao ha hora por NTP, e o proprio agente de configuracao
+ * nao teria por onde chegar.
  */
 #include <string.h>
 
@@ -31,6 +35,8 @@
 
 #define NVS_NAMESPACE "coletor"
 #define NVS_CHAVE_PIN "pin_ui"
+#define NVS_CHAVE_SSID "wifi_ssid"
+#define NVS_CHAVE_SENHA "wifi_senha"
 #define PIN_FABRICA "0000"
 #define PIN_DIGITOS 4
 
@@ -68,6 +74,7 @@ static lv_obj_t *rot_pin_mascara, *rot_pin_erro, *rot_pin_fabrica;
 static lv_obj_t *campos, *teclado, *bt_chave;
 static lv_obj_t *ta_ssid, *ta_senha_wifi, *ta_broker, *ta_porta, *ta_coletor_id,
     *ta_ftp_user, *ta_ftp_senha, *ta_pin_novo;
+static lv_obj_t *rot_wifi_gravado;
 static lv_obj_t *rot_pin_gravado;
 
 /* Nunca sai daqui: nao vai a log, nao vai a serial, nao vai ao ecra. */
@@ -252,6 +259,39 @@ static void ao_gravar_pin(lv_event_t *ev) {
     teclado_esconder();
 }
 
+/*
+ * O WiFi grava aqui e nao espera pela T11: sem rede nao ha broker, nem hora por
+ * NTP, nem forma de o agente de configuracao chegar sequer ao aparelho. E o no
+ * que tem de ser desatado primeiro, e a senha nunca passa pelo repositorio —
+ * entra pelo painel, como no provisionamento real.
+ */
+static int wifi_gravar(const char *ssid, const char *senha) {
+    nvs_garantir();
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return 0;
+    esp_err_t e = nvs_set_str(h, NVS_CHAVE_SSID, ssid);
+    if (e == ESP_OK) e = nvs_set_str(h, NVS_CHAVE_SENHA, senha);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static void ao_gravar_wifi(lv_event_t *ev) {
+    (void)ev;
+    const char *ssid = lv_textarea_get_text(ta_ssid);
+    if (strlen(ssid) == 0) {
+        lv_label_set_text(rot_wifi_gravado, "WiFi: o SSID nao pode ficar vazio");
+        lv_obj_set_style_text_color(rot_wifi_gravado, lv_color_hex(COR_ALARME), 0);
+    } else if (wifi_gravar(ssid, lv_textarea_get_text(ta_senha_wifi))) {
+        lv_label_set_text(rot_wifi_gravado, "WiFi gravado. Reiniciar para ligar.");
+        lv_obj_set_style_text_color(rot_wifi_gravado, lv_color_hex(COR_OK), 0);
+    } else {
+        lv_label_set_text(rot_wifi_gravado, "WiFi: falha a gravar no NVS");
+        lv_obj_set_style_text_color(rot_wifi_gravado, lv_color_hex(COR_ALARME), 0);
+    }
+    teclado_esconder();
+}
+
 static void ao_tocar_chave(lv_event_t *ev) {
     (void)ev;
     teclado_esconder();
@@ -406,6 +446,21 @@ static void montar_fase_campos(void) {
 
     ta_ssid = celula(campos, "SSID do WiFi", "rede-tecnica", 0);
     ta_senha_wifi = celula(campos, "Senha do WiFi", "", 1);
+    /* Mostrar o SSID ja gravado: sem isto o tecnico nao distingue "nunca foi
+     * configurado" de "esta configurado e a rede e que caiu". A senha nao volta
+     * a aparecer, nem mascarada — quem a quiser trocar escreve-a de novo. */
+    {
+        nvs_garantir();
+        nvs_handle_t h;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            char lido[64];
+            size_t n = sizeof lido;
+            if (nvs_get_str(h, NVS_CHAVE_SSID, lido, &n) == ESP_OK && lido[0]) {
+                lv_textarea_set_text(ta_ssid, lido);
+            }
+            nvs_close(h);
+        }
+    }
     ta_broker = celula(campos, "Broker MQTT (host)", "192.168.1.10", 0);
     ta_porta = celula(campos, "Broker MQTT (porta)", "1883", 0);
     ta_coletor_id = celula(campos, "coletor_id", "COL-TEST-01", 0);
@@ -428,13 +483,23 @@ static void montar_fase_campos(void) {
     rot_pin_gravado = ui_rotulo(linha, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
     lv_obj_align(rot_pin_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
 
+    lv_obj_t *linha_wifi = lv_obj_create(campos);
+    lv_obj_set_size(linha_wifi, LARG_CELULA, 58);
+    lv_obj_set_style_bg_opa(linha_wifi, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(linha_wifi, 0, 0);
+    lv_obj_set_style_pad_all(linha_wifi, 0, 0);
+    lv_obj_clear_flag(linha_wifi, LV_OBJ_FLAG_SCROLLABLE);
+    botao(linha_wifi, "Gravar WiFi", 170, ao_gravar_wifi);
+    rot_wifi_gravado = ui_rotulo(linha_wifi, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_wifi_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
+
     /* Duas linhas, nao quatro: o que sobra da grelha sao ~46 px, e a versao
      * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso de
      * "isto nao grava" cortado a meio e pior do que nenhum. */
     lv_obj_t *nota = ui_rotulo(
         campos,
-        "So o PIN e gravado. SSID, senha, broker, coletor_id e credencial FTP\n"
-        "NAO sao aplicados nem guardados (falta a T11): perdem-se ao reiniciar.",
+        "Gravam: PIN e WiFi (o WiFi so liga no reinicio seguinte).\n"
+        "Broker, coletor_id e credencial FTP NAO gravam ainda (falta a T11).",
         &lv_font_montserrat_16, COR_ALARME);
     lv_obj_set_width(nota, 760);
 

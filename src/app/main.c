@@ -4,6 +4,8 @@
 #include "esp_log.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "rede/relogio.h"
+#include "rede/wifi.h"
 #include "screen_dump.h"
 #include "touch_inject.h"
 #include "ui/ui.h"
@@ -30,6 +32,13 @@ void app_main(void) {
                                    "coletor arrancou");
     } else {
         ESP_LOGW(TAG, "sem cartao SD: as leituras nao serao gravadas");
+    }
+
+    /* Rede e hora antes da coleta, mas sem a bloquear: se o AP estiver em baixo
+     * o coletor tem de arrancar e medir na mesma. O que nao pode acontecer e
+     * gravar prova sem hora, e disso trata o relogio_valido(). */
+    if (wifi_iniciar() == 0) {
+        relogio_iniciar();
     }
 
     coleta_iniciar();

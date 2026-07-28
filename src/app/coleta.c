@@ -15,6 +15,8 @@
 #include "alarme/detector.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "rede/relogio.h"
+#include "rede/wifi.h"
 #include "medicao/leitor.h"
 #include "ui/ui.h"
 
@@ -182,12 +184,15 @@ static void tarefa_coleta(void *arg) {
         leitor_estatistica(ENDERECO, &respondendo, &erros, &latencia);
         ui_diag_atualizar(ENDERECO, respondendo, erros, latencia);
 
-        /* WiFi/MQTT/hora ainda nao tem fonte (T10, T15). Mostrar zero e o estado
-         * verdadeiro: nao ha rede configurada nem relogio sincronizado. O SD ja
-         * tem. */
+        /* MQTT ainda nao tem fonte (T10); os outros tres ja tem. */
         unsigned long sd_livre = 0;
         armazenamento_espaco_kb(&sd_livre, NULL);
-        ui_atualizar_status(0, 0, sd_livre, "--:--:--");
+        char hora[16];
+        relogio_hora_curta(hora, sizeof hora);
+        ui_atualizar_status(wifi_ligado(), 0, sd_livre, hora);
+
+        ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), 0, "sem cliente MQTT (T10)",
+                               sd_livre, "", 0, relogio_fonte());
 
         vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));
     }
