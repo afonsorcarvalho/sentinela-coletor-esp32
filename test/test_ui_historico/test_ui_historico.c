@@ -218,6 +218,53 @@ void test_limpar_zera_tudo_incluindo_o_total(void) {
     TEST_ASSERT_NULL(ui_hist_ver(0));
 }
 
+void test_duracao_de_episodio_fechado(void) {
+    char buf[16];
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:00", 0);
+    ui_hist_fechar("CAM-01", "14:21:00", 18U * 60U * 1000U);
+
+    ui_hist_duracao(ui_hist_ver(0), 0, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("18 min", buf);
+}
+
+/* Em curso conta ate agora, nao ate um saida_ms que ainda nao existe. */
+void test_duracao_em_curso_conta_ate_agora(void) {
+    char buf[16];
+    ui_hist_abrir("AMB-02", "acima", "28/07", "08:55:00", 1000);
+
+    ui_hist_duracao(ui_hist_ver(0), 1000 + 12U * 60U * 1000U, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("12 min", buf);
+}
+
+/* Menos de um minuto nao pode ser "0 min": um alarme que existiu nao pode
+ * mostrar-se como se nao tivesse durado nada. */
+void test_duracao_abaixo_de_um_minuto(void) {
+    char buf[16];
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:00", 0);
+    ui_hist_fechar("CAM-01", "14:03:30", 30000);
+
+    ui_hist_duracao(ui_hist_ver(0), 0, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("< 1 min", buf);
+}
+
+void test_duracao_passa_a_horas(void) {
+    char buf[16];
+    ui_hist_abrir("CAM-01", "acima", "28/07", "10:00:00", 0);
+    ui_hist_fechar("CAM-01", "12:05:00", 125U * 60U * 1000U);
+
+    ui_hist_duracao(ui_hist_ver(0), 0, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("2 h 05", buf);
+}
+
+/* Episodio nulo tem de deixar o buffer VAZIO, nao intacto: quem chama passa o
+ * resultado directo ao lv_table, e uma pilha por inicializar seria desenhada
+ * como texto ate ao primeiro NUL. */
+void test_duracao_de_nulo_esvazia_o_buffer(void) {
+    char buf[16] = "lixo";
+    ui_hist_duracao(NULL, 0, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("", buf);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abrir_cria_episodio_em_curso);
@@ -238,5 +285,10 @@ int main(void) {
     RUN_TEST(test_anel_cheio_guarda_os_ultimos_e_conta_todos);
     RUN_TEST(test_ver_fora_do_alcance_devolve_nulo);
     RUN_TEST(test_limpar_zera_tudo_incluindo_o_total);
+    RUN_TEST(test_duracao_de_episodio_fechado);
+    RUN_TEST(test_duracao_em_curso_conta_ate_agora);
+    RUN_TEST(test_duracao_abaixo_de_um_minuto);
+    RUN_TEST(test_duracao_passa_a_horas);
+    RUN_TEST(test_duracao_de_nulo_esvazia_o_buffer);
     return UNITY_END();
 }
