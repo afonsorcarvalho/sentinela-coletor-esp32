@@ -52,4 +52,15 @@ void ui_dashboard_reconstruir(void);
 void ui_dashboard_marcar_sujo(void);
 void ui_dashboard_aplicar_pendente(void);
 void ui_dashboard_refletir(ui_sensor_t *s);
+/* Salta para a pagina de um sensor e segura la. Existe para o alarme da Task 5
+ * (U7 do spec) — ainda ninguem chama. */
+void ui_dashboard_ir_para_sensor(const char *sensor_id);
+/* O rodape vive no ui.c; quem sabe em que pagina esta e o dashboard. */
+void ui_mostrar_pagina(size_t atual, size_t total);
 extern int ui_densidade;
+
+/* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e
+ * quem os aplica; o ui.c le o ui_retoma_s no ui_movimento_permitido. */
+extern unsigned ui_rotacao_s;
+extern unsigned ui_retoma_s;
+extern unsigned ui_esteira_px_s;

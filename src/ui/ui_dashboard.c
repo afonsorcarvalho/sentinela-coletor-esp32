@@ -16,10 +16,18 @@
 
 int ui_densidade = 4;
 
+unsigned ui_rotacao_s = 8;
+unsigned ui_retoma_s = 15;
+unsigned ui_esteira_px_s = 32;
+
 static lv_obj_t *paginador;   /* lv_tileview: uma coluna por pagina */
 static lv_obj_t *paginas[UI_MAX_SENSORES];
 static size_t n_paginas;
 static bool grade_suja;
+
+static lv_timer_t *timer_carrossel;
+static size_t pagina_atual;
+static uint32_t segurar_ate_ms;   /* alarme segura a pagina por um tempo */
 
 static const lv_font_t *fonte_do_valor(int densidade) {
     switch (ui_calc_densidade_valida(densidade)) {
@@ -69,6 +77,64 @@ void ui_dashboard_aplicar_pendente(void) {
     ui_dashboard_reconstruir();
 }
 
+/* ------------------------------------------------------------- carrossel --- */
+
+static void ir_para_pagina(size_t p) {
+    if (p >= n_paginas) return;
+    pagina_atual = p;
+    lv_tileview_set_tile_by_index(paginador, (uint32_t)p, 0, LV_ANIM_ON);
+    ui_mostrar_pagina(pagina_atual, n_paginas);
+}
+
+/* O tileview so avisa no fim do scroll. Sem isto, um deslize do dedo deixava o
+ * rodape a mentir e a proxima batida do carrossel saltava a partir da pagina
+ * errada. */
+static void ao_mudar_pagina(lv_event_t *ev) {
+    lv_obj_t *ativa = lv_tileview_get_tile_active(lv_event_get_target(ev));
+    for (size_t p = 0; p < n_paginas; p++) {
+        if (paginas[p] == ativa) {
+            pagina_atual = p;
+            break;
+        }
+    }
+    ui_mostrar_pagina(pagina_atual, n_paginas);
+}
+
+static void ao_bater_carrossel(lv_timer_t *t) {
+    (void)t;
+    /* Uma pagina so nao roda: movimento sem motivo distrai. */
+    if (n_paginas < 2) return;
+    if (ui_rotacao_s == 0) return;
+    if (!ui_movimento_permitido()) return;
+    if (ui_agora_ms() < segurar_ate_ms) return;
+    ir_para_pagina((pagina_atual + 1) % n_paginas);
+}
+
+void ui_dashboard_ir_para_sensor(const char *sensor_id) {
+    for (size_t i = 0; i < ui_n_sensores; i++) {
+        if (strcmp(ui_sensores[i].sensor_id, sensor_id) == 0) {
+            ir_para_pagina(ui_calc_pagina_do_indice(i, ui_densidade));
+            /* Segura, mas nao para sempre: enquanto o reconhecimento nao
+             * existir, ficar preso aqui esconderia os outros 11 sensores.
+             * O alarme continua visivel na coluna depois de o carrossel
+             * seguir em frente — e para isso que a coluna existe. */
+            segurar_ate_ms = ui_agora_ms() + ui_retoma_s * 1000;
+            return;
+        }
+    }
+}
+
+void ui_definir_ritmo(unsigned rotacao_s, unsigned retoma_s, unsigned esteira_px_s) {
+    ui_lock();
+    ui_rotacao_s = rotacao_s;
+    ui_retoma_s = retoma_s;
+    ui_esteira_px_s = esteira_px_s;
+    if (timer_carrossel) {
+        lv_timer_set_period(timer_carrossel, (rotacao_s ? rotacao_s : 8) * 1000);
+    }
+    ui_unlock();
+}
+
 void ui_dashboard_criar(lv_obj_t *pai) {
     paginador = lv_tileview_create(pai);
     lv_obj_set_size(paginador, lv_pct(100), lv_pct(100));
@@ -79,7 +145,9 @@ void ui_dashboard_criar(lv_obj_t *pai) {
      * era. Quem indica a pagina e o rodape; duas indicacoes a dizer o mesmo em
      * sitios diferentes so confundem. */
     lv_obj_set_scrollbar_mode(paginador, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(paginador, ao_mudar_pagina, LV_EVENT_VALUE_CHANGED, NULL);
     ui_dashboard_reconstruir();
+    timer_carrossel = lv_timer_create(ao_bater_carrossel, ui_rotacao_s * 1000, NULL);
 }
 
 /* Chamada quando muda a densidade ou entra/sai um sensor. Refaz a grade toda:
@@ -100,6 +168,10 @@ void ui_dashboard_reconstruir(void) {
     int alt = (ALTURA_CONTEUDO - gap * (linhas + 1)) / linhas;
 
     n_paginas = ui_calc_paginas(ui_n_sensores, d);
+    /* O lv_obj_clean poe o scroll de volta a zero — a pagina corrente tem de
+     * acompanhar, senao o carrossel continua a contar do sitio que ja nao ha. */
+    pagina_atual = 0;
+    ui_mostrar_pagina(pagina_atual, n_paginas);
 
     for (size_t p = 0; p < n_paginas; p++) {
         paginas[p] = lv_tileview_add_tile(paginador, (uint8_t)p, 0, LV_DIR_HOR);

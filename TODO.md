@@ -48,6 +48,22 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 4** — carrossel e congelamento ao toque ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  Timer de 8 s no `ui_dashboard.c`, indicador `n/m` no rodapé, `ui_definir_ritmo`
+  e `ui_dashboard_ir_para_sensor` (para a Task 5 usar). **Step 0 feito:**
+  `ui_movimento_permitido()` passou a tratar `ultimo_toque_ms == 0` como "nunca
+  ninguém tocou" (bloqueava o carrossel nos primeiros 15 s de boot) e o
+  `RETOMA_MS` hardcoded deu lugar a `ui_retoma_s`.
+  **Verificado por captura:** 7,2 s de uptime → `1/3` (CAM-01..04); 12,4 s →
+  `2/3` (CAM-05, CAM-06, AMB-01, AMB-02) — arranca sem esperar os 15 s. Ciclo
+  `3/3 → 1/3` confirma o wrap. Com densidade 12 há uma página só: sem indicador
+  e sem rodar em 20 s. PNG em `docs/capturas/t4-*.png`.
+  **Falta a confirmação do Afonso:** o congelamento ao toque (não há dedos aqui).
+  **Desvio ao plano:** o plano definia `ui_retoma_s` no `ui.c` (Step 0) e no
+  `ui_dashboard.c` (Step 2) — duas definições, erro de link. Ficou no
+  `ui_dashboard.c`. E o rodapé esconde o indicador com uma página só, como o
+  spec §4 manda; o plano só mandava escrever `1/1`.
+
 - 2026-07-28 — **screen-dump Tasks C1/C2/C3** ([plano](docs/superpowers/plans/2026-07-28-esp32-screen-dump.md)).
   `components/esp32_screen_dump/` (lê o framebuffer RGB, envia binário cru pelo
   USB Serial/JTAG com CRC32), `tools/snap.py` (recebe e grava PNG), e a ligação

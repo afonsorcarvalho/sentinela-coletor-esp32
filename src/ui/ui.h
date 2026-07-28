@@ -35,4 +35,8 @@ void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unida
                           int tem_max, double limite_max);
 
 void ui_definir_densidade(int tiles_por_pagina);
+
+/* rotacao_s a 0 desliga o carrossel; esteira_px_s so tem efeito na Task 5. */
+void ui_definir_ritmo(unsigned rotacao_s, unsigned retoma_s, unsigned esteira_px_s);
+
 void ui_mock_iniciar(void);

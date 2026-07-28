@@ -276,7 +276,7 @@ size_t ui_n_sensores;
  * tela chama outra já com o lock tomado. */
 static SemaphoreHandle_t trava;
 static lv_obj_t *conteudo;
-static lv_obj_t *rot_wifi, *rot_mqtt, *rot_sd, *rot_hora;
+static lv_obj_t *rot_wifi, *rot_mqtt, *rot_sd, *rot_hora, *rot_pagina;
 static uint32_t ultimo_toque_ms;
 
 void ui_lock(void) { xSemaphoreTakeRecursive(trava, portMAX_DELAY); }
@@ -291,11 +291,17 @@ lv_obj_t *ui_camada_conteudo(void) { return conteudo; }
 
 void ui_marcar_toque(void) { ultimo_toque_ms = ui_agora_ms(); }
 
-/* Retoma so RETOMA_MS depois do ultimo toque. Enquanto o dedo anda na tela,
- * nada se mexe — alvo em movimento faz abrir o alarme errado. */
-#define RETOMA_MS 15000
+/* Retoma so ui_retoma_s depois do ultimo toque. Enquanto o dedo anda na tela,
+ * nada se mexe — alvo em movimento faz abrir o alarme errado.
+ *
+ * Zero significa "nunca ninguem tocou", nao "tocou no instante 0" — sem esta
+ * distincao o movimento fica bloqueado ate aos ui_retoma_s de uptime, e o
+ * carrossel parecia partido no arranque estando a funcionar como escrito.
+ * O prazo vem de ui_retoma_s (configuravel pelo Odoo, §7 do spec) e nao de um
+ * #define local: duas fontes de verdade para o mesmo numero divergem sempre. */
 int ui_movimento_permitido(void) {
-    return (ui_agora_ms() - ultimo_toque_ms) > RETOMA_MS;
+    if (ultimo_toque_ms == 0) return 1;
+    return (ui_agora_ms() - ultimo_toque_ms) > ui_retoma_s * 1000;
 }
 
 ui_sensor_t *ui_buscar_sensor(const char *sensor_id) {
@@ -337,6 +343,22 @@ static void montar_rodape(lv_obj_t *tela) {
 
     lv_obj_t *id = ui_rotulo(rodape, "COL-TEST-01", &lv_font_montserrat_16, COR_TEXTO_FRACO);
     lv_obj_align(id, LV_ALIGN_LEFT_MID, 0, 0);
+
+    rot_pagina = ui_rotulo(rodape, "1/1", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_pagina, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+/* Com uma pagina so, o indicador desaparece em vez de dizer "1/1": nada roda,
+ * e um contador parado a anunciar que nao ha nada para contar so faz o olho
+ * perguntar o que perdeu (§4 do spec). */
+void ui_mostrar_pagina(size_t atual, size_t total) {
+    if (!rot_pagina) return;
+    if (total < 2) {
+        lv_obj_add_flag(rot_pagina, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(rot_pagina, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text_fmt(rot_pagina, "%u/%u", (unsigned)(atual + 1), (unsigned)total);
 }
 
 /* Puxador da gaveta: 16 px, sempre visivel. A gaveta em si e a Task 6 —
