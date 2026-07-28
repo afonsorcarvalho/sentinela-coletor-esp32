@@ -74,6 +74,11 @@ void ui_dashboard_criar(lv_obj_t *pai) {
     lv_obj_set_size(paginador, lv_pct(100), lv_pct(100));
     lv_obj_set_style_bg_opa(paginador, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(paginador, 0, 0);
+    /* O tileview desenha uma barra de posicao por baixo das paginas — apanhada
+     * na primeira captura de ecra, com 255 px, que e 784/3 e denunciou o que
+     * era. Quem indica a pagina e o rodape; duas indicacoes a dizer o mesmo em
+     * sitios diferentes so confundem. */
+    lv_obj_set_scrollbar_mode(paginador, LV_SCROLLBAR_MODE_OFF);
     ui_dashboard_reconstruir();
 }
 
