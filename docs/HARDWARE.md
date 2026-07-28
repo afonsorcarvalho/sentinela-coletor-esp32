@@ -209,6 +209,13 @@ tem de alternar o modo — e o LCD_RST/backlight ficam em aberto durante essa ja
   antes de instalação em campo (relevante para surto e loop de terra).
 - Resistor de terminação 120 Ω: **por switch físico na placa, desligado de fábrica**.
   Ligar só nas duas pontas do barramento.
+- **Não há eco — CONFIRMADO por medição** (2026-07-28, Task 9). Transceptores de
+  direção automática costumam devolver no RX o frame que a própria placa acabou de
+  transmitir, e isso obrigaria a descartá-lo antes de procurar a resposta. Aqui não
+  acontece: com o barramento mudo, `uart_read_bytes` devolveu `lidos=0` em todas as
+  tentativas (instrumento em `src/medicao/leitor.c`, ligável com
+  `esp_log_level_set("leitor", ESP_LOG_DEBUG)`). Se numa revisão futura da placa
+  `lidos` vier 8 com os bytes do próprio pedido, o eco voltou.
 
 **Armadilha crítica:** GPIO43/44 são os pinos **default de UART0** do ESP32-S3
 (U0TXD=43, U0RXD=44) — e aqui estão **trocados** (43 = RXD do 485, 44 = TXD do 485).

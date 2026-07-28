@@ -2,6 +2,7 @@
 #include "freertos/task.h"
 
 #include "esp_log.h"
+#include "app/coleta.h"
 #include "screen_dump.h"
 #include "touch_inject.h"
 #include "ui/ui.h"
@@ -15,7 +16,7 @@ void ui_marcar_toque(void);
 
 void app_main(void) {
     ui_iniciar();
-    ui_mock_iniciar();
+    coleta_iniciar();
 
     screen_dump_cfg_t sd = {
         .painel = ui_painel(),

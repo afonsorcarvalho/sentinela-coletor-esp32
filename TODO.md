@@ -5,7 +5,8 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada)
+- **Base de dados do LCD** (worktree `worktree-dados-base`, placa 2 na COM3).
+  T4, T5, T6 fechadas e commitadas; T9 escrita, por verificar no hardware.
 
 ## Pendente
 
@@ -73,14 +74,20 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia
 - [ ] T2 — `fmt_num` + linha de leitura
 - [ ] T3 — Linha de alarme + rodapé
-- [ ] T4 — Detector de alarme (histerese N=3)
-- [ ] T5 — Escala, calibração, filtro EWMA
-- [ ] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16
+- [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
+- [x] T5 — Escala, calibração, filtro EWMA — 2026-07-28, `39da0e7`
+- [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
 
 ### Alvo (ESP32)
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
 - [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
-- [ ] T9 — Leitura real do barramento RS-485
+- [~] T9 — Leitura real do barramento RS-485. Steps 1–3 e 5 feitos e verificados
+  na placa 2 (COM3): UART1 em tx=44/rx=43 com direcção automática, transacção com
+  3 tentativas e timeout de 500 ms, pipeline de conversão ligado, e `coleta.c` a
+  alimentar tiles + coluna de alarme + diagnóstico. **Falta o Step 4**: nunca foi
+  lido um N4AIB16 real — o que está provado é o caminho de falha (barramento mudo →
+  `sensor_offline` em todos os canais, erros a acumular no diagnóstico), não o de
+  sucesso. Nenhum valor plausível foi visto no vidro ainda.
 - [ ] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT)
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only
