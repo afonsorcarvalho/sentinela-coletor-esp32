@@ -82,8 +82,11 @@ static int transaccao(uint8_t endereco, uint16_t *regs, unsigned *latencia_ms) {
      * devolve o que transmitimos e nao ha eco a descartar. Se um dia `lidos`
      * vier 8 com os bytes do proprio pedido, o eco voltou (outra revisao de
      * placa) e a resposta tem de ser procurada depois dele.
-     * Ligar com esp_log_level_set("leitor", ESP_LOG_DEBUG). */
-    ESP_LOGD(TAG, "addr %u: lidos=%d [%02x %02x %02x %02x %02x %02x %02x %02x]",
+     * Ligar com esp_log_level_set("leitor", ESP_LOG_DEBUG).
+     * TEMPORARIO em LOGI durante o bring-up: `lidos` distingue "ninguem puxa a
+     * linha" (0) de "chega lixo" (>0 com bytes que nao sao frame), e essa
+     * distincao e a diferenca entre modulo mudo e A/B trocados. */
+    ESP_LOGI(TAG, "addr %u: lidos=%d [%02x %02x %02x %02x %02x %02x %02x %02x]",
              endereco, lidos,
              lidos > 0 ? resposta[0] : 0, lidos > 1 ? resposta[1] : 0,
              lidos > 2 ? resposta[2] : 0, lidos > 3 ? resposta[3] : 0,
@@ -147,6 +150,13 @@ int leitor_ler_dispositivo(uint8_t endereco, canal_cfg_t *canais, size_t n_canai
         saida[i].valor = v;
         saida[i].status = escala_status(v, c->tem_faixa_min, c->faixa_min,
                                         c->tem_faixa_max, c->faixa_max);
+
+        /* TEMPORARIO (bring-up do N4AIB16): a cadeia toda num sitio so, para
+         * conferir a mao as 100 contagens/mA contra o transdutor real. */
+        ESP_LOGI(TAG, "CH%u bruto=%u -> %.3f mA -> %.2f %s [%s]",
+                 c->canal, regs[c->canal - 1],
+                 n4aib16_bruto_para_ma(regs[c->canal - 1]),
+                 v, c->unidade, saida[i].status);
     }
     return 0;
 }

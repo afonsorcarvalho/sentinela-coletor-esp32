@@ -27,36 +27,38 @@ static const char *TAG = "coleta";
 #define PERIODO_MS 1000
 #define HISTERESE_N   3
 #define MARGEM_SAIDA  0.0
+#define VARRER_ENDERECOS_NO_ARRANQUE 1   /* bring-up; por a 0 quando o barramento der leituras */
 
 /*
- * ponytail: tabela fixa ate a T11 (agente de config) existir. E ficção
- * plausivel — 4-20 mA de um transdutor de temperatura — e nao vem do Odoo, por
- * isso NAO serve para gravar ficheiro assinado: os sensor_id tem de casar com o
- * cadastro, senao a ingestao rejeita. Serve para o barramento e o vidro.
+ * ponytail: tabela fixa ate a T11 (agente de config) existir. Descreve a
+ * bancada real — um N4AIB16 no endereco 1 com dois transdutores — e NAO vem do
+ * Odoo, por isso nao serve para gravar ficheiro assinado: os sensor_id tem de
+ * casar com o cadastro, senao a ingestao rejeita.
  * Substituir pela config descarregada, nao acrescentar mais linhas aqui.
+ *
+ * ATENCAO ao 0-20 mA: ao contrario do 4-20, nao tem zero vivo. Fio partido le
+ * 0 mA, que aqui e 0 C / -50 Pa — valores DENTRO da faixa. A malha nao consegue
+ * distinguir sensor morto de leitura no fundo da escala, e nenhum gate de
+ * plausibilidade o resolve. So o silencio do proprio N4AIB16 e detectavel.
  */
-#define N_CANAIS 12
+#define N_CANAIS 2
 
 static canal_cfg_t s_canais[N_CANAIS];
 static estado_sensor_t s_estado[N_CANAIS];
 static int64_t s_alarme_desde[N_CANAIS];
 
 static const struct {
-    const char *id, *area;
-    double lmin, lmax;
+    const char *id, *area, *tipo_medida, *unidade;
+    uint8_t canal;
+    double ma_min, ma_max;       /* faixa de corrente do transdutor */
+    double eng_min, eng_max;     /* grandeza correspondente */
+    double fisica_min, fisica_max; /* fora disto -> "suspeito" */
+    double lmin, lmax;           /* limiar de alarme */
 } PADRAO[N_CANAIS] = {
-    {"CAM-01", "Camara Fria 1", -20.0, -15.0},
-    {"CAM-02", "Camara Fria 1", -20.0, -15.0},
-    {"CAM-03", "Camara Fria 2", -20.0, -15.0},
-    {"CAM-04", "Camara Fria 2", -20.0, -15.0},
-    {"CAM-05", "Camara Fria 3", -20.0, -15.0},
-    {"CAM-06", "Camara Fria 3", -20.0, -15.0},
-    {"AMB-01", "Sala Tecnica",   15.0,  25.0},
-    {"AMB-02", "Sala Tecnica",   15.0,  25.0},
-    {"AMB-03", "Deposito",       15.0,  25.0},
-    {"AMB-04", "Deposito",       15.0,  25.0},
-    {"EST-01", "Estufa",         15.0,  30.0},
-    {"EST-02", "Estufa",         15.0,  30.0},
+    {"TEMP-01", "Bancada", "temperatura", "C",  1,
+     0.0, 20.0,   0.0, 100.0,   -1.0, 101.0,   10.0,  40.0},
+    {"PRES-01", "Bancada", "pressao",     "Pa", 2,
+     0.0, 20.0, -50.0,  50.0,  -51.0,  51.0,  -25.0,  25.0},
 };
 
 static void montar_canais(void) {
@@ -65,17 +67,15 @@ static void montar_canais(void) {
         memset(c, 0, sizeof *c);
         snprintf(c->sensor_id, sizeof c->sensor_id, "%s", PADRAO[i].id);
         snprintf(c->area_id, sizeof c->area_id, "%s", PADRAO[i].area);
-        snprintf(c->tipo_medida, sizeof c->tipo_medida, "temperatura");
-        snprintf(c->unidade, sizeof c->unidade, "C");
+        snprintf(c->tipo_medida, sizeof c->tipo_medida, "%s", PADRAO[i].tipo_medida);
+        snprintf(c->unidade, sizeof c->unidade, "%s", PADRAO[i].unidade);
         snprintf(c->protocolo_origem, sizeof c->protocolo_origem, "modbus_rtu");
-        c->canal = (uint8_t)(i + 1);
+        c->canal = PADRAO[i].canal;
         c->tem_map = 1;
-        c->map_in[0] = 4.0;   c->map_in[1] = 20.0;
-        c->map_out[0] = -50.0; c->map_out[1] = 150.0;
-        /* Faixa fisica um pouco mais larga que o map: valor fora dela e o
-         * transdutor a falhar (lacado a 0 mA, fio partido), nao alarme. */
-        c->tem_faixa_min = 1; c->faixa_min = -55.0;
-        c->tem_faixa_max = 1; c->faixa_max = 155.0;
+        c->map_in[0] = PADRAO[i].ma_min;   c->map_in[1] = PADRAO[i].ma_max;
+        c->map_out[0] = PADRAO[i].eng_min; c->map_out[1] = PADRAO[i].eng_max;
+        c->tem_faixa_min = 1; c->faixa_min = PADRAO[i].fisica_min;
+        c->tem_faixa_max = 1; c->faixa_max = PADRAO[i].fisica_max;
         c->alpha = 0.3;
         c->cert_ver = 0;
         c->cal_ganho = 1.0; c->cal_offset = 0.0;
@@ -102,6 +102,19 @@ static void tarefa_coleta(void *arg) {
         vTaskDelete(NULL);
         return;
     }
+
+#if VARRER_ENDERECOS_NO_ARRANQUE
+    /* TEMPORARIO (bring-up). Perguntar so ao endereco configurado nao distingue
+     * "modulo noutro endereco" de "modulo mudo". Uma passagem por 1..8 custa
+     * ~12 s de arranque e responde a pergunta de uma vez. Apagar quando o
+     * barramento estiver a dar leituras. */
+    ESP_LOGW(TAG, "varredura de enderecos 1..8 a %d baud", BAUD);
+    leitura_t descartar[N_CANAIS];
+    for (uint8_t a = 1; a <= 8; a++) {
+        int r = leitor_ler_dispositivo(a, s_canais, N_CANAIS, descartar);
+        ESP_LOGW(TAG, "  endereco %u: %s", a, r == 0 ? "RESPONDE" : "sem resposta");
+    }
+#endif
 
     leitura_t leituras[N_CANAIS];
     while (1) {
