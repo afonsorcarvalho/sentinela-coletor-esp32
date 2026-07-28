@@ -114,6 +114,72 @@ void test_duracao_atravessa_a_volta_do_relogio(void) {
     TEST_ASSERT_EQUAL_STRING("2 min", buf);
 }
 
+void test_reconhecer_carimba_o_episodio_aberto(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_reconhecer("CAM-01", "14:05:00");
+
+    TEST_ASSERT_EQUAL_STRING("14:05:00", ui_hist_ver(0)->hora_reconhecido);
+}
+
+/* Reconhecer depois de o alarme sair e o caso normal: o tecnico chega tarde. */
+void test_reconhecer_sem_aberto_apanha_o_ultimo_fechado(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "10:00:00", 1000);
+    ui_hist_fechar("CAM-01", "10:10:00", 601000);
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 20000000);
+    ui_hist_fechar("CAM-01", "14:21:30", 21100000);
+
+    ui_hist_reconhecer("CAM-01", "14:25:00");
+
+    /* O mais recente, nao o primeiro. */
+    TEST_ASSERT_EQUAL_STRING("14:25:00", ui_hist_ver(0)->hora_reconhecido);
+    TEST_ASSERT_EQUAL_STRING("", ui_hist_ver(1)->hora_reconhecido);
+}
+
+void test_reconhecer_sensor_desconhecido_nao_faz_nada(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_reconhecer("AMB-09", "14:05:00");
+
+    TEST_ASSERT_EQUAL_STRING("", ui_hist_ver(0)->hora_reconhecido);
+    TEST_ASSERT_EQUAL_UINT(1, ui_hist_guardados());
+}
+
+/*
+ * Fechar sem hora nao pode deixar o episodio a ler como aberto: "" e o
+ * sentinela do "em curso", e um zombie desses bloqueia o sensor para sempre —
+ * a guarda de idempotencia ve-o como aberto e nunca mais deixa entrar um
+ * episodio novo daquele sensor.
+ *
+ * O modulo ACEITA hora vazia e NULL (ha um ramo explicito para isso), portanto
+ * tem de provar o que faz ao aceitar. Sem este teste, a garantia fica
+ * pendurada numa promessa do ui_relogio_hora(), que so nasce na Task 5: se
+ * alguma vez ele devolver NULL numa falha de RTC, nada na suite se queixa e o
+ * zombie volta.
+ *
+ * Afirma o INVARIANTE, nao o literal: o dia em que alguem preferir "?" a
+ * "--:--:--" o teste nao pode partir por causa disso.
+ */
+void test_fechar_com_hora_vazia_fecha_mesmo_assim(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_fechar("CAM-01", "", 61000);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_saida[0]);
+    /* E o sensor tem de conseguir alarmar outra vez. */
+    ui_hist_abrir("CAM-01", "acima", "28/07", "15:00:00", 4000000);
+    TEST_ASSERT_EQUAL_UINT(2, ui_hist_guardados());
+}
+
+/* Com um aberto e um fechado do mesmo sensor, ganha o aberto — e o que esta a
+ * acontecer agora, e e esse que o tecnico esta a ver na esteira. */
+void test_reconhecer_prefere_o_aberto_ao_fechado(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "10:00:00", 1000);
+    ui_hist_fechar("CAM-01", "10:10:00", 601000);
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 20000000);
+
+    ui_hist_reconhecer("CAM-01", "14:05:00");
+
+    TEST_ASSERT_EQUAL_STRING("14:05:00", ui_hist_ver(0)->hora_reconhecido);
+    TEST_ASSERT_EQUAL_STRING("", ui_hist_ver(1)->hora_reconhecido);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abrir_cria_episodio_em_curso);
@@ -126,5 +192,10 @@ int main(void) {
     RUN_TEST(test_reabrir_depois_de_fechar_cria_novo);
     RUN_TEST(test_dois_sensores_em_simultaneo);
     RUN_TEST(test_duracao_atravessa_a_volta_do_relogio);
+    RUN_TEST(test_reconhecer_carimba_o_episodio_aberto);
+    RUN_TEST(test_reconhecer_sem_aberto_apanha_o_ultimo_fechado);
+    RUN_TEST(test_reconhecer_sensor_desconhecido_nao_faz_nada);
+    RUN_TEST(test_reconhecer_prefere_o_aberto_ao_fechado);
+    RUN_TEST(test_fechar_com_hora_vazia_fecha_mesmo_assim);
     return UNITY_END();
 }
