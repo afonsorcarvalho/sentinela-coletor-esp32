@@ -56,6 +56,39 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **screen-dump Parte 2** — injecção de toque sintético
+  ([plano](docs/superpowers/plans/2026-07-28-esp32-screen-dump.md), Parte 2).
+  `components/esp32_screen_dump/touch_inject.{c,h}` (segundo `lv_indev_t` do tipo
+  POINTER, fila FreeRTOS drenada a **uma amostra por chamada** do `read_cb`),
+  `tools/tap.py`, e o dispatcher do `screen_dump.c` a encaminhar
+  `TAP`/`LONG`/`DRAG`/`RESET`. Corrigido de caminho o `char linha[16]` que
+  truncava em silêncio qualquer `DRAG` (20 caracteres).
+  **Verificado por captura:** `DRAG` avança exactamente uma página em 4 de 5
+  ensaios (no 5.º a página avançou e um alarme do mock levou-a a `3/3`); os 10
+  arrastos de preparação puseram sempre o rodapé em `1/3`. `TAP 8 300` abre e
+  fecha a gaveta. **Congelamento ao toque confirmado:** duas capturas a 10 s de
+  intervalo depois de um arrasto dão `3/3` e `3/3`; o controlo sem toque, no
+  mesmo intervalo, passa de `1/3` a `2/3` — a fecha a pendência "falta a
+  confirmação do Afonso: o congelamento ao toque" das Tasks 4 e 5. PNG em
+  `docs/capturas/ti-*.png`.
+  **Ficou por exercitar:** o `LONG` — nada na UI reage a toque longo ainda (só
+  se confirmou que entrega 660 ms de PRESSED, porque o `CLICKED` da soltura
+  continua a abrir a gaveta). O `TAP` num tile também não prova nada: o
+  `ao_tocar_tile` é um stub até à Task 9.
+  **NÃO resolve o espelhamento do digitalizador.** Isto não toca no GT911, no
+  I2C, na calibração nem no vidro: com o touch espelhado em X a injecção passa
+  em tudo e o painel continua avariado. Continua a precisar de um dedo humano,
+  uma vez.
+  **Desvios ao plano:** (1) as coordenadas sugeridas (`DRAG 700 300 200 300`)
+  estão erradas quando há alarmes — a coluna ocupa x≈640..800 e o arrasto
+  começava **em cima dela**, não na grade; passou a `DRAG 600 300 100 300`, que
+  fica dentro da grade nas duas larguras (784 e 624 px); (2) o `ui_marcar_toque`
+  entra por callback na config (`ao_tocar`) em vez de o componente conhecer a
+  UI; (3) o mock gera alarmes de segundo a segundo e cada alarme novo chama
+  `ui_dashboard_ir_para_sensor`, que salta de página **ignorando** o
+  congelamento — é ruído em qualquer teste de paginação e explica os resultados
+  contraditórios dos primeiros ensaios.
+
 - 2026-07-28 — **UI Task 6** — gaveta lateral esquerda ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   `ui_gaveta.c` novo (véu, painel de 260 px, quatro destinos, rodapé com
   `coletor_id`/fw/cfg) e o puxador de 16 px do shell ganhou toque e arrasto.

@@ -3,9 +3,15 @@
 
 #include "esp_log.h"
 #include "screen_dump.h"
+#include "touch_inject.h"
 #include "ui/ui.h"
 
 static const char *TAG = "coletor";
+
+/* Declarado em src/ui/ui_interno.h, que e privado dos ui_*.c e arrasta o
+ * lvgl.h atras. O injector de toque precisa dele para congelar o carrossel
+ * durante um arrasto sintetico, tal como o ler_toque do GT911 faz. */
+void ui_marcar_toque(void);
 
 void app_main(void) {
     ui_iniciar();
@@ -19,6 +25,18 @@ void app_main(void) {
         .destravar = ui_destravar_para_captura,
     };
     ESP_ERROR_CHECK(screen_dump_iniciar(&sd));
+
+    /* Antes do screen_dump_servir(): o dispatcher passa TAP/LONG/DRAG ao
+     * injector, e ele tem de existir quando o primeiro comando chegar. */
+    touch_inject_cfg_t ti = {
+        .largura = 800,
+        .altura = 480,
+        .travar = ui_travar_para_captura,
+        .destravar = ui_destravar_para_captura,
+        .ao_tocar = ui_marcar_toque,
+    };
+    ESP_ERROR_CHECK(touch_inject_iniciar(&ti));
+
     screen_dump_servir();
 
     while (1) {

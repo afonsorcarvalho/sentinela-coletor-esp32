@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "touch_inject.h"
+
 /* FreeRTOS.h primeiro: task.h recusa-se a compilar sem ele. */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -111,14 +113,19 @@ esp_err_t screen_dump_capturar(void) {
 
 static void tarefa_servir(void *arg) {
     (void)arg;
-    char linha[16];
+    /* 64 e nao 16: "DRAG 700 300 100 300" sao 20 caracteres, e com 16 o
+     * dispatcher truncava o comando em silencio. */
+    char linha[64];
     size_t n = 0;
     while (1) {
         uint8_t c;
         if (usb_serial_jtag_read_bytes(&c, 1, pdMS_TO_TICKS(500)) == 1) {
             if (c == '\n' || c == '\r') {
                 linha[n] = 0;
+                /* Um unico leitor do USB Serial/JTAG: os comandos de toque
+                 * entram por aqui em vez de terem tarefa propria. */
                 if (strcmp(linha, "SNAP") == 0) screen_dump_capturar();
+                else if (linha[0]) touch_inject_comando(linha);
                 n = 0;
             } else if (n < sizeof linha - 1) {
                 linha[n++] = (char)c;
