@@ -20,8 +20,11 @@ esp_lcd_panel_handle_t ui_painel(void);
 void ui_travar_para_captura(void *ctx);
 void ui_destravar_para_captura(void *ctx);
 
+/* `dia` no formato "DD/MM" e `hora` em "HH:MM:SS". A barra superior mostra so a
+ * hora; o `dia` existe porque o historico de alarmes carimba episodios que
+ * atravessam a meia-noite, e "14:03" sozinho nao distingue ontem de hoje. */
 void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
-                         const char *hora);
+                         const char *dia, const char *hora);
 
 void ui_registrar_sensor(const char *sensor_id, const char *area_id,
                          const char *unidade, int tem_min, double limite_min,

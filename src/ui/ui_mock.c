@@ -70,7 +70,7 @@ static void tarefa_mock(void *arg) {
                 ui_alarme_esconder(m->id);
             }
         }
-        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "14:32:07");
+        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "28/07", "14:32:07");
 
         /* Barramento: enderecos vivos com latencia a variar entre 10 e 30 ms, e
          * dois mudos a acumular CRC — o caso que a tela existe para mostrar.
