@@ -394,3 +394,84 @@ git submodule add https://github.com/afonsorcarvalho/esp32-screen-dump component
 ## Por medir
 
 - **Débito real em Windows.** A medição de ~875 KB/s que sustenta o C3 é de macOS. Em `usbser.sys` pode ser bastante pior. É o primeiro número a confirmar na C3 step 5.
+
+---
+
+# Parte 2 — Injecção de toque sintético
+
+**Goal:** mandar `TAP`, `LONG` e `DRAG` pelo serial e exercitar a UI sem dedos.
+
+**Architecture:** um **segundo** `lv_indev_t` do tipo POINTER, com `read_cb` próprio que
+drena uma fila FreeRTOS **uma amostra por chamada**. O indev do GT911 fica intacto: cada
+`lv_indev_t` tem a sua própria máquina de estados, portanto o real e o sintético não se
+atrapalham. Os comandos entram no dispatcher que já existe no `screen_dump.c` — só pode
+haver **um** leitor do USB Serial/JTAG.
+
+## Números apurados no código do LVGL 9.5 (não na documentação)
+
+Todos hardcoded em `src/indev/lv_indev.c` e atribuídos em `lv_indev_create()`. **Não
+passam pelo `lv_conf.h`** — procurá-los lá é perder tempo.
+
+| Facto | Valor | Consequência |
+|---|---|---|
+| Período do timer de leitura | **33 ms** (`LV_DEF_REFR_PERIOD`) | é a cadência das amostras, não os 5 ms da `tarefa_lvgl` |
+| `scroll_limit` | **10 px** | um `TAP` que escorregue 11 px **deixa de emitir `CLICKED`** |
+| `gesture_min_distance` | **50 px** | e cada amostra tem de mover ≥3 px, senão o acumulador reinicia |
+| `long_press_time` | **400 ms** | `LONG` precisa de ~20 amostras |
+| `scroll_throw` | **10 %** | a inércia prevista é ≈ 10× a velocidade final |
+| Decaimento da inércia | zero para `t >= 99 ms` | **é isto que torna o `DRAG` determinístico** |
+
+**A regra que decide entre fiável e falsos negativos:** parar no destino e manter PRESSED
+**≥200 ms** (6 amostras) antes de largar. Todas as entradas do histórico de velocidade
+passam a decair para zero, e o encaixe do tileview fica **puramente posicional** — a
+página mais próxima de onde se parou. Sem isto, o resultado depende da velocidade.
+
+**Percurso mínimo para mudar de página:** metade da largura da página. **392 px** sem
+coluna de alarmes, **312 px** com ela. Pedir 500 px; o recorte do `scroll_area` impede o
+excesso, e `LV_OBJ_FLAG_SCROLL_ONE` no tileview torna impossível saltar duas páginas.
+
+**Gestos não disparam dentro do tileview** — `indev_gesture()` desiste se houver
+`scroll_obj`. Só servem em zonas não-scrolláveis, como o puxador de 16 px.
+
+## Três armadilhas que custam horas se forem descobertas por tentativa
+
+1. **Drenar a fila toda de uma vez faz o LVGL ver um salto, não um arrasto.** `vect` é o
+   delta entre leituras consecutivas, e `last_point` só avança no fim de cada
+   `indev_pointer_proc`. Uma amostra por chamada. **Não** usar `continue_reading`: dá a
+   todas as amostras o mesmo `lv_tick_get()` e infla a inércia.
+2. **O caminho sintético tem de chamar `ui_marcar_toque()`.** O `ler_toque` do GT911
+   chama-o; se o sintético não chamar, o carrossel não congela durante o arrasto e a
+   página muda debaixo do gesto — o teste falha por um motivo que não é o testado.
+3. **Recortar as coordenadas ao ecrã é obrigatório.** Fora dos limites o LVGL faz
+   `LV_LOG_WARN`, que com `LV_LOG_PRINTF 1` é um `printf` directo que o filtro de logs da
+   captura **não** intercepta — cairia no meio dos 768 000 bytes de uma imagem.
+
+## Bug latente a corrigir de caminho
+
+`char linha[16]` em `screen_dump.c`. `DRAG 700 300 100 300` são 20 caracteres, e o
+dispatcher descarta o excesso em silêncio. Crescer para 64.
+
+## Protocolo
+
+```
+TAP  <x> <y>                    2 PRESSED + 2 RELEASED
+LONG <x> <y>                    20 PRESSED + 2 RELEASED (>400 ms)
+DRAG <x0> <y0> <x1> <y1> [ms]   1 + N interpoladas + 6 paradas + 2 RELEASED
+RESET                           lv_indev_reset + esvazia a fila
+```
+
+A expansão em amostras faz-se **no firmware**, que conhece o período real do timer. `OK`
+só é devolvido quando a fila esvazia, para a captura seguinte já apanhar o efeito.
+
+## Verificação
+
+A primeira sequência contra a placa: `SNAP` → `DRAG 700 300 200 300` → `SNAP`. O rodapé
+tem de passar de `1/3` para `2/3`. Se não passar, o primeiro suspeito é o percurso ser
+menor que metade da largura da página.
+
+## O que isto NÃO testa
+
+O GT911, o I2C, a calibração e o vidro ficam inteiramente por exercitar. Se o
+digitalizador estiver espelhado em X, a injecção passa em todos os testes e o painel
+continua avariado. **A verificação de espelhamento no `TODO.md` não fica resolvida por
+isto** — precisa de um dedo real, uma vez.
