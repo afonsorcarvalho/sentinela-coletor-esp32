@@ -10,6 +10,16 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Pendente
 
 ### Divida conhecida da UI
+- [ ] **O detalhe nao sabe o endereco Modbus do canal.** `ui_detalhe.c` mostra
+  "Dispositivo: responde / <status>" a partir do `status_leitura`, que e o unico
+  estado por canal que existe hoje. O design §6 pede "estado do dispositivo Modbus
+  que serve o canal"; o endereco so entra no `ui_sensor_t` com a T9 (leitura real do
+  RS-485). Ligar entao, e ai a linha passa a poder dizer o endereco e a latencia.
+- [ ] **Rodape pode discordar da pagina durante a animacao do carrossel.**
+  `ir_para_pagina` escreve o `n/m` antes de a animacao do `lv_tileview` acabar.
+  Apanhado em `docs/capturas/t9-voltou-22s.png` (primeira tentativa, sobrescrita):
+  rodape `3/3` com o conteudo da pagina 2. Estabiliza sozinho e nao e regressao da
+  Task 9. Se incomodar, mover o `ui_mostrar_pagina` para o `ao_mudar_pagina`.
 - [ ] **Tela de configuracao nao aplica nada.** `ui_config.c` mostra e aceita SSID,
   senha WiFi, host/porta do broker, `coletor_id` e credencial FTP, mas so o PIN
   persiste. Ligar os campos ao agente de configuracao (T11) quando ele existir; ate
@@ -62,6 +72,39 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **UI Task 9** — tela de detalhe do sensor (design §6, plano T14
+  step 1). `ui_detalhe.c` novo: tela cheia com `lv_chart` das ultimas 60 leituras,
+  linhas de limite, `sensor_id`/area/valor/unidade, idade da leitura e estado do
+  dispositivo. `ao_tocar_tile` deixou de ser stub. **Primeira tela cheia que nao e
+  destino da gaveta** — abre por toque num tile, e quem abre entrega o sensor.
+  **Verificado por toque sintetico e captura:** `TAP 210 145` com o carrossel
+  congelado abre o CAM-05, que e o tile que estava debaixo do dedo; a curva e uma
+  senoide continua, sem o salto que a leitura do buffer circular pela ordem do
+  indice daria; 30 s depois a curva andou meio periodo para a esquerda e o buffer
+  encheu, continuando sem costura no ponto de wrap. Sensor em alarme (AMB-03, 25.3)
+  sai da faixa por cima da linha `max 25.0`, com o valor a vermelho e
+  `ACIMA DO MAXIMO` por escrito. `< Voltar` devolve o dashboard e o carrossel anda
+  passados os 15 s. PNG em `docs/capturas/t9-*.png`.
+  **Ponto 7 (tile certo com a coluna de alarmes presente) PASSA:** com a coluna, a
+  grade cai para 624 px e o tile 1 passa a acabar em x=323 em vez de x=400;
+  `TAP 370 145` — que e o tile 1 na grade larga e o tile 2 na estreita — abriu o
+  AMB-04, o vizinho certo. O aparente falhanco da primeira tentativa era do teste,
+  nao do firmware: o alarme saiu entre a captura de referencia e o toque, a grade
+  voltou a 784 px e x=370 passou a ser mesmo o tile 1. O ensaio final espera pelo
+  FLANCO DE SUBIDA do alarme e reconfirma a coluna depois do toque.
+  **Desvios ao plano:** (1) o plano produzia `ui_mostrar_detalhe(const char *)` no
+  `ui.h`; ninguem de fora abre esta tela, e procurar o sensor por nome quando quem
+  toca ja o tem em maos so acrescentava uma busca que pode falhar — ficou
+  `ui_detalhe_mostrar(ui_sensor_t *)` no `ui_interno.h`; (2) o design diz
+  "sparkline" e o plano diz `lv_chart` — ganhou o `lv_chart`, que e o que o plano
+  pede e o que 800x480 comporta; (3) as linhas de limite nao sao series do grafico:
+  no LVGL 9 a espessura da linha e estilo do `LV_PART_ITEMS`, partilhado por todas
+  as series, e um limite com o mesmo peso dos dados disputava o olho. Sao dois
+  `lv_obj` de 1 px a 60% de opacidade com o valor escrito na goteira
+  (`max 25.0` / `min 15.0`), que tambem cumpre o "nada codificado so por cor";
+  (4) sem marcas de eixo: o LVGL 9 tirou o `lv_chart_set_axis_tick`, e os limites
+  rotulados ja dao a escala.
 
 - 2026-07-28 — **UI Task 8** — tela de configuração/provisionamento (design §6,
   plano T14 step 4). `ui_config.c` novo: tela cheia com duas fases — PIN de 4

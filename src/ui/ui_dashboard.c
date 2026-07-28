@@ -39,8 +39,12 @@ static const lv_font_t *fonte_do_valor(int densidade) {
     }
 }
 
+/* O sensor vem no user_data, nao da posicao do toque: a grade muda de largura
+ * quando a coluna de alarmes entra (784 -> 624 px) e os tiles trocam de sitio,
+ * mas o par tile/sensor e ligado no criar_tile e a reconstrucao volta a liga-lo.
+ * Deduzir o sensor da coordenada e que abriria o vizinho. */
 static void ao_tocar_tile(lv_event_t *ev) {
-    (void)ev; /* abre o detalhe na Task 9 */
+    ui_detalhe_mostrar(lv_event_get_user_data(ev));
 }
 
 static void criar_tile(ui_sensor_t *s, lv_obj_t *pagina, int larg, int alt) {

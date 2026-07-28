@@ -94,6 +94,13 @@ lv_obj_t *ui_diag_criar(lv_obj_t *tela);
  * persiste (NVS "coletor"/"pin_ui"). Mesmo contrato do ui_diag_criar. */
 lv_obj_t *ui_config_criar(lv_obj_t *tela);
 
+/* Detalhe de um sensor (design §6). Mesmo contrato de tela cheia do
+ * ui_diag_criar, mas NAO e destino da gaveta: abre por toque num tile, e quem
+ * abre entrega o sensor. Nao ha "o detalhe" em abstracto — o menu nao teria o
+ * que la por. */
+lv_obj_t *ui_detalhe_criar(lv_obj_t *tela);
+void ui_detalhe_mostrar(ui_sensor_t *s);
+
 /* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e
  * quem os aplica; o ui.c le o ui_retoma_s no ui_movimento_permitido. */
 extern unsigned ui_rotacao_s;

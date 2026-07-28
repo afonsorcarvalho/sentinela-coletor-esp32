@@ -419,6 +419,11 @@ static void montar_shell(void) {
     ui_gaveta_registrar_destino("Configuracao", "PIN", ui_config_criar(tela), 0);
     ui_gaveta_registrar_destino("Historico", "futuro", NULL, 1);
     ui_gaveta_registrar_destino("Sobre", "futuro", NULL, 1);
+
+    /* Tela cheia como as outras, mas sem entrada no menu: abre-se tocando num
+     * tile. Criada depois da gaveta so por arrumacao — quem a mostra ja a traz
+     * para a frente. */
+    ui_detalhe_criar(tela);
 }
 
 static void tarefa_lvgl(void *arg) {
