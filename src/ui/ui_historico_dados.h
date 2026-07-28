@@ -48,7 +48,10 @@ void ui_hist_fechar(const char *sensor_id, const char *hora, uint32_t agora_ms);
 void ui_hist_reconhecer(const char *sensor_id, const char *hora);
 
 size_t ui_hist_guardados(void);    /* <= UI_HIST_ALARMES */
-unsigned long ui_hist_total(void); /* todos desde o arranque, nunca decresce */
+/* Todos os episodios desde o arranque, incluindo os que o anel ja descartou —
+ * e a diferenca para o ui_hist_guardados() que deixa o rodape dizer "50 de 137"
+ * em vez de calar o que deitou fora. So decresce no ui_hist_limpar(). */
+unsigned long ui_hist_total(void);
 
 /* i = 0 e o MAIS RECENTE. NULL se i >= ui_hist_guardados(). */
 const ui_episodio_t *ui_hist_ver(size_t i);
