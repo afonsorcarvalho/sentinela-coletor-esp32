@@ -10,6 +10,27 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Pendente
 
 ### Divida conhecida da UI
+- [ ] **Diagnostico so mostra 4 dos 8 enderecos sem alguem rolar.** A tabela tem
+  altura fixa de 176 px (`ui_diag.c`) e o bloco de rede esta ancorado em y=234,
+  portanto nada e cortado nem empurrado — mas os enderecos 5 a 8 ficam fora da
+  vista e o unico anuncio disso e uma barra de rolagem fina e a 4.ª linha cortada
+  a meio. Num painel que ninguem toca e o mesmo modo de falha que o §5.2 do spec
+  descreve para a esteira. Apanhado em `docs/capturas/t11-diag-8-enderecos.png`
+  (e `t11-diag-8-enderecos-rolado.png` a mostrar que as outras la estao).
+  **Nao ha altura possivel entre y=50 e y=468 que mostre 9 linhas** — e decisao de
+  desenho: encolher o bloco de rede, pagina-lo, ou aceitar o scroll com um
+  gradiente a anuncia-lo.
+- [ ] **Densidade 12 com a coluna de alarmes: `sensor_id` e estado encostam-se.**
+  Com o tile a 146 px le-se `CAM-03ABAIXO` numa palavra so; com `ACIMA`, mais
+  curto, ainda sobra folga. Apanhado em `docs/capturas/t11-densidade12-c.png`.
+  E o risco previsto no §11 do spec ("densidade 12 com sensor_id longo"), so que
+  quem transborda e o par id+estado. Corrigir obriga a decidir o que cede
+  (truncar o id com reticencias, abreviar o estado, ou empilhar).
+- [ ] **Detalhe diz "atualizado ha N s" com o sensor offline.** `atualizado_ms`
+  marca a ultima *tentativa* de leitura, nao a ultima leitura boa, e o rotulo nao
+  distingue as duas: com o `CAM-01` em `sensor_offline` le-se `atualizado ha 1 s`
+  ao lado de `Dispositivo: sensor_offline`. Correcto no codigo, enganador no
+  vidro. Visto em `docs/capturas/t11-offline-detalhe.png`.
 - [ ] **O detalhe nao sabe o endereco Modbus do canal.** `ui_detalhe.c` mostra
   "Dispositivo: responde / <status>" a partir do `status_leitura`, que e o unico
   estado por canal que existe hoje. O design §6 pede "estado do dispositivo Modbus
@@ -72,6 +93,35 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **UI Task 11** — verificacao dos casos por exercitar e
+  [docs/UI.md](docs/UI.md). Oito casos que cada task anterior tinha deixado de
+  fora do seu caminho feliz, exercitados por alteracao temporaria do
+  `ui_mock.c` (cinco gravacoes; mock revertido e confirmado por `git diff`).
+  **Passam seis:** sensor offline mantem o ultimo valor em cinzento no tile e no
+  detalhe; sensor sem limites poe travessao na faixa e esconde as linhas de
+  limite sem o grafico partir; diagnostico com 8 enderecos recusa o nono e nao
+  corta o bloco de rede; nome de ficheiro selado longo quebra linha mas o bloco
+  tem folga medida para ~225 caracteres; a esteira **andou 432 px por tras da
+  tela cheia** durante uma visita de 45 s ao diagnostico (medido com o ciclo
+  esticado para 72 s de proposito, senao "andou" e "deu a volta" eram
+  indistinguiveis); excursao abaixo do minimo desenha a curva por baixo da linha
+  `min` com `ABAIXO DO MINIMO` por escrito. Densidades 6 e 12 recapturadas nas
+  duas larguras de grade (784 e 624 px) — nada regrediu com a fonte de 96 px, e
+  a troca de densidade em runtime (4 -> 6 -> 12) reconstroi sem reboot.
+  **Falhou um, corrigido:** com zero sensores a mensagem "Sem sensores na
+  configuracao" saia encostada ao canto superior esquerdo. O `lv_obj_center()`
+  nao tinha efeito nenhum porque a pagina tem `flex flow` e o layout do LVGL 9
+  reposiciona os filhos por cima do `align`. Passou a centrar-se pelo proprio
+  flex (`lv_obj_set_flex_align`). Carrossel parado confirmado por CRC: duas
+  capturas a 22 s dao a mesma imagem byte a byte.
+  **Tres defeitos registados e nao corrigidos** (sao decisoes de desenho, e uma
+  task de verificacao nao vira refactor): so 4 dos 8 enderecos visiveis sem
+  rolar, colisao id+estado na densidade 12 estreita, e "atualizado ha N s" com o
+  sensor offline. PNG em `docs/capturas/t11-*.png`.
+  **Continua a precisar de um humano:** o espelhamento do digitalizador (a
+  injecao usa um segundo `lv_indev_t` e nao toca no GT911), a legibilidade a
+  distancia das quatro densidades, e o alvo de toque com luva.
 
 - 2026-07-28 — **UI Task 10** — fonte de 96 px para a densidade 1 (design §3.1,
   plano T10). `src/ui/fonte_valor_96.c` gerado com `lv_font_conv` a partir da

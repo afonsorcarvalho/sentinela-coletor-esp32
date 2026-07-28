@@ -215,11 +215,16 @@ void ui_dashboard_reconstruir(void) {
     lv_tileview_set_tile_by_index(paginador, (uint32_t)pagina_atual, 0, LV_ANIM_OFF);
 
     if (ui_n_sensores == 0) {
+        /* Centrar pelo FLEX, nao pelo lv_obj_center: a pagina tem flex flow
+         * (e o que arruma os tiles) e o layout reposiciona os filhos por cima
+         * do align que o lv_obj_center escreve — o aviso ficava encostado ao
+         * canto superior esquerdo. Apanhado na captura t11-zero-sensores.png. */
+        lv_obj_set_flex_align(paginas[0], LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_t *aviso = ui_rotulo(paginas[0],
             "Sem sensores na configuracao\nAguardando config do Odoo",
             &lv_font_montserrat_20, COR_TEXTO_FRACO);
         lv_obj_set_style_text_align(aviso, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_center(aviso);
         return;
     }
 
