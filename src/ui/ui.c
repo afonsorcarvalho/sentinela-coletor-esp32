@@ -136,7 +136,12 @@ static void painel_iniciar(void) {
         },
         .data_width = 16,
         .bits_per_pixel = 16,
-        .num_fbs = 1,
+        /* Dois framebuffers: com um so, o LVGL escreve no mesmo sitio de onde o
+         * painel esta a ler, e ve-se a varredura do redesenho a descer pelo
+         * ecra. Com dois, o driver troca o buffer activo no limite do quadro
+         * (esp_lcd_panel_rgb.c: bb_fb_index = cur_fb_index) e a imagem so muda
+         * entre quadros. Custa 2 x 768 KB de PSRAM, dos 8 MB que temos. */
+        .num_fbs = 2,
         .bounce_buffer_size_px = LARGURA * 10,
         .dma_burst_size = 64,
         .hsync_gpio_num = 46,
@@ -227,11 +232,16 @@ static void tarefa_metricas(void *arg) {
     }
 }
 
+/* Em modo directo o LVGL desenha nos proprios framebuffers e chama isto uma vez
+ * por area alterada. So a ultima chamada do quadro e que interessa: e ai que se
+ * manda o driver trocar o buffer activo, passando-lhe o inicio do buffer onde o
+ * LVGL acabou de desenhar. Trocar a meio mostraria um quadro incompleto. */
 static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels) {
     cont_flush++;
     cont_px += (uint32_t)(area->x2 - area->x1 + 1) * (uint32_t)(area->y2 - area->y1 + 1);
-    esp_lcd_panel_draw_bitmap(painel, area->x1, area->y1, area->x2 + 1, area->y2 + 1,
-                              pixels);
+    if (lv_display_flush_is_last(disp)) {
+        esp_lcd_panel_draw_bitmap(painel, 0, 0, LARGURA, ALTURA, pixels);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -395,16 +405,15 @@ static void lvgl_iniciar(void) {
     lv_display_t *disp = lv_display_create(LARGURA, ALTURA);
     lv_display_set_flush_cb(disp, descarregar);
 
-    /* Render parcial em SRAM interna: o draw_bitmap copia daqui para o
-     * framebuffer da PSRAM.
-     * ponytail: 2 x 20 linhas = 64 KB de SRAM interna. Chega para o dashboard
-     * e deixa RAM para o mbedtls do MQTT (T10). Se a UI ficar lenta, subir as
-     * linhas ou passar para render directo no framebuffer. */
-    const size_t bytes = LARGURA * 20 * sizeof(uint16_t);
-    void *b1 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    void *b2 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    ESP_ERROR_CHECK((b1 && b2) ? ESP_OK : ESP_ERR_NO_MEM);
-    lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    /* Render DIRECTO nos dois framebuffers do painel, em vez de parcial em SRAM.
+     * O LVGL desenha no buffer que nao esta a ser mostrado; o descarregar()
+     * manda trocar. Sem isto ve-se a varredura do redesenho a descer pelo ecra.
+     * Liberta tambem os 64 KB de SRAM interna que os buffers parciais ocupavam,
+     * que fazem falta ao mbedtls do MQTT (T10). */
+    void *fb0 = NULL, *fb1 = NULL;
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(painel, 2, &fb0, &fb1));
+    lv_display_set_buffers(disp, fb0, fb1, LARGURA * ALTURA * sizeof(uint16_t),
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
 
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);

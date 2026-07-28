@@ -137,10 +137,18 @@ void ui_dashboard_refletir(ui_sensor_t *s) {
     formatar_faixa(s, faixa, sizeof faixa);
     lv_label_set_text(s->rot_faixa, faixa);
 
+    /* NAO usar lv_label_set_text_fmt com %f: o lv_snprintf e uma implementacao
+     * propria do LVGL que compila o suporte a virgula flutuante fora quando
+     * LV_USE_FLOAT esta a 0, que e o default. O especificador e engolido e sobra
+     * o "f" literal no ecra — foi exactamente o que apareceu no painel. A faixa
+     * aqui ao lado sempre funcionou por usar a snprintf da libc, e essa
+     * diferenca foi o que denunciou a causa. */
     if (s->n_hist == 0) {
         lv_label_set_text(s->rot_valor, "--");
     } else {
-        lv_label_set_text_fmt(s->rot_valor, "%.1f", s->valor);
+        char valor[24];
+        snprintf(valor, sizeof valor, "%.1f", s->valor);
+        lv_label_set_text(s->rot_valor, valor);
     }
 
     uint32_t cor_valor = COR_TEXTO, cor_fundo = COR_SUPERFICIE, cor_borda = COR_BORDA;
