@@ -68,13 +68,26 @@ static void semear_historico(void) {
         /* Metade em 27/07, metade em 28/07: a coluna da entrada tem de mostrar
          * a data, e sem dois dias isso nao se ve. */
         const char *dia = (i < 30) ? "27/07" : "28/07";
-        unsigned h = 6 + (i % 16);
-        unsigned m = (i * 7) % 60;
+        /* Contar em minutos-do-dia e so depois separar em h:m. Somar aos minutos
+         * e enrolar com % 60 sem levar a hora dava saidas ANTES das entradas —
+         * "17:53 -> 17:11" — enquanto a coluna da duracao, que vem dos
+         * milissegundos e nao das strings, continuava a dizer "18 min". A tela
+         * contradizia-se a si propria, e um ecra que se contradiz perde a
+         * confianca toda, nao so daquela linha. */
+        /* O tempo tem de CRESCER com o i. A tela mostra o mais recente em cima,
+         * portanto uma formula que cicle a hora (6 + i % 16) poe "06:52" acima
+         * de "21:45" do mesmo dia e o ecra le-se como mal ordenado sem estar —
+         * a ordem do anel e a de insercao e essa esta certa. Aqui, 28 minutos por
+         * episodio a partir das 06:00 dao 30 episodios por dia sem passar da
+         * meia-noite (06:00 + 29*28 min = 19:32). */
+        unsigned minuto_e = 6U * 60U + (i % 30U) * 28U;
+        unsigned minuto_s = minuto_e + 18U;
+        unsigned minuto_r = minuto_e + 22U;
 
         char hora_e[UI_HIST_HORA], hora_s[UI_HIST_HORA], hora_r[UI_HIST_HORA];
-        snprintf(hora_e, sizeof hora_e, "%02u:%02u:00", h, m);
-        snprintf(hora_s, sizeof hora_s, "%02u:%02u:00", h, (m + 18) % 60);
-        snprintf(hora_r, sizeof hora_r, "%02u:%02u:00", h, (m + 22) % 60);
+        snprintf(hora_e, sizeof hora_e, "%02u:%02u:00", minuto_e / 60U, minuto_e % 60U);
+        snprintf(hora_s, sizeof hora_s, "%02u:%02u:00", minuto_s / 60U, minuto_s % 60U);
+        snprintf(hora_r, sizeof hora_r, "%02u:%02u:00", minuto_r / 60U, minuto_r % 60U);
 
         uint32_t entrada_ms = 1000U * (i + 1U);
         ui_hist_abrir(id, (i % 2) ? "acima" : "abaixo", dia, hora_e, entrada_ms);
