@@ -5,10 +5,13 @@
  * interface certa e a interface a ser escrita mais cedo.
  */
 #include <math.h>
+#include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ui.h"
+#include "ui_historico_dados.h"
+#include "ui_interno.h"
 
 typedef struct {
     const char *id, *area, *unidade;
@@ -36,12 +39,60 @@ static const mock_sensor_t SENSORES[] = {
 };
 #define N_MOCK (sizeof SENSORES / sizeof SENSORES[0])
 
+/*
+ * Sessenta episodios, nao doze. O anel guarda 50, portanto so com 60 e que o
+ * transbordo e a contagem "50 de 60" ficam exercitados desde o primeiro
+ * segundo. Ja apareceram quatro mocks neste projecto que nunca chegavam ao caso
+ * dificil e todos obrigaram a edicoes a mao para se ver o defeito.
+ *
+ * TODOS os episodios semeados ficam FECHADOS, e isso e deliberado. Deixar um
+ * aberto nao funcionaria: o ciclo do mock chama ui_alarme_esconder para cada
+ * sensor que nao esta em alarme, a cada segundo, e isso fecharia o episodio
+ * semeado no primeiro segundo — a coluna mostraria "em curso" durante menos de
+ * um quadro. Os episodios em curso vem dos alarmes VIVOS dos sensores, que
+ * entram e saem sozinhos pelo caminho normal, e e assim que devem vir.
+ *
+ * Sob ui_lock() de ponta a ponta: o modulo do anel nao tem trava propria (ver o
+ * cabecalho do ui_historico_dados.h) e esta tarefa nao e a do LVGL, que a cada
+ * segundo percorre o anel para redesenhar a tela. Uma seccao critica so, e nao
+ * uma por chamada, porque a tela tambem nao deve apanhar o anel meio semeado.
+ */
+static void semear_historico(void) {
+    static const char *IDS[] = {"CAM-01", "CAM-02", "CAM-03", "AMB-01",
+                                "AMB-02", "EST-01", "CAM-EXPEDICAO-06"};
+    const size_t n_ids = sizeof IDS / sizeof IDS[0];
+
+    ui_lock();
+    for (unsigned i = 0; i < 60; i++) {
+        const char *id = IDS[i % n_ids];
+        /* Metade em 27/07, metade em 28/07: a coluna da entrada tem de mostrar
+         * a data, e sem dois dias isso nao se ve. */
+        const char *dia = (i < 30) ? "27/07" : "28/07";
+        unsigned h = 6 + (i % 16);
+        unsigned m = (i * 7) % 60;
+
+        char hora_e[UI_HIST_HORA], hora_s[UI_HIST_HORA], hora_r[UI_HIST_HORA];
+        snprintf(hora_e, sizeof hora_e, "%02u:%02u:00", h, m);
+        snprintf(hora_s, sizeof hora_s, "%02u:%02u:00", h, (m + 18) % 60);
+        snprintf(hora_r, sizeof hora_r, "%02u:%02u:00", h, (m + 22) % 60);
+
+        uint32_t entrada_ms = 1000U * (i + 1U);
+        ui_hist_abrir(id, (i % 2) ? "acima" : "abaixo", dia, hora_e, entrada_ms);
+        ui_hist_fechar(id, hora_s, entrada_ms + (18U * 60U * 1000U));
+        /* Um em cada tres reconhecido, para a coluna ter os dois estados. */
+        if (i % 3 == 0) ui_hist_reconhecer(id, hora_r);
+    }
+    ui_unlock();
+}
+
 static void tarefa_mock(void *arg) {
     (void)arg;
     for (size_t i = 0; i < N_MOCK; i++) {
         ui_registrar_sensor(SENSORES[i].id, SENSORES[i].area, SENSORES[i].unidade,
                             1, SENSORES[i].lmin, 1, SENSORES[i].lmax);
     }
+
+    semear_historico();
 
     unsigned t = 0;
     while (1) {
