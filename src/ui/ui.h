@@ -49,6 +49,11 @@ void ui_alarme_mostrar(const char *sensor_id, double valor,
                        const char *tipo_violacao, unsigned long segundos);
 void ui_alarme_esconder(const char *sensor_id);
 
+/* Carimba a hora de reconhecimento no episodio do historico: o aberto daquele
+ * sensor, ou o mais recente ja fechado. A tela de historico so MOSTRA o
+ * reconhecimento — quem o regista e quem chama isto. */
+void ui_historico_reconhecer(const char *sensor_id);
+
 /* Tela de diagnostico. Uma linha por endereco do barramento; chamar de novo
  * para o mesmo endereco so actualiza a linha. */
 void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
