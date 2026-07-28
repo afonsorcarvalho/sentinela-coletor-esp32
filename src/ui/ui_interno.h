@@ -99,6 +99,10 @@ lv_obj_t *ui_diag_criar(lv_obj_t *tela);
  * persiste (NVS "coletor"/"pin_ui"). Mesmo contrato do ui_diag_criar. */
 lv_obj_t *ui_config_criar(lv_obj_t *tela);
 
+/* Tela de historico de alarmes. Uma linha por episodio, mais recente em cima.
+ * Mesmo contrato do ui_diag_criar. */
+lv_obj_t *ui_historico_criar(lv_obj_t *tela);
+
 /* Detalhe de um sensor (design §6). Mesmo contrato de tela cheia do
  * ui_diag_criar, mas NAO e destino da gaveta: abre por toque num tile, e quem
  * abre entrega o sensor. Nao ha "o detalhe" em abstracto — o menu nao teria o
