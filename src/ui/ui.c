@@ -551,13 +551,19 @@ void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unida
             s->hist[s->proximo_hist] = (int32_t)lround(valor * 10.0);
             s->proximo_hist = (s->proximo_hist + 1) % UI_HIST;
             if (s->n_hist < UI_HIST) s->n_hist++;
+            /* Aqui dentro, com o valor: e a idade DELE que o detalhe mostra.
+             * Ca fora, o relogio reiniciava a cada tentativa falhada e o ecra
+             * lia-se "atualizado ha 1 s" ao lado de "Dispositivo:
+             * sensor_offline" — o numero no vidro era o ultimo bom, de ha
+             * minutos, e a etiqueta jurava que era fresco. Uma leitura
+             * descartada nao atualiza nada, portanto nao mexe no relogio. */
+            s->atualizado_ms = ui_agora_ms();
         }
         if (unidade && *unidade) snprintf(s->unidade, sizeof s->unidade, "%s", unidade);
         snprintf(s->status, sizeof s->status, "%s", status ? status : "");
         s->em_alarme = em_alarme;
         s->tem_min = tem_min; s->limite_min = limite_min;
         s->tem_max = tem_max; s->limite_max = limite_max;
-        s->atualizado_ms = ui_agora_ms();
         ui_dashboard_refletir(s);
     }
     ui_unlock();

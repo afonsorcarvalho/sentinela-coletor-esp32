@@ -50,9 +50,21 @@ static void tarefa_mock(void *arg) {
             /* Fase por sensor para os valores nao subirem todos juntos. */
             double v = m->base + m->amplitude * sin((t + i * 7) * 0.15);
             int alarme = (m->lmin > v) || (v > m->lmax);
-            ui_atualizar_leitura(m->id, v, m->unidade, "ok", alarme,
+
+            /* O CAM-01 cai de 45 em 45 s e fica mudo 20 s. Sem isto o mock so
+             * produzia "ok" e o caminho de offline nunca era exercitado: o tile
+             * cinzento a guardar o ultimo valor, o "Dispositivo: sensor_offline"
+             * no detalhe, e sobretudo a idade da leitura a CRESCER em vez de
+             * reiniciar a cada tentativa falhada. A captura t11-offline-detalhe
+             * so existiu porque alguem editou isto a mao. */
+            int mudo = (i == 0) && ((t % 45) >= 25);
+            ui_atualizar_leitura(m->id, v, m->unidade,
+                                 mudo ? "sensor_offline" : "ok",
+                                 mudo ? 0 : alarme,
                                  1, m->lmin, 1, m->lmax);
-            if (alarme) {
+            if (mudo) {
+                ui_alarme_esconder(m->id);
+            } else if (alarme) {
                 ui_alarme_mostrar(m->id, v, v > m->lmax ? "acima" : "abaixo", 0);
             } else {
                 ui_alarme_esconder(m->id);

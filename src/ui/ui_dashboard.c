@@ -102,11 +102,17 @@ void ui_dashboard_aplicar_pendente(void) {
 
 /* ------------------------------------------------------------- carrossel --- */
 
+/* O rodape NAO se escreve aqui. A animacao do tileview leva uns quantos quadros,
+ * e escrever "3/3" antes de ela acabar punha o indicador a anunciar uma pagina
+ * cujo conteudo ainda nao estava no vidro — apanhado em t9-voltou-22s.png, com
+ * o rodape em 3/3 sobre a pagina 2. Quem escreve e o ao_mudar_pagina, que o
+ * tileview dispara no fim do scroll, e serve os dois caminhos: este e o dedo.
+ * Fica a atrasar em vez de a adiantar-se, e um indicador atrasado concorda com
+ * o que se ve, enquanto um adiantado mente. */
 static void ir_para_pagina(size_t p) {
     if (p >= n_paginas) return;
     pagina_atual = p;
     lv_tileview_set_tile_by_index(paginador, (uint32_t)p, 0, LV_ANIM_ON);
-    ui_mostrar_pagina(pagina_atual, n_paginas);
 }
 
 /* O tileview so avisa no fim do scroll. Sem isto, um deslize do dedo deixava o

@@ -38,27 +38,11 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
   buffer de `LARGURA * 10` para `* 20`, mas **nunca `* 40`** — o FITADIGITAL
   tentou e esfomeou a heap interna (`xTaskCreate` a devolver `pdFAIL` no
   MQTT/AsyncTCP, Wi-Fi em loop de `AUTH_EXPIRE`).
-- [ ] **Densidade 12 com a coluna de alarmes: `sensor_id` e estado encostam-se.**
-  Com o tile a 146 px le-se `CAM-03ABAIXO` numa palavra so; com `ACIMA`, mais
-  curto, ainda sobra folga. Apanhado em `docs/capturas/t11-densidade12-c.png`.
-  E o risco previsto no §11 do spec ("densidade 12 com sensor_id longo"), so que
-  quem transborda e o par id+estado. Corrigir obriga a decidir o que cede
-  (truncar o id com reticencias, abreviar o estado, ou empilhar).
-- [ ] **Detalhe diz "atualizado ha N s" com o sensor offline.** `atualizado_ms`
-  marca a ultima *tentativa* de leitura, nao a ultima leitura boa, e o rotulo nao
-  distingue as duas: com o `CAM-01` em `sensor_offline` le-se `atualizado ha 1 s`
-  ao lado de `Dispositivo: sensor_offline`. Correcto no codigo, enganador no
-  vidro. Visto em `docs/capturas/t11-offline-detalhe.png`.
 - [ ] **O detalhe nao sabe o endereco Modbus do canal.** `ui_detalhe.c` mostra
   "Dispositivo: responde / <status>" a partir do `status_leitura`, que e o unico
   estado por canal que existe hoje. O design §6 pede "estado do dispositivo Modbus
   que serve o canal"; o endereco so entra no `ui_sensor_t` com a T9 (leitura real do
   RS-485). Ligar entao, e ai a linha passa a poder dizer o endereco e a latencia.
-- [ ] **Rodape pode discordar da pagina durante a animacao do carrossel.**
-  `ir_para_pagina` escreve o `n/m` antes de a animacao do `lv_tileview` acabar.
-  Apanhado em `docs/capturas/t9-voltou-22s.png` (primeira tentativa, sobrescrita):
-  rodape `3/3` com o conteudo da pagina 2. Estabiliza sozinho e nao e regressao da
-  Task 9. Se incomodar, mover o `ui_mostrar_pagina` para o `ao_mudar_pagina`.
 - [ ] **Tela de configuracao nao aplica nada.** `ui_config.c` mostra e aceita SSID,
   senha WiFi, host/porta do broker, `coletor_id` e credencial FTP, mas so o PIN
   persiste. Ligar os campos ao agente de configuracao (T11) quando ele existir; ate
@@ -108,6 +92,56 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **Idade da leitura passa a ser a idade do VALOR, nao da tentativa.**
+  `ui.c` ja guardava o valor e o historico atras de `status == "ok"`, mas escrevia
+  o `atualizado_ms` fora desse teste — uma leitura descartada reiniciava o relogio.
+  Dai `atualizado ha 1 s` ao lado de `Dispositivo: sensor_offline`, com o numero
+  no vidro a ser o ultimo bom, de ha minutos. A atribuicao mudou para dentro do
+  ramo, o que e a correccao inteira: uma linha.
+  Verificado no hardware: `docs/capturas/t11-offline-idade-cresce.png` (18 s e a
+  subir, valor a cinzento) e `t11-offline-idade-reinicia.png` (volta a 0 s
+  quando o dispositivo responde outra vez).
+  `ui_mock.c` derruba agora o `CAM-01` 20 s em cada 45 — o mock so produzia "ok"
+  e o caminho de offline nunca era exercitado.
+
+- 2026-07-28 — **Rodape do carrossel deixa de se adiantar a animacao.**
+  `ir_para_pagina` escrevia o `n/m` antes de a animacao do `lv_tileview` acabar,
+  e o indicador anunciava uma pagina cujo conteudo ainda nao estava no vidro
+  (rodape `3/3` sobre a pagina 2). Removida essa escrita: quem escreve passa a
+  ser so o `ao_mudar_pagina`, que o tileview dispara no SCROLL_END e que serve
+  tanto o carrossel automatico como o dedo. Fica a atrasar em vez de a
+  adiantar-se — um indicador atrasado concorda com o que se ve, um adiantado
+  mente.
+  Verificado nas tres paginas e depois de um arrasto manual
+  (`docs/capturas/carrossel-rodape-1-de-3.png`); o risco real da mudanca era o
+  rodape deixar de actualizar, e nao deixa. **O instante da animacao em si nao
+  foi capturado** — dura uns quantos quadros e a captura leva 1,06 s, portanto a
+  prova e por construcao (ja nao ha nenhuma escrita antes do fim do scroll) mais
+  a ausencia de regressao.
+
+- 2026-07-28 — **Densidade 12: `sensor_id` deixa de encostar ao estado.**
+  Decisao do Afonso: trunca o id. Cede o id e nao o estado porque o id
+  recupera-se (o tile abre no detalhe, e a coluna de alarmes leva o nome
+  inteiro), enquanto ABAIXO/ACIMA abreviado perdia a direccao da violacao — que
+  e a informacao que faz alguem agir. A largura e **medida** contra o que o
+  estado ocupa no momento, nao uma reserva fixa: o estado tanto e vazio como
+  `ACIMA` como um status cru tipo `sensor_offline`, e reserva fixa ou
+  desperdicava no caso comum ou continuava a encostar no pior.
+  **`LV_LABEL_LONG_MODE_DOTS` sozinho nao trunca** — mantem o TAMANHO do objecto,
+  e com a altura em auto o rotulo cresce para baixo, parte o id em duas linhas e
+  empurra o valor. So funciona com a altura fixada numa linha. Apanhado na
+  primeira captura; um build SUCCESS nao teria mostrado nada.
+  `ui_mock.c` ganhou um `CAM-EXPEDICAO-06`: com todos os ids a seis caracteres o
+  truncamento nunca era exercitado e o defeito so apareceria em campo, com o
+  nome que o cliente escolhesse.
+  Verificado no hardware, incluindo o pior caso (id longo AO LADO do estado, com
+  a coluna de alarmes aberta): `docs/capturas/t11-densidade12-truncado.png` e
+  `t11-densidade12-truncado-com-alarme.png`.
+  **Efeito colateral aceite pelo Afonso:** `AMB-03` em alarme le-se `AMB...` — o
+  truncamento come a parte que identifica. Recuperavel na coluna de alarmes ao
+  lado. Se em campo incomodar, as saidas sao encurtar o estado ou empilhar id e
+  estado em duas linhas.
 
 - 2026-07-28 — **Diagnostico: tabela do barramento passa a anunciar-se.**
   Decisao do Afonso: fica scroll, porque o Modbus RTU enderecai ate 247 escravos
