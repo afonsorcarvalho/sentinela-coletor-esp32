@@ -9,6 +9,14 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Pendente
 
+### Divida conhecida da UI
+- [ ] **Direccao da violacao tem duas fontes.** O tile deduz `ACIMA`/`ABAIXO` dos limites
+  (`ui_dashboard.c`), enquanto o cartao da coluna usa a string que o chamador passou
+  (`ui_alarme_mostrar`). Apanhado na captura `t5-esteira-1.png`, onde os dois discordam.
+  Ali era artefacto do teste (alarmes forcados com valores dentro da faixa), mas com o
+  detector real da T4 do plano do firmware passam a poder discordar a serio. Unificar
+  quando o detector existir — e ele quem sabe a direccao.
+
 ### Host / native (sem hardware)
 - [ ] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia
 - [ ] T2 — `fmt_num` + linha de leitura
