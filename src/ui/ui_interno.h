@@ -68,6 +68,22 @@ void ui_mostrar_pagina(size_t atual, size_t total);
 void ui_alarmes_criar(lv_obj_t *pai);
 extern int ui_densidade;
 
+/* Gaveta lateral esquerda (U6 do spec). Vive na tela, nao na camada de
+ * conteudo, para sobreviver as reconstrucoes do dashboard. */
+#define UI_LARG_GAVETA 260
+
+void ui_gaveta_criar(lv_obj_t *tela);
+void ui_gaveta_abrir(void);
+void ui_gaveta_fechar(void);
+/* O puxador e criado pelo shell (ui.c) porque a coluna de 16 px faz parte da
+ * geometria da grade; quem lhe da comportamento e a gaveta. */
+void ui_gaveta_ligar_puxador(lv_obj_t *puxador);
+/* `tela` a NULL = destino ainda por ligar (abre nada, mas parece normal);
+ * `futuro` = nao ha tela planeada, e o item mostra-se apagado. */
+void ui_gaveta_registrar_destino(const char *nome, const char *sufixo,
+                                 lv_obj_t *tela, int futuro);
+void ui_mostrar_tela_cheia(lv_obj_t *tela);
+
 /* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e
  * quem os aplica; o ui.c le o ui_retoma_s no ui_movimento_permitido. */
 extern unsigned ui_rotacao_s;

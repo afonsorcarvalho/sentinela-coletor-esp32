@@ -56,6 +56,31 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 6** — gaveta lateral esquerda ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  `ui_gaveta.c` novo (véu, painel de 260 px, quatro destinos, rodapé com
+  `coletor_id`/fw/cfg) e o puxador de 16 px do shell ganhou toque e arrasto.
+  A gaveta vive na tela, não na camada de conteúdo — sobrevive às reconstruções
+  do dashboard.
+  **Verificado por captura:** fechada, o painel é pixel a pixel igual a
+  `t5-sem-alarmes.png` fora dos dígitos do mock (2006 px diferentes, todos nas
+  duas linhas dos valores); aberta, painel de 260 px medido, véu a escurecer o
+  resto, Diagnóstico/Configuração normais e Histórico/Sobre apagados; aberta com
+  a coluna de alarmes presente, as duas coexistem sem se sobreporem (U6).
+  PNG em `docs/capturas/t6-*.png`.
+  **Falta a confirmação do Afonso:** o toque e o arrasto no puxador — a gaveta
+  foi aberta por código temporário (revertido) porque não há dedos deste lado.
+  **Desvios ao plano:** (1) o plano dava um único `ativo` aos destinos, e com
+  todos inactivos nesta task os quatro ficavam apagados — separou-se aparência
+  (`futuro`) de comportamento (`tela != NULL`); (2) o LVGL 9 não tem borda
+  tracejada (só `line_dash_*`, para `lv_line`), então o "tracejado" do spec §6 é
+  um item sem preenchimento, com borda e texto cinzentos a 60% de opacidade;
+  (3) o puxador sobe para a frente do painel quando a gaveta abre — com 260 px
+  ancorados em x=0 ficava tapado, e "fecha por toque no puxador" (spec §6) era
+  impossível; (4) a marca central do puxador teve de perder o
+  `LV_OBJ_FLAG_CLICKABLE` que o LVGL dá por omissão, senão engolia o toque no
+  centro exacto do alvo; (5) `ui_voltar_ao_dashboard` não foi escrito — nenhuma
+  tela cheia é alcançável ainda, e ele nasce com o botão de voltar da Task 7.
+
 - 2026-07-28 — **UI Task 5** — coluna de alarmes com esteira ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   `ui_alarmes.c` novo (coluna condicional de 160 px, esteira contínua, gradientes
   nas duas bordas, cartão sem botão), `ui_dashboard_ajustar_largura` a reflurar a

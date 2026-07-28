@@ -361,9 +361,9 @@ void ui_mostrar_pagina(size_t atual, size_t total) {
     lv_label_set_text_fmt(rot_pagina, "%u/%u", (unsigned)(atual + 1), (unsigned)total);
 }
 
-/* Puxador da gaveta: 16 px, sempre visivel. A gaveta em si e a Task 6 —
- * aqui fica so a coluna reservada, para a largura da grade ja bater com o
- * ui_calc_largura_grade desde o inicio. */
+/* Puxador da gaveta: 16 px, sempre visivel, coluna propria a esquerda para a
+ * largura da grade bater com o ui_calc_largura_grade. O comportamento (toque e
+ * arrasto) vem da gaveta; aqui so se cria a faixa e se lha entrega. */
 static void montar_puxador(lv_obj_t *tela) {
     lv_obj_t *p = lv_obj_create(tela);
     lv_obj_set_size(p, UI_LARGURA_PUXADOR, ALTURA_CONTEUDO);
@@ -378,7 +378,13 @@ static void montar_puxador(lv_obj_t *tela) {
     lv_obj_set_style_bg_color(marca, lv_color_hex(0x4B525C), 0);
     lv_obj_set_style_border_width(marca, 0, 0);
     lv_obj_set_style_radius(marca, 1, 0);
+    /* Um lv_obj nasce clicavel (lv_obj.c: obj->flags = LV_OBJ_FLAG_CLICKABLE),
+     * e a marca ocupa justamente o centro do puxador — o sitio onde o dedo
+     * pousa. Sem isto, o toque mais natural era o unico que nao abria a gaveta. */
+    lv_obj_clear_flag(marca, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(marca);
+
+    ui_gaveta_ligar_puxador(p);
 }
 
 static void montar_shell(void) {
@@ -402,6 +408,14 @@ static void montar_shell(void) {
     ui_dashboard_criar(conteudo);
     /* Depois do dashboard: a coluna sobrepoe-se a grade quando entra. */
     ui_alarmes_criar(conteudo);
+
+    /* Na tela e por ultimo: a gaveta cobre tudo, incluindo barra e rodape, e
+     * fica fora do conteudo que o dashboard limpa a cada reconstrucao. */
+    ui_gaveta_criar(tela);
+    ui_gaveta_registrar_destino("Diagnostico", "", NULL, 0);    /* Task 7 liga */
+    ui_gaveta_registrar_destino("Configuracao", "PIN", NULL, 0); /* Task 8 liga */
+    ui_gaveta_registrar_destino("Historico", "futuro", NULL, 1);
+    ui_gaveta_registrar_destino("Sobre", "futuro", NULL, 1);
 }
 
 static void tarefa_lvgl(void *arg) {
