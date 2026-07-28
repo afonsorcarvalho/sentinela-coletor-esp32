@@ -787,16 +787,45 @@ Em `src/ui/ui_alarmes.c`, acrescentar o include no topo, junto aos outros:
 #include "ui_historico_dados.h"
 ```
 
-Dentro de `ui_alarme_mostrar`, no bloco que so corre na primeira vez, logo a
-seguir a `snprintf(a->sensor_id, sizeof a->sensor_id, "%s", sensor_id);`:
+**Reestruturar a entrada de `ui_alarme_mostrar`.** O calculo do instante de
+inicio sobe para fora do bloco de capacidade, e o historico abre no seu proprio
+`if (!a)`:
 
 ```c
-        /* O episodio abre-se AQUI e nao no chamador: este bloco e a borda de
-         * subida — so corre quando ainda nao havia cartao para este sensor. A
-         * esteira e o historico passam a ler o mesmo sinal no mesmo instante,
-         * portanto nao podem discordar. */
+void ui_alarme_mostrar(const char *sensor_id, double valor,
+                       const char *tipo_violacao, unsigned long segundos) {
+    ui_lock();
+    alarme_t *a = NULL;
+    for (size_t i = 0; i < n_alarmes; i++) {
+        if (strcmp(alarmes[i].sensor_id, sensor_id) == 0) { a = &alarmes[i]; break; }
+    }
+
+    /* `segundos` diz ha quanto tempo o alarme JA dura — depois de um reboot com
+     * o alarme activo nao vem zero. A esteira ja o usa para o seu relogio; o
+     * historico tem de partir do mesmo instante, senao o cartao diz "20 min" e a
+     * linha do historico diz "< 1 min" para o mesmo alarme. Era exactamente a
+     * discordancia que a decisao D4 do spec existe para impedir. */
+    uint32_t desde_ms = ui_agora_ms() - (uint32_t)(segundos * 1000UL);
+
+    /* O episodio abre-se AQUI e nao no chamador: este `if (!a)` e a borda de
+     * subida. A esteira e o historico leem o mesmo sinal no mesmo instante,
+     * portanto nao podem discordar.
+     *
+     * E fica FORA do teste de capacidade de proposito. A esteira so mostra 24
+     * cartoes; o anel guarda 50. Com a esteira cheia, o bloco de baixo nao corre
+     * e o 25.o alarme nunca chegaria ao historico — um furo silencioso, e logo
+     * na altura em que ha mais alarmes do que alguem consegue ver. */
+    if (!a) {
         ui_hist_abrir(sensor_id, tipo_violacao, ui_relogio_dia(),
-                      ui_relogio_hora(), ui_agora_ms());
+                      ui_relogio_hora(), desde_ms);
+    }
+```
+
+E dentro do bloco que ja existia, trocar a linha do `desde_ms` para reaproveitar
+o valor calculado acima:
+
+```c
+        a->desde_ms = desde_ms;
 ```
 
 - [ ] **Step 3: Enganchar em `ui_alarme_esconder`**
