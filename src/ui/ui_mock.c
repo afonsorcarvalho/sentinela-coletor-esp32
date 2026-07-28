@@ -47,6 +47,11 @@ static void tarefa_mock(void *arg) {
             int alarme = (m->lmin > v) || (v > m->lmax);
             ui_atualizar_leitura(m->id, v, m->unidade, "ok", alarme,
                                  1, m->lmin, 1, m->lmax);
+            if (alarme) {
+                ui_alarme_mostrar(m->id, v, v > m->lmax ? "acima" : "abaixo", 0);
+            } else {
+                ui_alarme_esconder(m->id);
+            }
         }
         ui_atualizar_status(1, 1, 7 * 1024 * 1024, "14:32:07");
         t++;

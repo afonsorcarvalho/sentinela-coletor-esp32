@@ -10,6 +10,10 @@
 #define UI_MAX_SENSORES 24
 #define UI_HIST 60
 
+#define UI_MAX_ALARMES 24
+#define UI_ALT_CARTAO 64
+#define UI_GAP_CARTAO 8
+
 typedef struct {
     bool usado;
     char sensor_id[48];
@@ -52,11 +56,16 @@ void ui_dashboard_reconstruir(void);
 void ui_dashboard_marcar_sujo(void);
 void ui_dashboard_aplicar_pendente(void);
 void ui_dashboard_refletir(ui_sensor_t *s);
-/* Salta para a pagina de um sensor e segura la. Existe para o alarme da Task 5
- * (U7 do spec) — ainda ninguem chama. */
+/* Salta para a pagina de um sensor e segura la (U7 do spec). Chamado pela
+ * coluna de alarmes quando entra um alarme novo. */
 void ui_dashboard_ir_para_sensor(const char *sensor_id);
+/* A coluna chama isto ao entrar/sair: a grade passa de 784 para 624 px. So
+ * reconstroi quando o estado muda, nunca a cada alarme. */
+void ui_dashboard_ajustar_largura(int tem_alarme);
 /* O rodape vive no ui.c; quem sabe em que pagina esta e o dashboard. */
 void ui_mostrar_pagina(size_t atual, size_t total);
+
+void ui_alarmes_criar(lv_obj_t *pai);
 extern int ui_densidade;
 
 /* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e

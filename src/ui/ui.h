@@ -36,7 +36,14 @@ void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unida
 
 void ui_definir_densidade(int tiles_por_pagina);
 
-/* rotacao_s a 0 desliga o carrossel; esteira_px_s so tem efeito na Task 5. */
+/* rotacao_s a 0 desliga o carrossel; esteira_px_s a 0 desliga a esteira. */
 void ui_definir_ritmo(unsigned rotacao_s, unsigned retoma_s, unsigned esteira_px_s);
+
+/* Alimentam a coluna de alarmes. Chamar mostrar repetidamente para o mesmo
+ * sensor so actualiza o cartao; o salto do carrossel (U7) e a entrada da coluna
+ * acontecem apenas na primeira vez. */
+void ui_alarme_mostrar(const char *sensor_id, double valor,
+                       const char *tipo_violacao, unsigned long segundos);
+void ui_alarme_esconder(const char *sensor_id);
 
 void ui_mock_iniciar(void);

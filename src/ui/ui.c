@@ -400,6 +400,8 @@ static void montar_shell(void) {
     lv_obj_clear_flag(conteudo, LV_OBJ_FLAG_SCROLLABLE);
 
     ui_dashboard_criar(conteudo);
+    /* Depois do dashboard: a coluna sobrepoe-se a grade quando entra. */
+    ui_alarmes_criar(conteudo);
 }
 
 static void tarefa_lvgl(void *arg) {

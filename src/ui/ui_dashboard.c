@@ -28,6 +28,7 @@ static bool grade_suja;
 static lv_timer_t *timer_carrossel;
 static size_t pagina_atual;
 static uint32_t segurar_ate_ms;   /* alarme segura a pagina por um tempo */
+static int com_alarme;            /* a coluna de alarmes esta presente */
 
 static const lv_font_t *fonte_do_valor(int densidade) {
     switch (ui_calc_densidade_valida(densidade)) {
@@ -124,6 +125,17 @@ void ui_dashboard_ir_para_sensor(const char *sensor_id) {
     }
 }
 
+/* Reconstruir a grade a cada alarme seria caro e desnecessario: a largura so
+ * muda entre "ha coluna" e "nao ha". E marca-se sujo em vez de reconstruir aqui
+ * mesmo, porque quem chama e a tarefa do leitor — uma oscilacao em volta do
+ * limite daria uma rajada de reconstrucoes fora da tarefa do LVGL, que e a
+ * receita da armadilha 11. */
+void ui_dashboard_ajustar_largura(int tem_alarme) {
+    if (com_alarme == tem_alarme) return;
+    com_alarme = tem_alarme;
+    ui_dashboard_marcar_sujo();
+}
+
 void ui_definir_ritmo(unsigned rotacao_s, unsigned retoma_s, unsigned esteira_px_s) {
     ui_lock();
     ui_rotacao_s = rotacao_s;
@@ -161,16 +173,15 @@ void ui_dashboard_reconstruir(void) {
     int colunas, linhas;
     ui_calc_grade(d, &colunas, &linhas);
 
-    /* A largura da grade nao depende ainda da coluna de alarmes (Task 5). */
-    int larg_area = ui_calc_largura_grade(0);
+    /* Com a coluna de alarmes presente sobram 624 px em vez de 784. */
+    int larg_area = ui_calc_largura_grade(com_alarme);
+    lv_obj_set_width(paginador, larg_area);
     const int gap = 8;
     int larg = (larg_area - gap * (colunas + 1)) / colunas;
     int alt = (ALTURA_CONTEUDO - gap * (linhas + 1)) / linhas;
 
     n_paginas = ui_calc_paginas(ui_n_sensores, d);
-    /* O lv_obj_clean poe o scroll de volta a zero — a pagina corrente tem de
-     * acompanhar, senao o carrossel continua a contar do sitio que ja nao ha. */
-    pagina_atual = 0;
+    if (pagina_atual >= n_paginas) pagina_atual = 0;
     ui_mostrar_pagina(pagina_atual, n_paginas);
 
     for (size_t p = 0; p < n_paginas; p++) {
@@ -180,6 +191,12 @@ void ui_dashboard_reconstruir(void) {
         lv_obj_set_flex_flow(paginas[p], LV_FLEX_FLOW_ROW_WRAP);
         lv_obj_clear_flag(paginas[p], LV_OBJ_FLAG_SCROLLABLE);
     }
+
+    /* O lv_obj_clean poe o scroll de volta a zero, e o primeiro alarme chega
+     * antes da reconstrucao que ele proprio provoca: sem repor a pagina aqui, o
+     * salto do U7 era desfeito pelo refluxo da grade e o painel voltava a
+     * pagina 1 com o sensor em alarme fora da vista. */
+    lv_tileview_set_tile_by_index(paginador, (uint32_t)pagina_atual, 0, LV_ANIM_OFF);
 
     if (ui_n_sensores == 0) {
         lv_obj_t *aviso = ui_rotulo(paginas[0],

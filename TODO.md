@@ -48,6 +48,28 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 5** — coluna de alarmes com esteira ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  `ui_alarmes.c` novo (coluna condicional de 160 px, esteira contínua, gradientes
+  nas duas bordas, cartão sem botão), `ui_dashboard_ajustar_largura` a reflurar a
+  grade entre 784 e 624 px, e o mock a alimentar `ui_alarme_mostrar/esconder`.
+  Primeiro consumidor do `ui_dashboard_ir_para_sensor` (U7).
+  **Verificado por captura:** sem alarmes a coluna não existe e os tiles medem
+  ~380 px; com 1 alarme a coluna entra e os tiles caem para ~306 px; com 2 alarmes
+  o cabeçalho diz `[2]`, o mais recente (CAM-06) está em cima e o rodapé marca
+  `2/3`, que é a página do CAM-06 — o salto do U7 a funcionar. Com 8 alarmes
+  forçados, duas capturas a 4 s de intervalo mostram os cartões em posições
+  diferentes e os gradientes nas duas bordas. PNG em `docs/capturas/t5-*.png`.
+  **Falta a confirmação do Afonso:** o congelamento ao toque (não há dedos aqui).
+  **Desvios ao plano:** (1) o plano reconstruía a fita a cada leitura e punha o
+  deslocamento a zero — a esteira nunca teria andado; passou a coalescer por
+  `fita_suja` na batida do timer; (2) a fita duplica-se quando transborda, senão
+  a coluna esvaziava-se até ao salto de volta; (3) a velocidade vem mesmo do
+  `ui_esteira_px_s` (acumulador de milésimos de px) em vez de 1 px por batida
+  fixa; (4) os gradientes do spec §5.2 e a contagem no cabeçalho faltavam no
+  plano; (5) `ui_dashboard_reconstruir` repõe a página corrente — sem isso o
+  refluxo da grade desfazia o salto do U7; (6) `ui_alarmes_ativos()` não foi
+  escrito: ninguém o consome.
+
 - 2026-07-28 — **UI Task 4** — carrossel e congelamento ao toque ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   Timer de 8 s no `ui_dashboard.c`, indicador `n/m` no rodapé, `ui_definir_ritmo`
   e `ui_dashboard_ir_para_sensor` (para a Task 5 usar). **Step 0 feito:**
