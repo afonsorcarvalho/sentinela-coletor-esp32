@@ -28,12 +28,19 @@ void relogio_iniciar(void) {
     setenv("TZ", TZ_COLETOR, 1);
     tzset();
 
+    /*
+     * Um servidor fixo e mais nada. A primeira versao pedia tambem o servidor
+     * anunciado por DHCP, e isso exige CONFIG_LWIP_DHCP_GET_NTP_SRV — sem ele o
+     * esp_netif_sntp_init recusa com ESP_ERR_INVALID_ARG e o relogio nunca
+     * arranca. Um knob a mais do que o preciso custou uma gravacao.
+     *
+     * ponytail: numa fabrica sem saida para a internet isto nao acerta, e a hora
+     * teria de vir do Hub. Fica para quando a config (T11) disser qual e a fonte
+     * — inventar agora um segundo caminho que ninguem exercita e adivinhar.
+     */
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-    /* Arranca sozinho quando houver IP, e volta a acertar sem ninguem pedir. */
     cfg.start = true;
-    cfg.server_from_dhcp = true;
     cfg.renew_servers_after_new_IP = true;
-    cfg.index_of_first_server = 1;
     cfg.ip_event_to_renew = IP_EVENT_STA_GOT_IP;
 
     esp_err_t e = esp_netif_sntp_init(&cfg);

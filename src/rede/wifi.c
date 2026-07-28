@@ -23,17 +23,37 @@ static int ligado;
 static char ssid_actual[33];
 static unsigned quedas;
 
+/*
+ * O motivo da desconexao e a diferenca entre "senha errada" e "o AP mandou-nos
+ * embora", e sem ele so resta adivinhar. Os que aparecem de facto em campo:
+ *   15  / 204  handshake a expirar — quase sempre senha errada
+ *   201        AP nao encontrado (SSID mal escrito, ou fora de alcance)
+ *   2 / 3 / 4  o AP desassociou (sinal fraco, AP cheio, roaming)
+ *   205        ligacao perdida
+ */
+static const char *motivo_texto(uint8_t r) {
+    switch (r) {
+        case 15: case 204: return "handshake expirou (senha errada?)";
+        case 201: return "AP nao encontrado (SSID errado ou fora de alcance)";
+        case 205: return "ligacao perdida";
+        case 2: case 3: case 4: return "o AP desassociou-nos";
+        default: return "ver esp_wifi_types.h";
+    }
+}
+
 static void ao_evento(void *arg, esp_event_base_t base, int32_t id, void *dados) {
     (void)arg;
-    (void)dados;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (ligado) {
-            ligado = 0;
-            quedas++;
-            ESP_LOGW(TAG, "ligacao caiu (%u vezes); a tentar de novo", quedas);
-        }
+        const wifi_event_sta_disconnected_t *d = dados;
+        uint8_t motivo = d ? d->reason : 0;
+        ligado = 0;
+        quedas++;
+        /* Sem limite de ritmo isto enche a consola a cada 6 s, mas e o que se
+         * quer enquanto nao ligar: e o unico sinal de porque nao liga. */
+        ESP_LOGW(TAG, "desligado (%u): motivo %u — %s", quedas, motivo,
+                 motivo_texto(motivo));
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ligado = 1;
