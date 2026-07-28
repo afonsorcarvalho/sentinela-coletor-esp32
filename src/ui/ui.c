@@ -62,13 +62,39 @@ static void ch422g_escrever(i2c_master_dev_handle_t dev, uint8_t valor) {
     ESP_ERROR_CHECK(i2c_master_transmit(dev, &valor, 1, 1000));
 }
 
+/*
+ * O CH422G escreve os oito IO de uma vez, e neste byte moram o reset do painel,
+ * o reset do touch, o backlight e o CS do cartao SD. Quem escrever sem ler o
+ * shadow apaga o ecra. Como o SD passou a mexer no EXIO4 a partir da tarefa de
+ * armazenamento, o read-modify-write deixou de ser exclusivo do arranque e
+ * precisa de exclusao mutua.
+ */
+static SemaphoreHandle_t exio_mutex;
+
 static void exio_definir(uint8_t mascara, int alto) {
+    if (exio_mutex) xSemaphoreTake(exio_mutex, portMAX_DELAY);
     if (alto) {
         estado_exio |= mascara;
     } else {
         estado_exio &= (uint8_t)~mascara;
     }
     ch422g_escrever(ch422g_io, estado_exio);
+    if (exio_mutex) xSemaphoreGive(exio_mutex);
+}
+
+void ui_exio_sd_cs(int baixo) {
+    if (!ch422g_io) return;
+    if (exio_mutex) xSemaphoreTake(exio_mutex, portMAX_DELAY);
+    if (baixo) {
+        estado_exio &= (uint8_t)~EXIO4_SD_CS;
+    } else {
+        estado_exio |= EXIO4_SD_CS;
+    }
+    /* Sem ESP_ERROR_CHECK: isto corre por cada comando SD, e abortar a placa
+     * por causa de um tropecao no I2C seria pior do que a transaccao falhar e o
+     * driver do cartao repetir. */
+    (void)i2c_master_transmit(ch422g_io, &estado_exio, 1, 100);
+    if (exio_mutex) xSemaphoreGive(exio_mutex);
 }
 
 static void adicionar_dispositivo(uint8_t endereco, i2c_master_dev_handle_t *saida) {
@@ -89,6 +115,7 @@ static void i2c_iniciar(void) {
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
+    exio_mutex = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &barramento));
     adicionar_dispositivo(CH422G_MODO, &ch422g_modo);
     adicionar_dispositivo(CH422G_SAIDA_IO, &ch422g_io);

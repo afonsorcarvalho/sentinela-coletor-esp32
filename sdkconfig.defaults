@@ -41,3 +41,12 @@ CONFIG_FREERTOS_HZ=1000
 # a tudo o que a ISR toca. Nao ficou diagnosticado. Ver TODO.md.
 # CONFIG_LCD_RGB_ISR_IRAM_SAFE nao definido de proposito.
 CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
+
+# FatFs: nomes longos. O default do IDF e 8.3, e os nomes do contrato
+# ("2026-07-27_HUB-A-COL-A_leituras.txt") sairiam truncados SEM ERRO NENHUM —
+# o ficheiro grava-se, e so a validacao no servidor e que rejeita, muito depois.
+# LFN_HEAP e nao LFN_STACK: o buffer de 255 chars na stack somava-se a caminhos
+# de FatFs ja fundos, e stack overflow no caminho do diskio foi o bug mais caro
+# do projecto irmao (ver docs/HARDWARE.md).
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255

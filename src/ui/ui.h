@@ -59,4 +59,13 @@ void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
                             const char *ultimo_selado, int config_versao,
                             const char *fonte_hora);
 
+/*
+ * O CS do cartao SD e o EXIO4 do CH422G — o mesmo expansor, e o mesmo byte, que
+ * governa o reset do painel, o reset do touch e o backlight. Nao ha aqui um
+ * GPIO para o driver do SD usar, e um segundo shadow do byte apagaria o ecra na
+ * primeira transaccao. Por isso o armazenamento pede o CS a quem ja e dono do
+ * expansor, em vez de falar com ele por fora. `baixo` selecciona o cartao.
+ */
+void ui_exio_sd_cs(int baixo);
+
 void ui_mock_iniciar(void);

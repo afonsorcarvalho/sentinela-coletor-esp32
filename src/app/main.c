@@ -3,6 +3,7 @@
 
 #include "esp_log.h"
 #include "app/coleta.h"
+#include "armazenamento/sd.h"
 #include "screen_dump.h"
 #include "touch_inject.h"
 #include "ui/ui.h"
@@ -16,6 +17,21 @@ void ui_marcar_toque(void);
 
 void app_main(void) {
     ui_iniciar();
+
+    /* Depois do ui_iniciar(), que e quem cria o barramento I2C e o expansor onde
+     * mora o CS do cartao. Antes disso nao ha como seleccionar o SD. */
+    if (armazenamento_montar_sd() == 0) {
+        unsigned long livre = 0, total = 0;
+        armazenamento_espaco_kb(&livre, &total);
+        ESP_LOGI(TAG, "SD: %lu KB livres de %lu KB", livre, total);
+        /* Uma linha por arranque. Serve de prova de que o append chega mesmo ao
+         * cartao, e de historico de reinicios quando o coletor estiver em campo. */
+        armazenamento_anexar_linha(SD_PONTO_MONTAGEM "/arranques.txt",
+                                   "coletor arrancou");
+    } else {
+        ESP_LOGW(TAG, "sem cartao SD: as leituras nao serao gravadas");
+    }
+
     coleta_iniciar();
 
     screen_dump_cfg_t sd = {
