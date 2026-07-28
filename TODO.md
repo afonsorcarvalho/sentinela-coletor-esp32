@@ -10,6 +10,13 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Pendente
 
 ### Divida conhecida da UI
+- [ ] **Tela de configuracao nao aplica nada.** `ui_config.c` mostra e aceita SSID,
+  senha WiFi, host/porta do broker, `coletor_id` e credencial FTP, mas so o PIN
+  persiste. Ligar os campos ao agente de configuracao (T11) quando ele existir; ate
+  la a tela diz por escrito que se perdem ao reiniciar.
+- [ ] **QR e fingerprint da chave publica sao de exemplo.** `PEM_EXEMPLO` /
+  `FINGERPRINT_EXEMPLO` em `ui_config.c`, marcados como exemplo no ecra e no codigo.
+  Trocar pela pubkey real quando o assinador (T7) existir.
 - [ ] **Direccao da violacao tem duas fontes.** O tile deduz `ACIMA`/`ABAIXO` dos limites
   (`ui_dashboard.c`), enquanto o cartao da coluna usa a string que o chamador passou
   (`ui_alarme_mostrar`). Apanhado na captura `t5-esteira-1.png`, onde os dois discordam.
@@ -55,6 +62,25 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **UI Task 8** — tela de configuração/provisionamento (design §6,
+  plano T14 step 4). `ui_config.c` novo: tela cheia com duas fases — PIN de 4
+  dígitos (`lv_buttonmatrix`, campo mascarado a asteriscos, PIN em NVS
+  `coletor`/`pin_ui`, default `0000` com aviso amarelo enquanto for o de fábrica)
+  e, só depois, os campos (`lv_textarea` para SSID, senha WiFi, host/porta do
+  broker, `coletor_id`, utilizador e senha FTP) com `lv_keyboard` que aparece ao
+  toque. Botão "Chave publica" com `lv_qrcode` do PEM e fingerprint em texto
+  grande. Aviso obrigatório do §5.2 (credencial FTP sobrescrita pelo Odoo) fixo no
+  topo da fase 2. Destino `Configuracao` ligado no `montar_shell`; `nvs_flash`
+  acrescentado aos `REQUIRES` do `src/CMakeLists.txt`.
+  **Verificado por toque sintético e captura:** PIN errado recusa e limpa; `0000`
+  entra; o teclado nunca tapa o campo em edição (a área encolhe e rola); o QR sai
+  preto sobre cartão branco, inteiro; `< Voltar` volta ao dashboard **e retranca**
+  (a captura de re-entrada é byte-idêntica à primeira, crc `31b1c7ce`). Troca de
+  PIN gravada e reconfirmada: com `1379` gravado, `0000` passa a ser recusado e o
+  aviso de fábrica desaparece; restaurado a `0000` no fim. PNG em
+  `docs/capturas/t8-*.png`.
+  **Só o PIN persiste** — o resto é interface à espera da T11.
 
 - 2026-07-28 — **UI Task 7** — tela de diagnóstico ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   `ui_diag.c` novo (tela cheia opaca com `< Voltar`, `lv_table` do barramento e

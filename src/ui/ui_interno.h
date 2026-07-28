@@ -90,6 +90,10 @@ void ui_voltar_ao_dashboard(void);
 /* Devolve a tela criada, para o ui.c a registar como destino da gaveta. */
 lv_obj_t *ui_diag_criar(lv_obj_t *tela);
 
+/* Tela de configuracao/provisionamento (design §6). Protegida por PIN; so o PIN
+ * persiste (NVS "coletor"/"pin_ui"). Mesmo contrato do ui_diag_criar. */
+lv_obj_t *ui_config_criar(lv_obj_t *tela);
+
 /* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e
  * quem os aplica; o ui.c le o ui_retoma_s no ui_movimento_permitido. */
 extern unsigned ui_rotacao_s;

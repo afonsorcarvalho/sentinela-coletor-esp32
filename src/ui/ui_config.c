@@ -1,0 +1,545 @@
+/*
+ * Tela de configuracao / provisionamento (design §6, linha "Provisionamento").
+ *
+ * Existe para eliminar o cabo serial e o portal cativo: o tecnico chega ao
+ * painel, digita o PIN, e ve WiFi, broker, coletor_id e credencial FTP no mesmo
+ * sitio onde ja estava de pe. O QR da chave publica fecha o enrollment no Odoo
+ * sem ninguem transcrever 178 caracteres de PEM a mao.
+ *
+ * Duas fases na mesma tela cheia, e a segunda so existe depois da primeira:
+ *   fase 1 — PIN de 4 digitos, teclado numerico, campo mascarado
+ *   fase 2 — campos + botao da chave publica
+ * Sair (o "< Voltar") volta sempre a fase 1: uma tela de provisionamento que
+ * fica destrancada depois da primeira visita nao esta protegida por PIN nenhum,
+ * esta protegida pela sorte de ninguem passar por ali a seguir.
+ *
+ * O QUE PERSISTE: so o PIN, em NVS ("coletor"/"pin_ui"). Os restantes campos
+ * sao aceites e mostrados, mas NAO sao aplicados nem gravados — quem os consome
+ * e o agente de configuracao (T11 do plano do firmware), que ainda nao existe.
+ * A tela diz isso por escrito, porque um tecnico que confie num campo que nao
+ * grava perde uma viagem.
+ */
+#include <string.h>
+
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#include "ui.h"
+#include "ui_calc.h"
+#include "ui_interno.h"
+#include "ui_tema.h"
+
+#define NVS_NAMESPACE "coletor"
+#define NVS_CHAVE_PIN "pin_ui"
+#define PIN_FABRICA "0000"
+#define PIN_DIGITOS 4
+
+#define ALT_TECLADO 190
+#define TOPO_CAMPOS 100
+#define ALT_CAMPOS (480 - TOPO_CAMPOS - 8)
+/* Com o teclado em cima, a area util acaba onde ele comeca. Nao e cosmetica:
+ * um campo tapado pelo proprio teclado que o esta a preencher e inutilizavel, e
+ * e o modo de falha classico de 800x480. */
+#define ALT_CAMPOS_TECLADO (480 - ALT_TECLADO - TOPO_CAMPOS - 4)
+
+#define LARG_CELULA 370
+
+/*
+ * EXEMPLO, NAO E A CHAVE DESTE COLETOR.
+ *
+ * O assinador (T7 do plano do firmware) e quem gera a chave em NVS no primeiro
+ * boot e exporta o PEM e o fingerprint; ele ainda nao existe. Estes dois
+ * literais estao aqui so para o QR e o texto grande terem forma e tamanho reais
+ * — ler este QR com o telemovel devolve um PEM que nao serve para enrolar nada.
+ * Quando a T7 aterrar, trocar por ui_assinador_pem() / _fingerprint().
+ */
+static const char PEM_EXEMPLO[] =
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEXEMPLOnaoUseEmProducaoX9kQ2\n"
+    "7ZrJ0mV5tGqLd3wCbA8fH1sPzYvN4eRkTuMiXoBpAqLsDfGhJkNmOpQrStUvWxYz\n"
+    "-----END PUBLIC KEY-----\n";
+static const char FINGERPRINT_EXEMPLO[] = "3F2A 9C41 D7B8 06E5";
+
+/* ------------------------------------------------------------- estado --- */
+
+static lv_obj_t *tela_config;
+static lv_obj_t *painel_pin, *painel_campos, *painel_chave;
+static lv_obj_t *rot_pin_mascara, *rot_pin_erro, *rot_pin_fabrica;
+static lv_obj_t *campos, *teclado, *bt_chave;
+static lv_obj_t *ta_ssid, *ta_senha_wifi, *ta_broker, *ta_porta, *ta_coletor_id,
+    *ta_ftp_user, *ta_ftp_senha, *ta_pin_novo;
+static lv_obj_t *rot_pin_gravado;
+
+/* Nunca sai daqui: nao vai a log, nao vai a serial, nao vai ao ecra. */
+static char pin_guardado[8];
+static char pin_digitado[PIN_DIGITOS + 1];
+static int pin_e_de_fabrica;
+
+/* ---------------------------------------------------------------- NVS --- */
+
+static void nvs_garantir(void) {
+    static int feito;
+    if (feito) return;
+    feito = 1;
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+}
+
+static void pin_carregar(void) {
+    nvs_garantir();
+    snprintf(pin_guardado, sizeof pin_guardado, "%s", PIN_FABRICA);
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        char lido[8];
+        size_t n = sizeof lido;
+        if (nvs_get_str(h, NVS_CHAVE_PIN, lido, &n) == ESP_OK &&
+            strlen(lido) == PIN_DIGITOS) {
+            snprintf(pin_guardado, sizeof pin_guardado, "%s", lido);
+        }
+        nvs_close(h);
+    }
+    pin_e_de_fabrica = strcmp(pin_guardado, PIN_FABRICA) == 0;
+}
+
+static int pin_gravar(const char *novo) {
+    nvs_garantir();
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return 0;
+    esp_err_t e = nvs_set_str(h, NVS_CHAVE_PIN, novo);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    if (e != ESP_OK) return 0;
+    snprintf(pin_guardado, sizeof pin_guardado, "%s", novo);
+    pin_e_de_fabrica = strcmp(pin_guardado, PIN_FABRICA) == 0;
+    return 1;
+}
+
+/* --------------------------------------------------------------- fases --- */
+
+static void teclado_esconder(void) {
+    if (!teclado) return;
+    lv_obj_add_flag(teclado, LV_OBJ_FLAG_HIDDEN);
+    lv_keyboard_set_textarea(teclado, NULL);
+    lv_obj_set_height(campos, ALT_CAMPOS);
+}
+
+/* O mascarado e feito a mao, com asteriscos, e nao com o password mode do
+ * lv_textarea: esse mostra o caracter durante 1,5 s antes de o tapar, e uma
+ * captura de ecra (ou um ombro) apanhada nessa janela le o digito. */
+static void pin_pintar(void) {
+    char m[PIN_DIGITOS * 2] = {0};
+    size_t n = strlen(pin_digitado);
+    for (size_t i = 0; i < PIN_DIGITOS; i++) {
+        m[i * 2] = (i < n) ? '*' : '_';
+        m[i * 2 + 1] = ' ';
+    }
+    m[PIN_DIGITOS * 2 - 1] = '\0';
+    lv_label_set_text(rot_pin_mascara, m);
+}
+
+static void ir_para_fase_pin(void) {
+    pin_digitado[0] = '\0';
+    pin_pintar();
+    lv_obj_add_flag(rot_pin_erro, LV_OBJ_FLAG_HIDDEN);
+    teclado_esconder();
+    lv_obj_add_flag(painel_campos, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(painel_chave, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(painel_pin, LV_OBJ_FLAG_HIDDEN);
+    /* A chave publica nao e segredo, mas o botao vive na fase 2: com ele em
+     * cima da fase do PIN, metade da tela protegida abre sem PIN e o ecra
+     * deixa de dizer com clareza o que esta trancado. */
+    lv_obj_add_flag(bt_chave, LV_OBJ_FLAG_HIDDEN);
+    if (pin_e_de_fabrica) {
+        lv_obj_clear_flag(rot_pin_fabrica, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(rot_pin_fabrica, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void ir_para_fase_campos(void) {
+    lv_obj_add_flag(painel_pin, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(painel_chave, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(painel_campos, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(bt_chave, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ------------------------------------------------------------- eventos --- */
+
+static void ao_tocar_voltar(lv_event_t *ev) {
+    (void)ev;
+    ir_para_fase_pin();
+    ui_voltar_ao_dashboard();
+}
+
+static void ao_tocar_tecla_pin(lv_event_t *ev) {
+    lv_obj_t *bm = lv_event_get_target(ev);
+    const char *t = lv_buttonmatrix_get_button_text(
+        bm, lv_buttonmatrix_get_selected_button(bm));
+    if (!t) return;
+
+    if (t[0] == 'L') { /* Limpar */
+        pin_digitado[0] = '\0';
+        lv_obj_add_flag(rot_pin_erro, LV_OBJ_FLAG_HIDDEN);
+        pin_pintar();
+        return;
+    }
+
+    size_t n = strlen(pin_digitado);
+    if (n >= PIN_DIGITOS) return;
+    pin_digitado[n] = t[0];
+    pin_digitado[n + 1] = '\0';
+    lv_obj_add_flag(rot_pin_erro, LV_OBJ_FLAG_HIDDEN);
+    pin_pintar();
+
+    if (n + 1 < PIN_DIGITOS) return;
+
+    if (strcmp(pin_digitado, pin_guardado) == 0) {
+        pin_digitado[0] = '\0';
+        pin_pintar();
+        ir_para_fase_campos();
+    } else {
+        /* Recusa e limpa. Sem contagem de tentativas nem bloqueio temporizado:
+         * ponytail: quem chega ao painel ja esta fisicamente a frente dele, e um
+         * bloqueio que tranca o tecnico fora numa sala tecnica custa mais do que
+         * evita. Se um dia o painel ficar em corredor publico, e aqui que entra
+         * o atraso progressivo. */
+        pin_digitado[0] = '\0';
+        pin_pintar();
+        lv_obj_clear_flag(rot_pin_erro, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void ao_tocar_campo(lv_event_t *ev) {
+    lv_obj_t *ta = lv_event_get_target(ev);
+    lv_keyboard_set_textarea(teclado, ta);
+    lv_keyboard_set_mode(teclado, ta == ta_pin_novo || ta == ta_porta
+                                      ? LV_KEYBOARD_MODE_NUMBER
+                                      : LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_obj_clear_flag(teclado, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(teclado);
+
+    /* Encolher a area util E rolar ate a celula: so encolher deixava o campo
+     * fora do recorte, e so rolar nao servia de nada enquanto a area continuasse
+     * a passar por baixo do teclado. */
+    lv_obj_set_height(campos, ALT_CAMPOS_TECLADO);
+    lv_obj_update_layout(campos);
+    lv_obj_scroll_to_view(lv_obj_get_parent(ta), LV_ANIM_OFF);
+}
+
+static void ao_fechar_teclado(lv_event_t *ev) {
+    (void)ev;
+    teclado_esconder();
+}
+
+static void ao_gravar_pin(lv_event_t *ev) {
+    (void)ev;
+    const char *novo = lv_textarea_get_text(ta_pin_novo);
+    if (strlen(novo) != PIN_DIGITOS) {
+        lv_label_set_text(rot_pin_gravado, "PIN novo: precisa de 4 digitos");
+        lv_obj_set_style_text_color(rot_pin_gravado, lv_color_hex(COR_ALARME), 0);
+    } else if (pin_gravar(novo)) {
+        lv_textarea_set_text(ta_pin_novo, "");
+        lv_label_set_text(rot_pin_gravado, "PIN novo gravado em NVS");
+        lv_obj_set_style_text_color(rot_pin_gravado, lv_color_hex(COR_OK), 0);
+    } else {
+        lv_label_set_text(rot_pin_gravado, "PIN novo: falha a gravar no NVS");
+        lv_obj_set_style_text_color(rot_pin_gravado, lv_color_hex(COR_ALARME), 0);
+    }
+    teclado_esconder();
+}
+
+static void ao_tocar_chave(lv_event_t *ev) {
+    (void)ev;
+    teclado_esconder();
+    lv_obj_clear_flag(painel_chave, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(painel_chave);
+}
+
+static void ao_fechar_chave(lv_event_t *ev) {
+    (void)ev;
+    lv_obj_add_flag(painel_chave, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* --------------------------------------------------------------- monta --- */
+
+static lv_obj_t *botao(lv_obj_t *pai, const char *texto, int larg,
+                       lv_event_cb_t cb) {
+    lv_obj_t *b = lv_obj_create(pai);
+    lv_obj_set_size(b, larg, 34);
+    ui_estilo_cartao(b);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *r = ui_rotulo(b, texto, &lv_font_montserrat_16, COR_TEXTO);
+    lv_obj_center(r);
+    return b;
+}
+
+static lv_obj_t *celula(lv_obj_t *pai, const char *rotulo, const char *dica,
+                        int senha) {
+    lv_obj_t *cel = lv_obj_create(pai);
+    lv_obj_set_size(cel, LARG_CELULA, 58);
+    lv_obj_set_style_bg_opa(cel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(cel, 0, 0);
+    lv_obj_set_style_pad_all(cel, 0, 0);
+    lv_obj_set_style_pad_gap(cel, 2, 0);
+    lv_obj_set_flex_flow(cel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(cel, LV_OBJ_FLAG_SCROLLABLE);
+
+    ui_rotulo(cel, rotulo, &lv_font_montserrat_16, COR_TEXTO_FRACO);
+
+    lv_obj_t *ta = lv_textarea_create(cel);
+    lv_obj_set_size(ta, lv_pct(100), 34);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_placeholder_text(ta, dica);
+    if (senha) lv_textarea_set_password_mode(ta, true);
+    lv_obj_set_style_bg_color(ta, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_border_color(ta, lv_color_hex(COR_BORDA), 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_radius(ta, 4, 0);
+    lv_obj_set_style_pad_all(ta, 5, 0);
+    lv_obj_set_style_text_color(ta, lv_color_hex(COR_TEXTO), 0);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, 0);
+    /* Cinzento de offline no placeholder: com a cor do texto normal (o que a
+     * cor do objecto herdava), "192.168.1.10" lia-se como valor ja configurado,
+     * e nenhum destes campos tem valor nenhum. */
+    lv_obj_set_style_text_color(ta, lv_color_hex(COR_OFFLINE),
+                                LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_add_event_cb(ta, ao_tocar_campo, LV_EVENT_CLICKED, NULL);
+    return ta;
+}
+
+static void montar_fase_pin(void) {
+    painel_pin = lv_obj_create(tela_config);
+    lv_obj_set_size(painel_pin, UI_LARGURA_PAINEL, 480 - 44);
+    lv_obj_align(painel_pin, LV_ALIGN_TOP_LEFT, 0, 44);
+    lv_obj_set_style_bg_opa(painel_pin, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(painel_pin, 0, 0);
+    lv_obj_set_style_pad_all(painel_pin, 0, 0);
+    lv_obj_clear_flag(painel_pin, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = ui_rotulo(painel_pin, "Introduza o PIN de 4 digitos",
+                            &lv_font_montserrat_20, COR_TEXTO);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 6);
+
+    lv_obj_t *caixa = lv_obj_create(painel_pin);
+    lv_obj_set_size(caixa, 220, 54);
+    lv_obj_align(caixa, LV_ALIGN_TOP_MID, 0, 38);
+    ui_estilo_cartao(caixa);
+    rot_pin_mascara = ui_rotulo(caixa, "_ _ _ _", &lv_font_montserrat_28, COR_TEXTO);
+    lv_obj_center(rot_pin_mascara);
+
+    rot_pin_erro = ui_rotulo(painel_pin, "PIN incorreto", &lv_font_montserrat_20,
+                             COR_ALARME);
+    lv_obj_align(rot_pin_erro, LV_ALIGN_TOP_MID, 0, 100);
+    lv_obj_add_flag(rot_pin_erro, LV_OBJ_FLAG_HIDDEN);
+
+    static const char *mapa[] = {"1", "2", "3", "\n", "4", "5", "6", "\n",
+                                 "7", "8", "9", "\n", "Limpar", "0", "", NULL};
+    lv_obj_t *bm = lv_buttonmatrix_create(painel_pin);
+    lv_buttonmatrix_set_map(bm, mapa);
+    lv_obj_set_size(bm, 300, 216);
+    lv_obj_align(bm, LV_ALIGN_TOP_MID, 0, 130);
+    lv_obj_set_style_bg_opa(bm, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(bm, 0, 0);
+    lv_obj_set_style_pad_all(bm, 0, 0);
+    lv_obj_set_style_pad_gap(bm, 6, 0);
+    lv_obj_set_style_bg_color(bm, lv_color_hex(COR_SUPERFICIE), LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(bm, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(bm, lv_color_hex(COR_BORDA), LV_PART_ITEMS);
+    lv_obj_set_style_border_width(bm, 1, LV_PART_ITEMS);
+    lv_obj_set_style_radius(bm, 6, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(bm, lv_color_hex(COR_TEXTO), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(bm, &lv_font_montserrat_20, LV_PART_ITEMS);
+    lv_obj_add_event_cb(bm, ao_tocar_tecla_pin, LV_EVENT_VALUE_CHANGED, NULL);
+
+    /* Enquanto o PIN for o de fabrica, a tela diz que qualquer pessoa que tenha
+     * lido o manual entra. Nao e decoracao: o default e publico. */
+    rot_pin_fabrica = ui_rotulo(
+        painel_pin,
+        /* Travessao nao: a montserrat embutida so traz ASCII, e o U+2014 sai
+         * como quadrado vazio no meio do aviso (visto em t8-pin-fabrica.png). */
+        "PIN DE FABRICA ACTIVO: qualquer pessoa com o manual entra.\n"
+        "Troque-o em Configuracao > PIN novo assim que possivel.",
+        &lv_font_montserrat_16, COR_ATENCAO);
+    lv_obj_set_style_text_align(rot_pin_fabrica, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(rot_pin_fabrica, LV_ALIGN_BOTTOM_MID, 0, -8);
+}
+
+static void montar_fase_campos(void) {
+    painel_campos = lv_obj_create(tela_config);
+    lv_obj_set_size(painel_campos, UI_LARGURA_PAINEL, 480 - 44);
+    lv_obj_align(painel_campos, LV_ALIGN_TOP_LEFT, 0, 44);
+    lv_obj_set_style_bg_opa(painel_campos, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(painel_campos, 0, 0);
+    lv_obj_set_style_pad_all(painel_campos, 0, 0);
+    lv_obj_clear_flag(painel_campos, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(painel_campos, LV_OBJ_FLAG_HIDDEN);
+
+    /* Design §5.2, palavra por palavra. Sem isto, alguem configura em campo, o
+     * Odoo sobrepoe-se, e o tecnico conclui que o painel esta avariado. */
+    lv_obj_t *aviso = lv_obj_create(painel_campos);
+    lv_obj_set_size(aviso, 776, 50);
+    lv_obj_align(aviso, LV_ALIGN_TOP_LEFT, 12, 0);
+    ui_estilo_cartao(aviso);
+    lv_obj_set_style_border_color(aviso, lv_color_hex(COR_ATENCAO), 0);
+    lv_obj_set_style_pad_all(aviso, 5, 0);
+    lv_obj_t *ra = ui_rotulo(
+        aviso,
+        "A credencial FTP daqui e SOBRESCRITA pela config que vier do Odoo.\n"
+        "Serve ao primeiro boot e a recuperacao em campo.",
+        &lv_font_montserrat_16, COR_ATENCAO);
+    lv_obj_align(ra, LV_ALIGN_LEFT_MID, 0, 0);
+
+    campos = lv_obj_create(painel_campos);
+    lv_obj_set_size(campos, 776, ALT_CAMPOS);
+    lv_obj_align(campos, LV_ALIGN_TOP_LEFT, 12, TOPO_CAMPOS - 44);
+    lv_obj_set_style_bg_opa(campos, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(campos, 0, 0);
+    lv_obj_set_style_pad_all(campos, 0, 0);
+    lv_obj_set_style_pad_row(campos, 6, 0);
+    lv_obj_set_style_pad_column(campos, 12, 0);
+    lv_obj_set_flex_flow(campos, LV_FLEX_FLOW_ROW_WRAP);
+
+    ta_ssid = celula(campos, "SSID do WiFi", "rede-tecnica", 0);
+    ta_senha_wifi = celula(campos, "Senha do WiFi", "", 1);
+    ta_broker = celula(campos, "Broker MQTT (host)", "192.168.1.10", 0);
+    ta_porta = celula(campos, "Broker MQTT (porta)", "1883", 0);
+    ta_coletor_id = celula(campos, "coletor_id", "COL-TEST-01", 0);
+    ta_ftp_user = celula(campos, "Utilizador FTP", "hub", 0);
+    ta_ftp_senha = celula(campos, "Senha FTP", "", 1);
+    ta_pin_novo = celula(campos, "PIN novo (4 digitos, unico que grava)", "", 1);
+    lv_textarea_set_max_length(ta_pin_novo, PIN_DIGITOS);
+    lv_textarea_set_accepted_chars(ta_pin_novo, "0123456789");
+    /* Ao contrario das senhas de WiFi/FTP, este nao pisca o digito: e o
+     * segredo que trava esta propria tela. */
+    lv_textarea_set_password_show_time(ta_pin_novo, 0);
+
+    lv_obj_t *linha = lv_obj_create(campos);
+    lv_obj_set_size(linha, LARG_CELULA, 58);
+    lv_obj_set_style_bg_opa(linha, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(linha, 0, 0);
+    lv_obj_set_style_pad_all(linha, 0, 0);
+    lv_obj_clear_flag(linha, LV_OBJ_FLAG_SCROLLABLE);
+    botao(linha, "Gravar PIN novo", 170, ao_gravar_pin);
+    rot_pin_gravado = ui_rotulo(linha, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_pin_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
+
+    /* Duas linhas, nao quatro: o que sobra da grelha sao ~46 px, e a versao
+     * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso de
+     * "isto nao grava" cortado a meio e pior do que nenhum. */
+    lv_obj_t *nota = ui_rotulo(
+        campos,
+        "So o PIN e gravado. SSID, senha, broker, coletor_id e credencial FTP\n"
+        "NAO sao aplicados nem guardados (falta a T11): perdem-se ao reiniciar.",
+        &lv_font_montserrat_16, COR_ALARME);
+    lv_obj_set_width(nota, 760);
+
+    teclado = lv_keyboard_create(tela_config);
+    lv_obj_set_size(teclado, UI_LARGURA_PAINEL, ALT_TECLADO);
+    lv_obj_align(teclado, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(teclado, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_bg_color(teclado, lv_color_hex(COR_SUPERFICIE), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(teclado, lv_color_hex(COR_TEXTO), LV_PART_ITEMS);
+    lv_obj_set_style_border_color(teclado, lv_color_hex(COR_BORDA), LV_PART_ITEMS);
+    lv_obj_add_flag(teclado, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(teclado, ao_fechar_teclado, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(teclado, ao_fechar_teclado, LV_EVENT_CANCEL, NULL);
+}
+
+static void montar_painel_chave(void) {
+    /* Tela cheia por cima da fase 2, com o proprio "< Voltar" no mesmo sitio:
+     * o dedo nao tem de aprender um segundo sitio para sair. */
+    painel_chave = lv_obj_create(tela_config);
+    lv_obj_set_size(painel_chave, UI_LARGURA_PAINEL, 480);
+    lv_obj_align(painel_chave, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_style_bg_color(painel_chave, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_bg_opa(painel_chave, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(painel_chave, 0, 0);
+    lv_obj_set_style_radius(painel_chave, 0, 0);
+    lv_obj_set_style_pad_all(painel_chave, 0, 0);
+    lv_obj_clear_flag(painel_chave, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(painel_chave, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *v = botao(painel_chave, LV_SYMBOL_LEFT " Voltar", 120, ao_fechar_chave);
+    lv_obj_align(v, LV_ALIGN_TOP_LEFT, 12, 6);
+    lv_obj_t *tit = ui_rotulo(painel_chave, "CHAVE PUBLICA DO COLETOR",
+                              &lv_font_montserrat_20, COR_TEXTO_FRACO);
+    lv_obj_align(tit, LV_ALIGN_TOP_LEFT, 148, 12);
+
+    /* Cartao branco por baixo do QR: o quiet zone de um QR tem de ser claro, e
+     * um QR escuro sobre o fundo escuro do tema nao e lido por telemovel
+     * nenhum. Contraste aqui e requisito funcional, nao estetica. */
+    lv_obj_t *moldura = lv_obj_create(painel_chave);
+    lv_obj_set_size(moldura, 276, 276);
+    lv_obj_align(moldura, LV_ALIGN_LEFT_MID, 30, 10);
+    lv_obj_set_style_bg_color(moldura, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(moldura, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(moldura, 0, 0);
+    lv_obj_set_style_radius(moldura, 6, 0);
+    lv_obj_set_style_pad_all(moldura, 0, 0);
+    lv_obj_clear_flag(moldura, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *qr = lv_qrcode_create(moldura);
+    lv_qrcode_set_size(qr, 252);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    lv_qrcode_update(qr, PEM_EXEMPLO, strlen(PEM_EXEMPLO));
+    lv_obj_center(qr);
+
+    lv_obj_t *fp_rot = ui_rotulo(painel_chave, "Fingerprint", &lv_font_montserrat_20,
+                                 COR_TEXTO_FRACO);
+    lv_obj_align(fp_rot, LV_ALIGN_TOP_LEFT, 340, 90);
+    lv_obj_t *fp = ui_rotulo(painel_chave, FINGERPRINT_EXEMPLO,
+                             &lv_font_montserrat_28, COR_TEXTO);
+    lv_obj_align(fp, LV_ALIGN_TOP_LEFT, 340, 122);
+
+    lv_obj_t *ex = ui_rotulo(
+        painel_chave,
+        "EXEMPLO: nao e a chave deste coletor. O QR contem um PEM de "
+        "demonstracao. A chave real so existe depois do assinador (T7), que "
+        "ainda nao foi escrito; nao use este fingerprint para enrolar nada "
+        "no Odoo.",
+        &lv_font_montserrat_16, COR_ALARME);
+    /* Largura fixa + quebra automatica. Com quebras a mao o texto saia pela
+     * direita do painel (t8-chave-qr.png): a conta das linhas nao sobrevive a
+     * fonte real. */
+    lv_obj_set_width(ex, UI_LARGURA_PAINEL - 340 - 16);
+    lv_label_set_long_mode(ex, LV_LABEL_LONG_WRAP);
+    lv_obj_align(ex, LV_ALIGN_TOP_LEFT, 340, 180);
+}
+
+lv_obj_t *ui_config_criar(lv_obj_t *pai) {
+    pin_carregar();
+
+    tela_config = lv_obj_create(pai);
+    lv_obj_set_size(tela_config, UI_LARGURA_PAINEL, 480);
+    lv_obj_align(tela_config, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_style_bg_color(tela_config, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_bg_opa(tela_config, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(tela_config, 0, 0);
+    lv_obj_set_style_radius(tela_config, 0, 0);
+    lv_obj_set_style_pad_all(tela_config, 0, 0);
+    lv_obj_clear_flag(tela_config, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(tela_config, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *v = botao(tela_config, LV_SYMBOL_LEFT " Voltar", 120, ao_tocar_voltar);
+    lv_obj_align(v, LV_ALIGN_TOP_LEFT, 12, 6);
+
+    lv_obj_t *tit = ui_rotulo(tela_config, "CONFIGURACAO", &lv_font_montserrat_20,
+                              COR_TEXTO_FRACO);
+    lv_obj_align(tit, LV_ALIGN_TOP_LEFT, 148, 12);
+
+    bt_chave = botao(tela_config, "Chave publica", 150, ao_tocar_chave);
+    lv_obj_align(bt_chave, LV_ALIGN_TOP_RIGHT, -12, 6);
+
+    montar_fase_pin();
+    montar_fase_campos();
+    montar_painel_chave();
+    ir_para_fase_pin();
+
+    return tela_config;
+}

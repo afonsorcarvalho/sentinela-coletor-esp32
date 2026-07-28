@@ -416,7 +416,7 @@ static void montar_shell(void) {
      * nao faz diferenca, porque abrir a gaveta traz o veu e o painel para a
      * frente, e mostrar a tela cheia faz o mesmo por ela. */
     ui_gaveta_registrar_destino("Diagnostico", "", ui_diag_criar(tela), 0);
-    ui_gaveta_registrar_destino("Configuracao", "PIN", NULL, 0); /* Task 8 liga */
+    ui_gaveta_registrar_destino("Configuracao", "PIN", ui_config_criar(tela), 0);
     ui_gaveta_registrar_destino("Historico", "futuro", NULL, 1);
     ui_gaveta_registrar_destino("Sobre", "futuro", NULL, 1);
 }
