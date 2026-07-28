@@ -9,6 +9,15 @@
 
 #include <string.h>
 
+#include "ui_calc.h"
+#include "ui_interno.h"
+#include "ui_tema.h"
+
+/* FreeRTOS.h primeiro: semphr.h e task.h recusam-se a compilar sem ele. */
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_heap_caps.h"
@@ -17,8 +26,6 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "lvgl.h"
 
 static const char *TAG = "ui";
@@ -172,8 +179,6 @@ static void pintar(uint16_t cor_rgb565) {
     free(buf);
 }
 
-static uint32_t agora_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
-
 static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels) {
     /* Sem câmara no CI, este log é a única prova de que o LVGL desenhou. */
     static int n;
@@ -202,24 +207,149 @@ static void ler_toque(lv_indev_t *indev, lv_indev_data_t *dados) {
         dados->point.x = ponto.x;
         dados->point.y = ponto.y;
         dados->state = LV_INDEV_STATE_PRESSED;
-        ESP_LOGI(TAG, "toque x=%u y=%u forca=%u", ponto.x, ponto.y, ponto.strength);
+        ui_marcar_toque();
     } else {
         dados->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
-/* ponytail: uma tarefa só mexe no LVGL, por isso não há mutex. Quando o
- * dashboard for actualizado de fora (Task 13 step 3) passa a precisar de um. */
+/* ---------------------------------------------------------------- shell --- */
+
+ui_sensor_t ui_sensores[UI_MAX_SENSORES];
+size_t ui_n_sensores;
+
+/* O dashboard é actualizado de fora (leitor, MQTT, gerador de teste), então o
+ * mutex prometido no bring-up passou a ser necessário. Recursivo porque uma
+ * tela chama outra já com o lock tomado. */
+static SemaphoreHandle_t trava;
+static lv_obj_t *conteudo;
+static lv_obj_t *rot_wifi, *rot_mqtt, *rot_sd, *rot_hora;
+static uint32_t ultimo_toque_ms;
+
+void ui_lock(void) { xSemaphoreTakeRecursive(trava, portMAX_DELAY); }
+void ui_unlock(void) { xSemaphoreGiveRecursive(trava); }
+uint32_t ui_agora_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+lv_obj_t *ui_camada_conteudo(void) { return conteudo; }
+
+void ui_marcar_toque(void) { ultimo_toque_ms = ui_agora_ms(); }
+
+/* Retoma so RETOMA_MS depois do ultimo toque. Enquanto o dedo anda na tela,
+ * nada se mexe — alvo em movimento faz abrir o alarme errado. */
+#define RETOMA_MS 15000
+int ui_movimento_permitido(void) {
+    return (ui_agora_ms() - ultimo_toque_ms) > RETOMA_MS;
+}
+
+ui_sensor_t *ui_buscar_sensor(const char *sensor_id) {
+    for (size_t i = 0; i < ui_n_sensores; i++) {
+        if (ui_sensores[i].usado && strcmp(ui_sensores[i].sensor_id, sensor_id) == 0) {
+            return &ui_sensores[i];
+        }
+    }
+    return NULL;
+}
+
+static void montar_barra_superior(lv_obj_t *tela) {
+    lv_obj_t *barra = lv_obj_create(tela);
+    lv_obj_set_size(barra, UI_LARGURA_PAINEL, ALTURA_BARRA);
+    lv_obj_align(barra, LV_ALIGN_TOP_MID, 0, 0);
+    ui_estilo_cartao(barra);
+    lv_obj_set_style_radius(barra, 0, 0);
+    lv_obj_set_style_border_side(barra, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_pad_hor(barra, 14, 0);
+
+    rot_wifi = ui_rotulo(barra, LV_SYMBOL_WIFI " --", &lv_font_montserrat_16, COR_OFFLINE);
+    lv_obj_align(rot_wifi, LV_ALIGN_LEFT_MID, 0, 0);
+    rot_mqtt = ui_rotulo(barra, LV_SYMBOL_UPLOAD " --", &lv_font_montserrat_16, COR_OFFLINE);
+    lv_obj_align(rot_mqtt, LV_ALIGN_LEFT_MID, 110, 0);
+    rot_sd = ui_rotulo(barra, LV_SYMBOL_SD_CARD " --", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_sd, LV_ALIGN_LEFT_MID, 230, 0);
+    rot_hora = ui_rotulo(barra, "--:--:--", &lv_font_montserrat_20, COR_TEXTO);
+    lv_obj_align(rot_hora, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+static void montar_rodape(lv_obj_t *tela) {
+    lv_obj_t *rodape = lv_obj_create(tela);
+    lv_obj_set_size(rodape, UI_LARGURA_PAINEL, ALTURA_RODAPE);
+    lv_obj_align(rodape, LV_ALIGN_BOTTOM_MID, 0, 0);
+    ui_estilo_cartao(rodape);
+    lv_obj_set_style_radius(rodape, 0, 0);
+    lv_obj_set_style_border_side(rodape, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_pad_hor(rodape, 14, 0);
+
+    lv_obj_t *id = ui_rotulo(rodape, "COL-TEST-01", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(id, LV_ALIGN_LEFT_MID, 0, 0);
+}
+
+/* Puxador da gaveta: 16 px, sempre visivel. A gaveta em si e a Task 6 —
+ * aqui fica so a coluna reservada, para a largura da grade ja bater com o
+ * ui_calc_largura_grade desde o inicio. */
+static void montar_puxador(lv_obj_t *tela) {
+    lv_obj_t *p = lv_obj_create(tela);
+    lv_obj_set_size(p, UI_LARGURA_PUXADOR, ALTURA_CONTEUDO);
+    lv_obj_align(p, LV_ALIGN_TOP_LEFT, 0, ALTURA_BARRA);
+    ui_estilo_cartao(p);
+    lv_obj_set_style_radius(p, 0, 0);
+    lv_obj_set_style_border_side(p, LV_BORDER_SIDE_RIGHT, 0);
+    lv_obj_set_style_pad_all(p, 0, 0);
+
+    lv_obj_t *marca = lv_obj_create(p);
+    lv_obj_set_size(marca, 2, 52);
+    lv_obj_set_style_bg_color(marca, lv_color_hex(0x4B525C), 0);
+    lv_obj_set_style_border_width(marca, 0, 0);
+    lv_obj_set_style_radius(marca, 1, 0);
+    lv_obj_center(marca);
+}
+
+static void montar_shell(void) {
+    lv_obj_t *tela = lv_screen_active();
+    lv_obj_set_style_bg_color(tela, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_pad_all(tela, 0, 0);
+    lv_obj_clear_flag(tela, LV_OBJ_FLAG_SCROLLABLE);
+
+    montar_barra_superior(tela);
+    montar_rodape(tela);
+    montar_puxador(tela);
+
+    conteudo = lv_obj_create(tela);
+    lv_obj_set_size(conteudo, UI_LARGURA_PAINEL - UI_LARGURA_PUXADOR, ALTURA_CONTEUDO);
+    lv_obj_align(conteudo, LV_ALIGN_TOP_LEFT, UI_LARGURA_PUXADOR, ALTURA_BARRA);
+    lv_obj_set_style_bg_opa(conteudo, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(conteudo, 0, 0);
+    lv_obj_set_style_pad_all(conteudo, 0, 0);
+    lv_obj_clear_flag(conteudo, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Rotulo temporario: a grade de sensores entra aqui na Task 3. */
+    lv_obj_t *marca = ui_rotulo(conteudo, "Sentinela", &lv_font_montserrat_28,
+                                COR_TEXTO_FRACO);
+    lv_obj_center(marca);
+}
+
 static void tarefa_lvgl(void *arg) {
     while (1) {
-        lv_timer_handler();
-        vTaskDelay(pdMS_TO_TICKS(5));
+        ui_lock();
+        uint32_t espera = lv_timer_handler();
+        ui_unlock();
+        if (espera > 20) espera = 20;
+        vTaskDelay(pdMS_TO_TICKS(espera < 5 ? 5 : espera));
     }
+}
+
+void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
+                         const char *hora) {
+    ui_lock();
+    lv_label_set_text_fmt(rot_wifi, LV_SYMBOL_WIFI " %s", wifi_ok ? "OK" : "--");
+    lv_obj_set_style_text_color(rot_wifi, lv_color_hex(wifi_ok ? COR_OK : COR_OFFLINE), 0);
+    lv_label_set_text_fmt(rot_mqtt, LV_SYMBOL_UPLOAD " %s", mqtt_ok ? "OK" : "--");
+    lv_obj_set_style_text_color(rot_mqtt, lv_color_hex(mqtt_ok ? COR_OK : COR_OFFLINE), 0);
+    lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
+    lv_label_set_text(rot_hora, hora ? hora : "--:--:--");
+    ui_unlock();
 }
 
 static void lvgl_iniciar(void) {
     lv_init();
-    lv_tick_set_cb(agora_ms);
+    lv_tick_set_cb(ui_agora_ms);
 
     lv_display_t *disp = lv_display_create(LARGURA, ALTURA);
     lv_display_set_flush_cb(disp, descarregar);
@@ -239,20 +369,15 @@ static void lvgl_iniciar(void) {
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, ler_toque);
 
-    /* Mesmo azul do teste do painel: se o ecrã ficar azul mas sem texto, o
-     * problema é o LVGL; se ficar preto, é o painel. */
-    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0x0000FF), 0);
-
-    lv_obj_t *rotulo = lv_label_create(lv_screen_active());
-    lv_label_set_text(rotulo, "Sentinela");
-    lv_obj_set_style_text_font(rotulo, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(rotulo, lv_color_white(), 0);
-    lv_obj_center(rotulo);
+    montar_shell();
 
     xTaskCreate(tarefa_lvgl, "lvgl", 8192, NULL, 4, NULL);
 }
 
 void ui_iniciar(void) {
+    trava = xSemaphoreCreateRecursiveMutex();
+    ESP_ERROR_CHECK(trava ? ESP_OK : ESP_ERR_NO_MEM);
+
     i2c_iniciar();
     resetar_painel_e_toque();
     painel_iniciar();
@@ -262,5 +387,5 @@ void ui_iniciar(void) {
     exio_definir(EXIO2_LCD_BL, 1);
 
     lvgl_iniciar();
-    ESP_LOGI(TAG, "painel, toque e LVGL prontos");
+    ESP_LOGI(TAG, "shell pronto");
 }

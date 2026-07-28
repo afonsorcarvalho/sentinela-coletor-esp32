@@ -1,0 +1,46 @@
+/* Partilhado entre os ui_*.c. O resto do firmware so conhece ui.h. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+
+#define UI_MAX_SENSORES 24
+#define UI_HIST 60
+
+typedef struct {
+    bool usado;
+    char sensor_id[48];
+    char area_id[48];
+    char unidade[16];
+
+    int tem_min, tem_max;
+    double limite_min, limite_max;
+
+    double valor;
+    char status[24];
+    int em_alarme;
+    uint32_t atualizado_ms;
+
+    /* valor x10 para caber no int32 do lv_chart sem perder a decima */
+    int32_t hist[UI_HIST];
+    size_t n_hist, proximo_hist;
+
+    lv_obj_t *tile, *rot_valor, *rot_faixa, *rot_estado;
+} ui_sensor_t;
+
+extern ui_sensor_t ui_sensores[UI_MAX_SENSORES];
+extern size_t ui_n_sensores;
+
+void ui_lock(void);
+void ui_unlock(void);
+uint32_t ui_agora_ms(void);
+
+ui_sensor_t *ui_buscar_sensor(const char *sensor_id);
+lv_obj_t *ui_camada_conteudo(void);
+
+/* Marca actividade do dedo: congela carrossel e esteira (U8 do spec). */
+void ui_marcar_toque(void);
+int  ui_movimento_permitido(void);
