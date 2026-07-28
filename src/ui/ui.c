@@ -447,7 +447,10 @@ static void montar_shell(void) {
      * frente, e mostrar a tela cheia faz o mesmo por ela. */
     ui_gaveta_registrar_destino("Diagnostico", "", ui_diag_criar(tela), 0);
     ui_gaveta_registrar_destino("Configuracao", "PIN", ui_config_criar(tela), 0);
-    ui_gaveta_registrar_destino("Historico", "futuro", NULL, 1);
+    /* O item "Historico" estava registado como futuro exactamente a espera
+     * disto. Passa a "Alarmes", que e o nome que o Afonso escolheu e o que a
+     * tela de facto mostra. */
+    ui_gaveta_registrar_destino("Alarmes", "", ui_historico_criar(tela), 0);
     ui_gaveta_registrar_destino("Sobre", "futuro", NULL, 1);
 
     /* Tela cheia como as outras, mas sem entrada no menu: abre-se tocando num
