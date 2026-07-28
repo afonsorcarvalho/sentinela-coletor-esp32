@@ -90,7 +90,18 @@ void ui_hist_reconhecer(const char *sensor_id, const char *hora) {
     if (!sensor_id || !*sensor_id) return;
     ui_episodio_t *e = aberto_de(sensor_id);
     if (!e) {
-        /* Sem nenhum aberto, carimba o mais recente ja fechado daquele sensor.
+        /* Sem nenhum aberto, carimba o mais recente daquele sensor — que aqui
+         * so pode ser um fechado, porque este ramo so corre quando o aberto_de
+         * nao encontrou nada.
+         *
+         * NAO acrescentar um filtro `hora_saida[0] != '\0'` a este loop. Parece
+         * mais preciso e parte o caso que interessa: como o ui_hist_abrir nao
+         * deixa haver dois episodios abertos do mesmo sensor, o aberto e sempre
+         * o mais recente, e um filtro aqui faria o reconhecimento saltar por
+         * cima dele para carimbar um episodio velho. O
+         * test_reconhecer_prefere_o_aberto_ao_fechado existe para apanhar
+         * exactamente essa "melhoria".
+         *
          * ui_hist_ver ja devolve do mais recente para o mais antigo. */
         for (size_t i = 0; i < n_guardados; i++) {
             ui_episodio_t *c = (ui_episodio_t *)ui_hist_ver(i);

@@ -437,6 +437,30 @@ void test_reconhecer_sensor_desconhecido_nao_faz_nada(void) {
     TEST_ASSERT_EQUAL_UINT(1, ui_hist_guardados());
 }
 
+/*
+ * Fechar sem hora nao pode deixar o episodio a ler como aberto: "" e o
+ * sentinela do "em curso", e um zombie desses bloqueia o sensor para sempre —
+ * a guarda de idempotencia ve-o como aberto e nunca mais deixa entrar um
+ * episodio novo daquele sensor.
+ *
+ * O modulo ACEITA hora vazia e NULL (ha um ramo explicito para isso), portanto
+ * tem de provar o que faz ao aceitar. Sem este teste, a garantia fica
+ * pendurada numa promessa do ui_relogio_hora(), que so nasce na Task 5: se
+ * alguma vez ele devolver NULL numa falha de RTC, nada na suite se queixa e o
+ * zombie volta.
+ *
+ * Afirma o INVARIANTE, nao o literal: o dia em que alguem preferir "?" a
+ * "--:--:--" o teste nao pode partir por causa disso.
+ */
+void test_fechar_com_hora_vazia_fecha_mesmo_assim(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_fechar("CAM-01", "", 61000);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_saida[0]);
+    /* E o sensor tem de conseguir alarmar outra vez. */
+    ui_hist_abrir("CAM-01", "acima", "28/07", "15:00:00", 4000000);
+    TEST_ASSERT_EQUAL_UINT(2, ui_hist_guardados());
+}
+
 /* Com um aberto e um fechado do mesmo sensor, ganha o aberto — e o que esta a
  * acontecer agora, e e esse que o tecnico esta a ver na esteira. */
 void test_reconhecer_prefere_o_aberto_ao_fechado(void) {
@@ -458,6 +482,7 @@ E registar no `main`, a seguir a `RUN_TEST(test_dois_sensores_em_simultaneo);`:
     RUN_TEST(test_reconhecer_sem_aberto_apanha_o_ultimo_fechado);
     RUN_TEST(test_reconhecer_sensor_desconhecido_nao_faz_nada);
     RUN_TEST(test_reconhecer_prefere_o_aberto_ao_fechado);
+    RUN_TEST(test_fechar_com_hora_vazia_fecha_mesmo_assim);
 ```
 
 - [ ] **Step 2: Correr os testes**
@@ -535,7 +560,7 @@ Acrescentar `#include <stdio.h>` ao topo do ficheiro de testes, para o `snprintf
 - [ ] **Step 2: Correr os testes**
 
 Run: `pio test -e native`
-Expected: PASS. Uma falha em `test_anel_cheio_...` com um indice absurdo aponta para o underflow do `size_t` em `ui_hist_ver` — e por isso que a formula soma `UI_HIST_ALARMES * 2` antes do modulo.
+Expected: PASS. Uma falha em `test_anel_cheio_...` com um indice absurdo aponta para o underflow do `size_t` em `ui_hist_ver` — e por isso que a formula soma `UI_HIST_ALARMES` antes do modulo. **Uma vez chega**, e nao duas: com `proximo <= 49` e `i <= 49`, o minimo de `proximo + 50 - 1 - i` e exactamente zero. Se este teste falhar, o erro esta noutro sitio — repor um `* 2` so esconde o sintoma.
 
 - [ ] **Step 3: Commit**
 
