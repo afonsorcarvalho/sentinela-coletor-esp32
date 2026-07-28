@@ -1,0 +1,59 @@
+/*
+ * Gerador de leituras falsas — anda atras da MESMA interface que o leitor
+ * real da Task 9 vai usar. Quando ele chegar, troca-se a fonte e as telas nao
+ * dao pela diferenca. Mock que se deita fora e desperdicio; mock atras da
+ * interface certa e a interface a ser escrita mais cedo.
+ */
+#include <math.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "ui.h"
+
+typedef struct {
+    const char *id, *area, *unidade;
+    double base, amplitude, lmin, lmax;
+} mock_sensor_t;
+
+static const mock_sensor_t SENSORES[] = {
+    {"CAM-01", "Camara Fria 1", "C", -18.0, 1.5, -20.0, -15.0},
+    {"CAM-02", "Camara Fria 1", "C", -18.5, 1.5, -20.0, -15.0},
+    {"CAM-03", "Camara Fria 2", "C", -19.0, 1.2, -20.0, -15.0},
+    {"CAM-04", "Camara Fria 2", "C", -17.5, 1.8, -20.0, -15.0},
+    {"CAM-05", "Camara Fria 3", "C", -18.2, 1.4, -20.0, -15.0},
+    {"CAM-06", "Camara Fria 3", "C", -16.8, 2.0, -20.0, -15.0},
+    {"AMB-01", "Sala Tecnica",  "C",  22.0, 2.0,  15.0,  25.0},
+    {"AMB-02", "Sala Tecnica",  "C",  21.5, 2.0,  15.0,  25.0},
+    {"AMB-03", "Deposito",      "C",  23.0, 2.5,  15.0,  25.0},
+    {"AMB-04", "Deposito",      "C",  21.0, 2.0,  15.0,  25.0},
+    {"EST-01", "Estufa",     "bar",   4.2, 1.0,   2.0,   8.0},
+    {"EST-02", "Estufa",     "bar",   5.1, 1.5,   2.0,   8.0},
+};
+#define N_MOCK (sizeof SENSORES / sizeof SENSORES[0])
+
+static void tarefa_mock(void *arg) {
+    (void)arg;
+    for (size_t i = 0; i < N_MOCK; i++) {
+        ui_registrar_sensor(SENSORES[i].id, SENSORES[i].area, SENSORES[i].unidade,
+                            1, SENSORES[i].lmin, 1, SENSORES[i].lmax);
+    }
+
+    unsigned t = 0;
+    while (1) {
+        for (size_t i = 0; i < N_MOCK; i++) {
+            const mock_sensor_t *m = &SENSORES[i];
+            /* Fase por sensor para os valores nao subirem todos juntos. */
+            double v = m->base + m->amplitude * sin((t + i * 7) * 0.15);
+            int alarme = (m->lmin > v) || (v > m->lmax);
+            ui_atualizar_leitura(m->id, v, m->unidade, "ok", alarme,
+                                 1, m->lmin, 1, m->lmax);
+        }
+        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "14:32:07");
+        t++;
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+void ui_mock_iniciar(void) {
+    xTaskCreate(tarefa_mock, "mock", 4096, NULL, 3, NULL);
+}

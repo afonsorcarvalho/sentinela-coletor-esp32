@@ -31,11 +31,34 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
 - [ ] T18 — Rotação do SD + confirmação de download (`sentinela/coletado/...`)
 
+### Infra (apanhado na UI Task 3)
+- [ ] **PSRAM a 40 MHz não tem folga para o painel RGB.** `CONFIG_SPIRAM_SPEED_40M`
+  com `fb_in_psram` + `bounce_buffer_size_px` deixa o ISR de refill a copiar
+  ~30 MB/s da PSRAM em contexto de interrupção; qualquer carga de desenho séria
+  aproxima o interrupt watchdog (300 ms). Avaliar `CONFIG_SPIRAM_SPEED_80M` em
+  `sdkconfig.defaults` (é o que o demo da Waveshare usa).
+- [ ] **`scripts/corrige_flag_map.py` não pega.** Com `framework = espidf` a flag
+  `-Wl,-Map` não vem dos `LINKFLAGS` do SCons: é injectada por
+  `espidf.py:1856` em `-DCMAKE_EXE_LINKER_FLAGS` e fica gravada no
+  `CMakeCache.txt`/`build.ninja`. Um `extra_scripts` de SCons não lhe toca.
+
 ### Fora deste plano
 - [ ] Lado Python (repo `odoo_sentinela`): `hub/coletores_externos.py`, `enviador_sftp` por coletor, `api/config_publisher.py` por coletor, campos FTP em `sensor_monitor.coletor`
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **UI Task 3** — grade de sensores ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  `ui_dashboard.c` novo (tiles com densidade 1/4/6/12, paginação por `lv_tileview`,
+  três estados do tile), `ui_mock.c` com 12 sensores falsos, e a API pública
+  `ui_registrar_sensor` / `ui_atualizar_leitura` / `ui_definir_densidade` no `ui.c`.
+  Build SUCCESS, gravado, as quatro densidades sobem sem panic. Falta a
+  confirmação visual do Afonso.
+  **Desvio ao plano:** registar N sensores reconstruindo a grade N vezes fazia a
+  rajada de boot disparar o interrupt watchdog (boot loop) — o ISR do bounce
+  buffer do painel RGB não tem folga com a PSRAM a 40 MHz. A reconstrução passou
+  a ser coalescida (`ui_dashboard_marcar_sujo` + `ui_dashboard_aplicar_pendente`
+  na tarefa do LVGL). Ver "Pendente / infra" abaixo.
 
 - 2026-07-28 — **UI Task 2** — shell do dashboard ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   Barra superior (WiFi/MQTT/SD + hora), rodapé com `coletor_id`, coluna do puxador

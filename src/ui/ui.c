@@ -7,6 +7,7 @@
  */
 #include "ui.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "ui_calc.h"
@@ -319,15 +320,13 @@ static void montar_shell(void) {
     lv_obj_set_style_pad_all(conteudo, 0, 0);
     lv_obj_clear_flag(conteudo, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Rotulo temporario: a grade de sensores entra aqui na Task 3. */
-    lv_obj_t *marca = ui_rotulo(conteudo, "Sentinela", &lv_font_montserrat_28,
-                                COR_TEXTO_FRACO);
-    lv_obj_center(marca);
+    ui_dashboard_criar(conteudo);
 }
 
 static void tarefa_lvgl(void *arg) {
     while (1) {
         ui_lock();
+        ui_dashboard_aplicar_pendente();
         uint32_t espera = lv_timer_handler();
         ui_unlock();
         if (espera > 20) espera = 20;
@@ -388,4 +387,54 @@ void ui_iniciar(void) {
 
     lvgl_iniciar();
     ESP_LOGI(TAG, "shell pronto");
+}
+
+void ui_registrar_sensor(const char *sensor_id, const char *area_id,
+                         const char *unidade, int tem_min, double limite_min,
+                         int tem_max, double limite_max) {
+    ui_lock();
+    if (ui_n_sensores < UI_MAX_SENSORES) {
+        ui_sensor_t *s = &ui_sensores[ui_n_sensores++];
+        memset(s, 0, sizeof *s);
+        s->usado = true;
+        snprintf(s->sensor_id, sizeof s->sensor_id, "%s", sensor_id);
+        snprintf(s->area_id, sizeof s->area_id, "%s", area_id ? area_id : "");
+        snprintf(s->unidade, sizeof s->unidade, "%s", unidade ? unidade : "");
+        snprintf(s->status, sizeof s->status, "%s", "sem_leitura");
+        s->tem_min = tem_min; s->limite_min = limite_min;
+        s->tem_max = tem_max; s->limite_max = limite_max;
+        ui_dashboard_marcar_sujo();
+    }
+    ui_unlock();
+}
+
+void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unidade,
+                          const char *status, int em_alarme,
+                          int tem_min, double limite_min,
+                          int tem_max, double limite_max) {
+    ui_lock();
+    ui_sensor_t *s = ui_buscar_sensor(sensor_id);
+    if (s) {
+        if (status && strcmp(status, "ok") == 0) {
+            s->valor = valor;
+            s->hist[s->proximo_hist] = (int32_t)lround(valor * 10.0);
+            s->proximo_hist = (s->proximo_hist + 1) % UI_HIST;
+            if (s->n_hist < UI_HIST) s->n_hist++;
+        }
+        if (unidade && *unidade) snprintf(s->unidade, sizeof s->unidade, "%s", unidade);
+        snprintf(s->status, sizeof s->status, "%s", status ? status : "");
+        s->em_alarme = em_alarme;
+        s->tem_min = tem_min; s->limite_min = limite_min;
+        s->tem_max = tem_max; s->limite_max = limite_max;
+        s->atualizado_ms = ui_agora_ms();
+        ui_dashboard_refletir(s);
+    }
+    ui_unlock();
+}
+
+void ui_definir_densidade(int tiles_por_pagina) {
+    ui_lock();
+    ui_densidade = ui_calc_densidade_valida(tiles_por_pagina);
+    ui_dashboard_marcar_sujo();
+    ui_unlock();
 }

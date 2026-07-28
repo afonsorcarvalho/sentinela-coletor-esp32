@@ -13,3 +13,17 @@ void ui_iniciar(void);
 
 void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
                          const char *hora);
+
+void ui_registrar_sensor(const char *sensor_id, const char *area_id,
+                         const char *unidade, int tem_min, double limite_min,
+                         int tem_max, double limite_max);
+
+/* `status` e o status_leitura do contrato: "ok", "sensor_offline", ...
+ * Diferente de "ok" pinta o tile de cinza e congela o ultimo valor. */
+void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unidade,
+                          const char *status, int em_alarme,
+                          int tem_min, double limite_min,
+                          int tem_max, double limite_max);
+
+void ui_definir_densidade(int tiles_por_pagina);
+void ui_mock_iniciar(void);

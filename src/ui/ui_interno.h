@@ -44,3 +44,12 @@ lv_obj_t *ui_camada_conteudo(void);
 /* Marca actividade do dedo: congela carrossel e esteira (U8 do spec). */
 void ui_marcar_toque(void);
 int  ui_movimento_permitido(void);
+
+void ui_dashboard_criar(lv_obj_t *pai);
+void ui_dashboard_reconstruir(void);
+/* Adia a reconstrucao para a tarefa do LVGL: uma rajada de registos custa uma
+ * reconstrucao, nao uma por sensor. */
+void ui_dashboard_marcar_sujo(void);
+void ui_dashboard_aplicar_pendente(void);
+void ui_dashboard_refletir(ui_sensor_t *s);
+extern int ui_densidade;
