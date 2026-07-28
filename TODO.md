@@ -7,7 +7,10 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 - **Base de dados do LCD** (worktree `worktree-dados-base`, placa 2 na COM3).
   T4, T5, T6 e T9 fechadas e verificadas com sinal real. Cartão SD montado e a
-  escrever. Falta o merge para master, a coordenar com a sessão do LCD.
+  escrever. WiFi ligado e hora por NTP (`2026-07-28T19:11:20-03:00`, o formato
+  exacto do contrato). Falta o merge para master, a coordenar com a sessão do LCD.
+  **Próximo passo natural: T1–T3** — com hora fidedigna, já é possível gravar
+  linhas com timestamp real, que era o que faltava.
 
 ### Armadilha recorrente: `sdkconfig.coletor` ignora o `sdkconfig.defaults`
 O ficheiro gerado **persiste** e não reflecte alterações posteriores aos defaults.
