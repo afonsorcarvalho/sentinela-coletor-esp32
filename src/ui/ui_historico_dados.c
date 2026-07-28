@@ -42,8 +42,13 @@ static ui_episodio_t *aberto_de(const char *sensor_id) {
 void ui_hist_abrir(const char *sensor_id, const char *violacao,
                    const char *dia, const char *hora, uint32_t agora_ms) {
     if (!sensor_id || !*sensor_id) return;
-    /* A esteira chama isto a cada segundo enquanto o alarme durar. Sem esta
-     * guarda, um alarme de 20 minutos enchia o anel sozinho. */
+    /* O chamador previsto (ui_alarme_mostrar) so chama isto dentro do ramo do
+     * alarme NOVO, portanto dispara uma vez por transicao. A guarda nao esta
+     * aqui por causa dele: esta para o modulo continuar correcto se alguem
+     * mover a chamada para fora desse ramo — onde a esteira passa a cada
+     * segundo e um alarme de 20 minutos enchia o anel sozinho — ou juntar um
+     * segundo chamador. Nao e codigo morto: e o que torna a ordem das chamadas
+     * irrelevante. */
     if (aberto_de(sensor_id)) return;
 
     ui_episodio_t *e = &anel[proximo];
@@ -60,8 +65,14 @@ void ui_hist_abrir(const char *sensor_id, const char *violacao,
     } else {
         snprintf(e->limite, sizeof e->limite, "?");
     }
-    snprintf(e->dia_entrada, sizeof e->dia_entrada, "%s", dia ? dia : "");
-    snprintf(e->hora_entrada, sizeof e->hora_entrada, "%s", hora ? hora : "");
+    /* Mesmo tratamento do ui_hist_fechar, e pela mesma razao: uma celula em
+     * branco na tela le-se como "nao ha hora", quando o que aconteceu foi
+     * "houve alarme e nao havia relogio". Sao coisas diferentes e so uma delas
+     * e verdade. */
+    snprintf(e->dia_entrada, sizeof e->dia_entrada, "%s",
+             (dia && *dia) ? dia : "--/--");
+    snprintf(e->hora_entrada, sizeof e->hora_entrada, "%s",
+             (hora && *hora) ? hora : "--:--:--");
     e->entrada_ms = agora_ms;
 
     proximo = (proximo + 1) % UI_HIST_ALARMES;
@@ -72,9 +83,13 @@ void ui_hist_abrir(const char *sensor_id, const char *violacao,
 void ui_hist_fechar(const char *sensor_id, const char *hora, uint32_t agora_ms) {
     if (!sensor_id || !*sensor_id) return;
     ui_episodio_t *e = aberto_de(sensor_id);
-    /* Sem episodio aberto nao ha nada a fechar. Acontece a cada segundo em que
-     * o sensor esta bem, e depois de o anel dar a volta por cima de um episodio
-     * que ficou aberto. Nos dois casos, calar-se e o correcto. */
+    /* Sem episodio aberto nao ha nada a fechar. O chamador previsto
+     * (ui_alarme_esconder) so chama isto dentro do ramo que encontrou o sensor
+     * na lista, portanto dispara uma vez por transicao. A guarda fica na mesma:
+     * acontece de facto depois de o anel dar a volta por cima de um episodio
+     * que ficou aberto, e mantem o modulo correcto se alguem tirar a chamada de
+     * dentro do ramo — onde passaria a cada segundo em que o sensor esta bem —
+     * ou juntar um segundo chamador. */
     if (!e) return;
     /* "" e o sentinela de "em curso", portanto uma hora vazia fechava o
      * episodio deixando-o a ler como aberto: bloqueava todos os episodios
@@ -109,7 +124,15 @@ void ui_hist_reconhecer(const char *sensor_id, const char *hora) {
         }
     }
     if (!e) return;
-    snprintf(e->hora_reconhecido, sizeof e->hora_reconhecido, "%s", hora ? hora : "");
+    /* "" e o sentinela de "ninguem reconheceu", portanto uma hora vazia
+     * carimbava o episodio deixando-o a ler como por reconhecer: a tela
+     * mostrava "--" para um alarme que alguem de facto reconheceu, e o registo
+     * de quem respondeu desaparecia sem sinal nenhum. Mesmo marcador do
+     * ui_hist_fechar. A garantia nao pode ficar pendurada numa promessa do
+     * ui_relogio_hora(), que vive noutro ficheiro e pode devolver NULL numa
+     * falha de RTC sem este modulo saber. */
+    snprintf(e->hora_reconhecido, sizeof e->hora_reconhecido, "%s",
+             (hora && *hora) ? hora : "--:--:--");
 }
 
 void ui_hist_duracao(const ui_episodio_t *e, uint32_t agora_ms, char *buf, size_t n) {

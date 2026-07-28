@@ -168,6 +168,39 @@ void test_fechar_com_hora_vazia_fecha_mesmo_assim(void) {
     TEST_ASSERT_EQUAL_UINT(2, ui_hist_guardados());
 }
 
+/*
+ * Espelho do teste acima, para o reconhecimento: "" e o sentinela de "ninguem
+ * reconheceu", portanto carimbar sem relogio nao pode deixar o episodio a ler
+ * como por reconhecer — a tela mostrava "--" para um alarme que alguem
+ * respondeu, e a resposta desaparecia sem sinal nenhum.
+ *
+ * Invariante, nao literal: quem preferir "?" a "--:--:--" nao parte isto.
+ */
+void test_reconhecer_sem_hora_continua_a_contar_como_reconhecido(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_reconhecer("CAM-01", "");
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_reconhecido[0]);
+
+    ui_hist_abrir("AMB-02", "acima", "28/07", "14:04:00", 2000);
+    ui_hist_reconhecer("AMB-02", NULL);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_reconhecido[0]);
+}
+
+/* Entrada sem relogio tem de ficar MARCADA, nao vazia: uma celula em branco na
+ * tela le-se como "nao ha hora", e o que aconteceu foi "houve alarme e nao
+ * havia relogio". Dois testes porque a guarda tem dois modos de falhar. */
+void test_abrir_com_dia_e_hora_vazios_marca_a_entrada(void) {
+    ui_hist_abrir("CAM-01", "acima", "", "", 1000);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->dia_entrada[0]);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_entrada[0]);
+}
+
+void test_abrir_com_dia_e_hora_nulos_marca_a_entrada(void) {
+    ui_hist_abrir("CAM-01", "acima", NULL, NULL, 1000);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->dia_entrada[0]);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_entrada[0]);
+}
+
 /* Com um aberto e um fechado do mesmo sensor, ganha o aberto — e o que esta a
  * acontecer agora, e e esse que o tecnico esta a ver na esteira. */
 void test_reconhecer_prefere_o_aberto_ao_fechado(void) {
@@ -282,6 +315,9 @@ int main(void) {
     RUN_TEST(test_reconhecer_sensor_desconhecido_nao_faz_nada);
     RUN_TEST(test_reconhecer_prefere_o_aberto_ao_fechado);
     RUN_TEST(test_fechar_com_hora_vazia_fecha_mesmo_assim);
+    RUN_TEST(test_reconhecer_sem_hora_continua_a_contar_como_reconhecido);
+    RUN_TEST(test_abrir_com_dia_e_hora_vazios_marca_a_entrada);
+    RUN_TEST(test_abrir_com_dia_e_hora_nulos_marca_a_entrada);
     RUN_TEST(test_anel_cheio_guarda_os_ultimos_e_conta_todos);
     RUN_TEST(test_ver_fora_do_alcance_devolve_nulo);
     RUN_TEST(test_limpar_zera_tudo_incluindo_o_total);
