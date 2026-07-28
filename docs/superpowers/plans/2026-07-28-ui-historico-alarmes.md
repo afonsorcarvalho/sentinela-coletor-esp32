@@ -50,6 +50,12 @@ Ficheiro `src/ui/ui_historico_dados.h`:
  *
  * Um EPISODIO e um par entrada/saida. O arquivo do SD guarda uma linha por
  * TRANSICAO; a tela quer uma linha por episodio. A conversao e aqui.
+ *
+ * Sem trava propria: chamar sempre sob ui_lock().
+ *
+ * Os sensor_id sao comparados ja truncados em UI_HIST_ID - 1 caracteres. Nada
+ * na UI usa ids tao longos (o ui_interno.h tambem os corta em 48), mas acima
+ * disso dois sensores diferentes passam a ser o mesmo para este modulo.
  */
 #pragma once
 
@@ -267,8 +273,9 @@ const ui_episodio_t *ui_hist_ver(size_t i) {
     if (i >= n_guardados) return NULL;
     /* proximo aponta para a proxima escrita, portanto proximo-1 e o mais
      * recente. Somar UI_HIST_ALARMES antes do modulo evita o underflow do
-     * size_t, que daria um indice enorme em vez de dar a volta. */
-    size_t idx = (proximo + UI_HIST_ALARMES * 2 - 1 - i) % UI_HIST_ALARMES;
+     * size_t, que daria um indice enorme em vez de dar a volta. Uma vez chega:
+     * com proximo <= 49 e i <= 49, o minimo de proximo + 50 - 1 - i e zero. */
+    size_t idx = (proximo + UI_HIST_ALARMES - 1 - i) % UI_HIST_ALARMES;
     return &anel[idx];
 }
 
@@ -321,7 +328,14 @@ void ui_hist_fechar(const char *sensor_id, const char *hora, uint32_t agora_ms) 
      * o sensor esta bem, e depois de o anel dar a volta por cima de um episodio
      * que ficou aberto. Nos dois casos, calar-se e o correcto. */
     if (!e) return;
-    snprintf(e->hora_saida, sizeof e->hora_saida, "%s", hora ? hora : "");
+    /* Hora vazia NAO pode ir para o hora_saida: e o mesmo sentinela do "em
+     * curso", e o episodio ficava zombie — lido como aberto apesar de ter
+     * saida_ms, a bloquear todos os episodios seguintes daquele sensor pela
+     * guarda de idempotencia, e com uma duracao a crescer para sempre.
+     * "--:--:--" e o mesmo marcador que o ui_relogio_hora() devolve antes da
+     * primeira sincronizacao. */
+    snprintf(e->hora_saida, sizeof e->hora_saida, "%s",
+             (hora && *hora) ? hora : "--:--:--");
     e->saida_ms = agora_ms;
 }
 
@@ -341,9 +355,22 @@ void ui_hist_reconhecer(const char *sensor_id, const char *hora) {
 }
 
 void ui_hist_duracao(const ui_episodio_t *e, uint32_t agora_ms, char *buf, size_t n) {
-    if (!e || !buf || n == 0) return;
+    /* O buffer fica SEMPRE valido antes de qualquer saida em falso: quem chama
+     * isto passa o resultado directo ao lv_table, e um buf por inicializar
+     * seria desenhado como pilha crua ate ao primeiro NUL — rebentaria longe
+     * daqui e sem deixar rasto no sitio do crash. */
+    if (!buf || n == 0) return;
+    buf[0] = '\0';
+    if (!e) return;
     uint32_t fim = (e->hora_saida[0] == '\0') ? agora_ms : e->saida_ms;
-    uint32_t seg = (fim >= e->entrada_ms) ? (fim - e->entrada_ms) / 1000U : 0U;
+    /* Subtraccao sem guard, de proposito. O uint32_t e definido modulo 2^32,
+     * portanto atravessar a volta do millis() (49,7 dias) da o tempo
+     * VERDADEIRO. Um "se fim < entrada entao zero" parece defensivo e e o
+     * contrario: transforma a resposta certa em "< 1 min", e e a unica coisa
+     * que ali pode acontecer, porque o ui_agora_ms e monotonico e o saida_ms so
+     * e carimbado depois do entrada_ms. O ui_alarmes.c e o ui_detalhe.c ja
+     * fazem assim. */
+    uint32_t seg = (fim - e->entrada_ms) / 1000U;
     unsigned min = (unsigned)(seg / 60U);
     if (min < 1U) {
         snprintf(buf, n, "< 1 min");
@@ -567,12 +594,18 @@ void test_duracao_passa_a_horas(void) {
     TEST_ASSERT_EQUAL_STRING("2 h 05", buf);
 }
 
-void test_duracao_de_nulo_nao_rebenta(void) {
-    char buf[16] = "intacto";
+/* Episodio nulo tem de deixar o buffer VAZIO, nao intacto: quem chama passa o
+ * resultado directo ao lv_table, e uma pilha por inicializar seria desenhada
+ * como texto ate ao primeiro NUL. */
+void test_duracao_de_nulo_esvazia_o_buffer(void) {
+    char buf[16] = "lixo";
     ui_hist_duracao(NULL, 0, buf, sizeof buf);
-    TEST_ASSERT_EQUAL_STRING("intacto", buf);
+    TEST_ASSERT_EQUAL_STRING("", buf);
 }
 ```
+
+**Nota:** o teste da volta do relogio (`test_duracao_atravessa_a_volta_do_relogio`)
+ja entrou na Task 1, junto com a remocao do guard que o motivou. Nao repetir aqui.
 
 Registar no `main`:
 
@@ -581,7 +614,7 @@ Registar no `main`:
     RUN_TEST(test_duracao_em_curso_conta_ate_agora);
     RUN_TEST(test_duracao_abaixo_de_um_minuto);
     RUN_TEST(test_duracao_passa_a_horas);
-    RUN_TEST(test_duracao_de_nulo_nao_rebenta);
+    RUN_TEST(test_duracao_de_nulo_esvazia_o_buffer);
 ```
 
 - [ ] **Step 2: Correr os testes**
