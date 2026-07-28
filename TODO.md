@@ -5,14 +5,7 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- [ ] **Tela de historico de alarmes** (ramo `feat/historico-alarmes`).
-  Plano: [docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md](docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md)
-  - [x] T1 — anel de episodios puro (`src/ui/ui_historico_dados.{c,h}`,
-    `test/test_ui_historico/`), 10 testes no host. 2026-07-28
-  - [x] T2 — testes dos tres ramos do `ui_hist_reconhecer` (aberto, ultimo
-    fechado, sensor desconhecido) + o fecho com hora vazia. 15 testes no
-    host. 2026-07-28
-  - [ ] T3 em diante — volta do anel, duracao, tela LVGL e ligacao a esteira.
+- (nada)
 
 ## Pendente
 
@@ -99,6 +92,37 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **Tela de historico de alarmes**
+  ([spec](docs/superpowers/specs/2026-07-28-ui-historico-alarmes-design.md),
+  [plano](docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md), ramo
+  `feat/historico-alarmes`).
+  Anel de 50 episodios em RAM (`ui_historico_dados.{c,h}`, **26 testes de host**,
+  todos verificados por mutacao da implementacao) e a tela (`ui_historico.c`), no
+  item `Alarmes` da gaveta — que era o `Historico` registado como futuro. Uma
+  linha por episodio: sensor, limite MAX/MIN, entrada com data, saida ou "em
+  curso", duracao e reconhecimento.
+  Alimentado por dentro do `ui_alarme_mostrar`/`ui_alarme_esconder`, que ja
+  faziam a deteccao de borda — a esteira e o historico leem o mesmo sinal no
+  mesmo instante e nao podem discordar (decisao D4 do spec).
+  `ui_atualizar_status` ganhou um parametro `dia`: a UI nao tinha data nenhuma, e
+  sem ela "14:03" nao distingue ontem de hoje.
+  **Quatro estados verificados no vidro** (toque injectado + captura):
+  `docs/capturas/historico-cheio.png` (50 de 61, ambos os limites, ambos os
+  estados de reconhecimento, uma linha "em curso" vinda de um alarme real, e um
+  episodio aberto antes do primeiro tick do relogio a mostrar `--/-- --:--` em
+  vez de uma celula vazia), `historico-fim-da-lista.png` (as linhas de 27/07 com
+  a sombra ja apagada) e `historico-vazio.png`.
+  **Nove defeitos apanhados por revisao, e a maioria eram do plano, nao do
+  codigo:** o guard que "protegia" a duracao e destruia o calculo correcto da
+  volta do relogio; fechar sem hora a escrever o sentinela de "em curso" e criar
+  episodios eternos; reconhecer a apagar o proprio reconhecimento quando o
+  relogio falha; o historico a partir de um instante diferente do da esteira
+  depois de um reboot; abrir fora do teste de capacidade mas fechar dentro dele,
+  registando entradas sem nunca registar saidas; e as larguras das colunas, que
+  nao cabiam porque o `pad_hor` do tema queima 216 px em seis colunas.
+  **Pendente:** ler o arquivo do SD (T8) e a janela deslizante com carregamento
+  por scroll. O rodape com contagem ja nasce a preparar-lhes o sitio.
 
 - 2026-07-28 — **Idade da leitura passa a ser a idade do VALOR, nao da tentativa.**
   `ui.c` ja guardava o valor e o historico atras de `status == "ok"`, mas escrevia
