@@ -37,6 +37,15 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 2** — shell do dashboard ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  Barra superior (WiFi/MQTT/SD + hora), rodapé com `coletor_id`, coluna do puxador
+  de 16 px e camada de conteúdo vazia (`ui_camada_conteudo`). Repôs a compilação:
+  o shell antigo chamava quatro funções que nunca existiram. `ui_dashboard.c`
+  apagado — a Task 3 reescreve-o contra o spec novo. Build SUCCESS, gravado,
+  `shell pronto` + `[coletor] vivo` na série. Falta a confirmação visual do Afonso.
+
+- 2026-07-28 — **UI Task 1** — geometria pura (`src/ui/ui_calc.*`) com testes de host.
+
 - 2026-07-27 — **T13 steps 1 e 2** (bring-up do painel + LVGL). Painel RGB 800×480
   a 16 MHz com framebuffer na PSRAM, touch GT911 em `0x5D`, LVGL 9.2 com
   `lv_timer_handler` a 5 ms e label "Sentinela" centrado. Timings e mapa dos EXIO
