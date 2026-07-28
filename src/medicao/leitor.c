@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -41,6 +42,21 @@ int leitor_iniciar(int uart_num, int tx, int rx, int de_re, int baud,
     };
     /* Buffer de RX com folga para o frame maior (37 bytes) mais lixo de
      * arranque; o driver exige >= 128. */
+    /*
+     * GPIO43/44 sao o U0TXD/U0RXD por omissao do ESP32-S3, e nesta placa estao
+     * trocados face a esse default (43 = RX do 485, 44 = TX). O 43 nasce ligado
+     * a funcao de SAIDA do UART0 no IOMUX; deixa-lo assim faz o proprio chip
+     * segurar o pino, e o UART1 nunca chega a ver o que o transceptor entrega —
+     * transmite-se bem e nao se recebe nada. gpio_reset_pin devolve o pino a
+     * GPIO simples antes de o entregar ao UART1.
+     */
+    gpio_reset_pin((gpio_num_t)rx);
+    gpio_reset_pin((gpio_num_t)tx);
+
+    /* Permitir reconfigurar em runtime (a varredura de bring-up troca os pinos
+     * para testar a atribuicao contraria). */
+    if (s_uart >= 0) { uart_driver_delete(s_uart); s_uart = -1; }
+
     if (uart_driver_install(uart_num, 256, 0, 0, NULL, 0) != ESP_OK) return -1;
     if (uart_param_config(uart_num, &cfg) != ESP_OK) return -1;
     if (uart_set_pin(uart_num, tx, rx,

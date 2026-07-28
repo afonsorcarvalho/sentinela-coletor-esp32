@@ -108,12 +108,25 @@ static void tarefa_coleta(void *arg) {
      * "modulo noutro endereco" de "modulo mudo". Uma passagem por 1..8 custa
      * ~12 s de arranque e responde a pergunta de uma vez. Apagar quando o
      * barramento estiver a dar leituras. */
-    ESP_LOGW(TAG, "varredura de enderecos 1..8 a %d baud", BAUD);
     leitura_t descartar[N_CANAIS];
-    for (uint8_t a = 1; a <= 8; a++) {
-        int r = leitor_ler_dispositivo(a, s_canais, N_CANAIS, descartar);
-        ESP_LOGW(TAG, "  endereco %u: %s", a, r == 0 ? "RESPONDE" : "sem resposta");
+    /* Duas passagens: a atribuicao de pinos da wiki e a contraria. A wiki diz
+     * RXD=43/TXD=44, mas transmitimos bem e nao recebemos nada, e a unica
+     * maneira de excluir uma troca na documentacao e experimentar. */
+    const struct { int tx, rx; } PINOS[] = {{PINO_TX, PINO_RX}, {PINO_RX, PINO_TX}};
+    for (int p = 0; p < 2; p++) {
+        ESP_LOGW(TAG, "varredura: tx=%d rx=%d a %d baud", PINOS[p].tx, PINOS[p].rx, BAUD);
+        if (leitor_iniciar(UART_MODBUS, PINOS[p].tx, PINOS[p].rx, -1, BAUD, 'N', 1) != 0) {
+            ESP_LOGE(TAG, "  reconfiguracao falhou");
+            continue;
+        }
+        for (uint8_t a = 1; a <= 8; a++) {
+            int r = leitor_ler_dispositivo(a, s_canais, N_CANAIS, descartar);
+            ESP_LOGW(TAG, "  tx=%d rx=%d endereco %u: %s",
+                     PINOS[p].tx, PINOS[p].rx, a, r == 0 ? "RESPONDE" : "sem resposta");
+        }
     }
+    /* Voltar a atribuicao da wiki para o ciclo normal. */
+    leitor_iniciar(UART_MODBUS, PINO_TX, PINO_RX, -1, BAUD, 'N', 1);
 #endif
 
     leitura_t leituras[N_CANAIS];

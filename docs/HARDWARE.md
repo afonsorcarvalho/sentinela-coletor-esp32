@@ -209,6 +209,17 @@ tem de alternar o modo — e o LCD_RST/backlight ficam em aberto durante essa ja
   antes de instalação em campo (relevante para surto e loop de terra).
 - Resistor de terminação 120 Ω: **por switch físico na placa, desligado de fábrica**.
   Ligar só nas duas pontas do barramento.
+- **COM O BARRAMENTO LIGADO NÃO SE GRAVA PELA USB — CONFIRMADO por medição**
+  (2026-07-28, Task 9). Com o N4AIB16 ligado em A/B, cinco tentativas seguidas de
+  `esptool` falharam, sempre do lado da **escrita** (`Write timeout`,
+  `Serial data stream stopped`, e o erro 31 do Windows *"um dispositivo conectado ao
+  sistema não está funcionando"*), enquanto a **leitura** da consola continuava a
+  funcionar. Não é `esptool` nem contenção de porta: verificou-se que a placa estava
+  em modo de descarga e que nenhum processo tinha a porta aberta. Desligar os dois
+  fios A/B e repetir gravou **à primeira**, sem mais nenhuma alteração.
+  Procedimento obrigatório em bancada: **desligar A/B → gravar → religar A/B**.
+  O ciclo de leitura pergunta de segundo a segundo, portanto não é preciso reset
+  depois de religar. Causa de fundo por diagnosticar.
 - **Não há eco — CONFIRMADO por medição** (2026-07-28, Task 9). Transceptores de
   direção automática costumam devolver no RX o frame que a própria placa acabou de
   transmitir, e isso obrigaria a descartá-lo antes de procurar a resposta. Aqui não

@@ -81,6 +81,18 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ### Alvo (ESP32)
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
 - [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
+- [ ] **Recepção do RS-485 está surda — por diagnosticar.** A placa transmite (o LED
+  de comunicação do N4AIB16 pisca) mas `uart_read_bytes` devolve `lidos=0` em todas as
+  tentativas, e **nem o próprio eco volta** com o barramento vivo. Já excluído por
+  medição: polaridade A/B (trocar apaga o LED, logo a original é a certa); baud,
+  paridade e endereço (9600 N1 addr 1, iguais aos do `hub/config.example.yaml` que
+  funciona no Pi); GND comum (ligado, sem mudança); endereço do módulo (varredura
+  1..8, todos sem resposta); consola em UART0 a disputar os pinos
+  (`CONFIG_ESP_CONSOLE_UART_NUM=-1` no `sdkconfig.coletor` gerado). Por testar, já
+  compilado e à espera de gravação: `gpio_reset_pin` no 43/44 antes de os entregar ao
+  UART1 (o 43 é U0TXD por omissão e pode estar preso como saída), e a atribuição de
+  pinos contrária à da wiki (tx=43, rx=44). Se ambas falharem, o passo seguinte é
+  esquemático ou multímetro no pino RO do transceptor, não mais código.
 - [~] T9 — Leitura real do barramento RS-485. Steps 1–3 e 5 feitos e verificados
   na placa 2 (COM3): UART1 em tx=44/rx=43 com direcção automática, transacção com
   3 tentativas e timeout de 500 ms, pipeline de conversão ligado, e `coleta.c` a
