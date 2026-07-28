@@ -22,6 +22,16 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_FREERTOS_HZ=1000
 
+# Linha de cache de 64 bytes, nao os 32 do default. O conselho anda invertido na
+# net porque depende do modo: SEM bounce buffer, 32B e melhor (esp-idf#11675, foi
+# o que deixou o painel de um Sunton subir a 9 MHz); COM bounce buffer, que e o
+# nosso caso, a Espressif manda 64B. A FAQ diz "reduce to 32 Bytes (set to 64
+# Bytes when using the RGB Bounce Buffer mode)" e o esp-bsp repete-o.
+# Faz sentido: a ISR de EOF copia PSRAM->bounce em blocos grandes e sequenciais,
+# e uma linha mais longa traz mais bytes por falha de cache.
+# Ver docs.espressif.com/projects/esp-faq -> peripherals/lcd.
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+
 # Imagem a rolar de cima para baixo (perda de sincronismo vertical), intermitente.
 # O framebuffer vive na PSRAM e uma ISR copia-o para o bounce buffer a cada 10
 # linhas. Se essa ISR chegar atrasada, o DMA entrega os pixeis deslocados e o
@@ -40,7 +50,10 @@ CONFIG_FREERTOS_HZ=1000
 # rebentou mais fundo, num backtrace que atravessa o LVGL — o requisito alastra
 # a tudo o que a ISR toca. Nao ficou diagnosticado. Ver TODO.md.
 # CONFIG_LCD_RGB_ISR_IRAM_SAFE nao definido de proposito.
-CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
+# DESLIGADO TEMPORARIAMENTE para confirmar que a linha de cache de 64B curou a
+# causa em vez de a mascarar. Se o desvio se mantiver a 0 sem esta rede, fica
+# desligado de vez; se voltar a acumular, volta a entrar.
+# CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
 
 # FatFs: nomes longos. O default do IDF e 8.3, e os nomes do contrato
 # ("2026-07-27_HUB-A-COL-A_leituras.txt") sairiam truncados SEM ERRO NENHUM —

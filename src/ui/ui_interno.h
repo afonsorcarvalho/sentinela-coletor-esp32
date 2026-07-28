@@ -32,7 +32,7 @@ typedef struct {
     int32_t hist[UI_HIST];
     size_t n_hist, proximo_hist;
 
-    lv_obj_t *tile, *rot_valor, *rot_faixa, *rot_estado;
+    lv_obj_t *tile, *rot_valor, *rot_faixa, *rot_estado, *rot_id;
 } ui_sensor_t;
 
 extern ui_sensor_t ui_sensores[UI_MAX_SENSORES];
@@ -41,6 +41,11 @@ extern size_t ui_n_sensores;
 void ui_lock(void);
 void ui_unlock(void);
 uint32_t ui_agora_ms(void);
+
+/* Hora de parede como a UI a conhece: o que o ultimo ui_atualizar_status trouxe.
+ * Devolvem sempre uma string valida ("--/--" / "--:--:--" antes da primeira). */
+const char *ui_relogio_dia(void);
+const char *ui_relogio_hora(void);
 
 ui_sensor_t *ui_buscar_sensor(const char *sensor_id);
 lv_obj_t *ui_camada_conteudo(void);
@@ -93,6 +98,10 @@ lv_obj_t *ui_diag_criar(lv_obj_t *tela);
 /* Tela de configuracao/provisionamento (design §6). Protegida por PIN; so o PIN
  * persiste (NVS "coletor"/"pin_ui"). Mesmo contrato do ui_diag_criar. */
 lv_obj_t *ui_config_criar(lv_obj_t *tela);
+
+/* Tela de historico de alarmes. Uma linha por episodio, mais recente em cima.
+ * Mesmo contrato do ui_diag_criar. */
+lv_obj_t *ui_historico_criar(lv_obj_t *tela);
 
 /* Detalhe de um sensor (design §6). Mesmo contrato de tela cheia do
  * ui_diag_criar, mas NAO e destino da gaveta: abre por toque num tile, e quem

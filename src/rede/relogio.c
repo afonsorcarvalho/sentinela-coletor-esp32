@@ -92,6 +92,17 @@ void relogio_hora_curta(char *saida, size_t n) {
     strftime(saida, n, "%H:%M:%S", &local);
 }
 
+void relogio_dia_curto(char *saida, size_t n) {
+    if (!relogio_valido()) {
+        snprintf(saida, n, "--/--");
+        return;
+    }
+    time_t agora = time(NULL);
+    struct tm local;
+    localtime_r(&agora, &local);
+    strftime(saida, n, "%d/%m", &local);
+}
+
 int relogio_data(char *saida, size_t n) {
     if (!relogio_valido()) return -1;
     time_t agora = time(NULL);

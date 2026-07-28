@@ -180,10 +180,59 @@ lentidão de desenho.**
 
 Medido neste projeto: 36–37 Hz a 40 MHz; 39,0 Hz estável a 80 MHz.
 
-**Correcção:** `CONFIG_SPIRAM_SPEED_80M=y`. Se persistir, pela ordem:
-`CONFIG_LCD_RGB_ISR_IRAM_SAFE=y` (a ISR continua a correr com a cache desligada),
-`CONFIG_LCD_RGB_RESTART_IN_VSYNC=y` (reinicia o GDMA a cada VBlank),
-`CONFIG_SPIRAM_FETCH_INSTRUCTIONS` + `CONFIG_SPIRAM_RODATA`, bounce buffer maior.
+**O VSYNC sozinho não chega, e essa leitura errada custou-me um dia.** O VSYNC é
+gerado pelo periférico LCD e corre livre: continua a bater 39 Hz com o DMA a
+entregar os pixéis deslocados — que é exactamente a imagem a rolar. Mede o
+metrónomo, não quem toca. Contar também `on_frame_buf_complete` (quadros
+COMPLETOS entregues ao DMA) e olhar para a **diferença**:
+
+```c
+static volatile uint32_t cont_vsync, cont_quadro;
+/* ... incrementar cada um no seu callback ... */
+esp_lcd_rgb_panel_event_callbacks_t cb = {.on_vsync = ao_vsync,
+                                          .on_frame_buf_complete = ao_quadro_completo};
+/* desvio = quadros - vsyncs. Tem de ser 0 ACUMULADO. */
+```
+
+Os dois relógios têm de andar 1:1. Se as entregas ficarem atrás do VSYNC há
+escorregamento, e é aí que a imagem começa a andar. Amostrar por janelas: ±1
+isolado é um quadro a cair do lado errado da fronteira e cancela-se; o que
+condena é o **acumulado**.
+
+**Correcção, e é esta a que resolveu:** `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y`.
+O conselho anda invertido na net porque depende do modo — **sem** bounce buffer
+32B é melhor ([esp-idf#11675](https://github.com/espressif/esp-idf/issues/11675)),
+**com** bounce buffer a Espressif manda 64B: *"reduce the Data Cache Line Size to
+32 Bytes (set to 64 Bytes when using the RGB Bounce Buffer mode)"*
+([ESP-FAQ](https://docs.espressif.com/projects/esp-faq/en/latest/software-framework/peripherals/lcd.html)).
+Faz sentido: a ISR de EOF copia PSRAM→bounce em blocos grandes e sequenciais, e
+uma linha mais longa traz mais bytes por falha de cache. Medido neste projeto:
+`desvio=-4` por janela com 32B → **0 acumulado em 83 janelas** com 64B, já sem
+`RESTART_IN_VSYNC`. Uma linha de `sdkconfig.defaults`.
+
+Pré-requisito: `CONFIG_SPIRAM_SPEED_80M=y` (o default de 40M dava 36–37 Hz).
+
+Se persistir, pela ordem: `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` (antigamente
+`SPIRAM_FETCH_INSTRUCTIONS` + `SPIRAM_RODATA`) — recomendação explícita da doc
+para o modo bounce, e também imuniza contra o drift durante escritas à flash
+(NVS/Wi-Fi/OTA); `CONFIG_COMPILER_OPTIMIZATION_PERF`; bounce buffer maior, **mas
+não além de `LARGURA * 20`** — 64 KB de SRAM é o tecto praticável com Wi-Fi
+ligado (num projecto irmão, `* 40` esfomeou a heap interna e o `xTaskCreate` do
+MQTT/AsyncTCP passou a devolver `pdFAIL`); por fim baixar o `pclk_hz` de 16 para
+12 MHz (~39 → ~29 fps).
+
+**`CONFIG_LCD_RGB_RESTART_IN_VSYNC` é rede de segurança, não correcção.** A
+própria Espressif marca-o *"not recommended"* e avisa que baixa o frame rate.
+Pior: reinicia o GDMA a cada VBlank, portanto **mascara a métrica do desvio** —
+desligar antes de dar um problema destes por resolvido.
+
+**`CONFIG_LCD_RGB_ISR_IRAM_SAFE` não serve para isto.** Não dá largura de banda
+nenhuma: serve para o LCD sobreviver com a cache desligada, e no modo bounce a
+ISR tem de ler a PSRAM pela cache de qualquer maneira. Em troca obriga TODOS os
+callbacks a estar em IRAM, e o driver recusa-se a registá-los com
+`ESP_ERR_INVALID_ARG` → `ESP_ERROR_CHECK` → `abort()` → **boot loop**, com um
+backtrace que atravessa o LVGL só porque é de lá que o registo é chamado
+([esp-bsp#515](https://github.com/espressif/esp-bsp/issues/515)).
 
 **Normalizar a métrica pelo tempo real decorrido**, não pela janela nominal: uma
 tarefa de prioridade baixa atrasa-se, e assumir 1000 ms infla a taxa e faz parecer

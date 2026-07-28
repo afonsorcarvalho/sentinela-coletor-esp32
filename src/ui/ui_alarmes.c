@@ -11,6 +11,7 @@
 
 #include "ui.h"
 #include "ui_calc.h"
+#include "ui_historico_dados.h"
 #include "ui_interno.h"
 #include "ui_tema.h"
 
@@ -237,6 +238,26 @@ void ui_alarme_mostrar(const char *sensor_id, double valor,
     for (size_t i = 0; i < n_alarmes; i++) {
         if (strcmp(alarmes[i].sensor_id, sensor_id) == 0) { a = &alarmes[i]; break; }
     }
+    /* `segundos` diz ha quanto tempo o alarme JA dura — depois de um reboot com
+     * o alarme activo nao vem zero. A esteira ja o usa para o seu relogio; o
+     * historico tem de partir do mesmo instante, senao o cartao diz "20 min" e a
+     * linha do historico diz "< 1 min" para o mesmo alarme. Era exactamente a
+     * discordancia que a decisao D4 do spec existe para impedir. */
+    uint32_t desde_ms = ui_agora_ms() - (uint32_t)(segundos * 1000UL);
+
+    /* O episodio abre-se AQUI e nao no chamador: este `if (!a)` e a borda de
+     * subida. A esteira e o historico leem o mesmo sinal no mesmo instante,
+     * portanto nao podem discordar.
+     *
+     * E fica FORA do teste de capacidade de proposito. A esteira so mostra 24
+     * cartoes; o anel guarda 50. Com a esteira cheia, o bloco de baixo nao corre
+     * e o 25.o alarme nunca chegaria ao historico — um furo silencioso, e logo
+     * na altura em que ha mais alarmes do que alguem consegue ver. */
+    if (!a) {
+        ui_hist_abrir(sensor_id, tipo_violacao, ui_relogio_dia(),
+                      ui_relogio_hora(), desde_ms);
+    }
+
     if (!a && n_alarmes < UI_MAX_ALARMES) {
         /* Mais recente entra em cima: o alarme novo e o que ninguem viu. */
         for (size_t i = n_alarmes; i > 0; i--) alarmes[i] = alarmes[i - 1];
@@ -244,7 +265,7 @@ void ui_alarme_mostrar(const char *sensor_id, double valor,
         n_alarmes++;
         memset(a, 0, sizeof *a);
         snprintf(a->sensor_id, sizeof a->sensor_id, "%s", sensor_id);
-        a->desde_ms = ui_agora_ms() - (uint32_t)(segundos * 1000UL);
+        a->desde_ms = desde_ms;
         /* U7: o alarme manda no carrossel. Sem isto o sensor que interessa
          * podia ficar invisivel ate 96 s. */
         ui_dashboard_ir_para_sensor(sensor_id);
@@ -260,6 +281,16 @@ void ui_alarme_mostrar(const char *sensor_id, double valor,
 
 void ui_alarme_esconder(const char *sensor_id) {
     ui_lock();
+    /* Borda de descida, pela mesma razao — e FORA do laco pelo simetrico da
+     * razao que poe o abrir fora do teste de capacidade. Com a esteira cheia, o
+     * alarme extra abre episodio mas nunca entra em `alarmes[]`, portanto este
+     * laco nunca o encontra: fechado aqui dentro, o episodio ficava aberto para
+     * sempre, a mostrar uma duracao a crescer, e a guarda de idempotencia do
+     * ui_hist_abrir bloqueava todos os episodios seguintes daquele sensor. Isso
+     * e pior do que nao registar nada. O ui_hist_fechar e no-op sem episodio
+     * aberto, e o custo aqui e um varrimento de <=50 ids curtos por chamada.
+     * ponytail: varrimento linear; so pesaria se o anel crescesse muito. */
+    ui_hist_fechar(sensor_id, ui_relogio_hora(), ui_agora_ms());
     for (size_t i = 0; i < n_alarmes; i++) {
         if (strcmp(alarmes[i].sensor_id, sensor_id) == 0) {
             for (size_t j = i; j + 1 < n_alarmes; j++) alarmes[j] = alarmes[j + 1];
@@ -269,5 +300,11 @@ void ui_alarme_esconder(const char *sensor_id) {
             break;
         }
     }
+    ui_unlock();
+}
+
+void ui_historico_reconhecer(const char *sensor_id) {
+    ui_lock();
+    ui_hist_reconhecer(sensor_id, ui_relogio_hora());
     ui_unlock();
 }

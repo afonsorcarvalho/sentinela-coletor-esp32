@@ -29,6 +29,10 @@ int relogio_iso8601(char *saida, size_t n);
 /* "14:32:07" para a barra de estado, ou "--:--:--" enquanto nao houver hora. */
 void relogio_hora_curta(char *saida, size_t n);
 
+/* "28/07" para o historico de alarmes, que carimba episodios a atravessar a
+ * meia-noite — "14:03" sozinho nao distingue ontem de hoje. "--/--" sem hora. */
+void relogio_dia_curto(char *saida, size_t n);
+
 /* "AAAA-MM-DD", o nome do dia a que o ficheiro pertence. -1 se nao ha hora. */
 int relogio_data(char *saida, size_t n);
 

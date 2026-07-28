@@ -269,8 +269,14 @@ de 1/8, portanto o mergulho ve-se em vez de ficar colado a moldura.
 
 ### 5.2 Nao existe ainda o que verificar
 
-- **Modal do alarme, reconhecimento, historico, tela "Sobre"** — fora de escopo
-  por decisao (spec §8). Hoje o toque no cartao de alarme nao faz nada.
+- **Modal do alarme, reconhecimento, tela "Sobre"** — fora de escopo por decisao
+  (spec §8). Hoje o toque no cartao de alarme nao faz nada. O reconhecimento em
+  particular arrasta a questao de quem assina, que o design poe no tier regulado.
+- ~~**Historico**~~ — **existe** desde 2026-07-28: item `Alarmes` da gaveta, uma
+  linha por episodio, 50 em RAM. Ver
+  [o spec](superpowers/specs/2026-07-28-ui-historico-alarmes-design.md). A tela
+  so MOSTRA o reconhecimento; quem o regista e quem chamar o
+  `ui_historico_reconhecer`, que hoje nao tem chamador nenhum.
 - **Toque longo (`LONG`)** — a injecao entrega 660 ms de PRESSED, mas nada na UI
   reage a toque longo.
 - **Config vinda do Odoo** — ver §3: as chaves nao sao lidas por ninguem.

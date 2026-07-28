@@ -187,9 +187,13 @@ static void tarefa_coleta(void *arg) {
         /* MQTT ainda nao tem fonte (T10); os outros tres ja tem. */
         unsigned long sd_livre = 0;
         armazenamento_espaco_kb(&sd_livre, NULL);
-        char hora[16];
+        /* O `dia` nao e so decoracao da barra: o historico de alarmes carimba os
+         * episodios com o que passar por aqui, e um episodio que atravesse a
+         * meia-noite fica ambiguo so com a hora. */
+        char dia[8], hora[16];
+        relogio_dia_curto(dia, sizeof dia);
         relogio_hora_curta(hora, sizeof hora);
-        ui_atualizar_status(wifi_ligado(), 0, sd_livre, hora);
+        ui_atualizar_status(wifi_ligado(), 0, sd_livre, dia, hora);
 
         ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), 0, "sem cliente MQTT (T10)",
                                sd_livre, "", 0, relogio_fonte());

@@ -21,51 +21,39 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
 ## Pendente
 
 ### Divida conhecida da UI
-- [ ] **Escorregamento do DMA do painel, por resolver na raiz.** O instrumento novo
-  (`desvio` = quadros entregues menos VSYNCs, em `ui.c`) mostra janelas com `-4`:
-  o painel varre 39 vezes e o DMA entrega 35 quadros. E a imagem a rolar que o
-  Afonso reportou. `CONFIG_LCD_RGB_RESTART_IN_VSYNC=y` impede o desvio de
-  ACUMULAR, portanto trata o sintoma. A causa e a ISR do bounce buffer a chegar
-  atrasada, e agravou-se quando o LVGL passou a render directo: em modo parcial
-  desenhava em SRAM interna, agora escreve na mesma PSRAM de onde a ISR le.
-  O remedio de fundo e `CONFIG_LCD_RGB_ISR_IRAM_SAFE`, que **rebentou**: obriga
-  todos os callbacks do painel a estar em IRAM, e mesmo com `IRAM_ATTR` nos
-  contadores a placa entrou em boot loop com um backtrace que atravessa o LVGL.
-  **Nao diagnosticado.** Proximos passos por ordem: perceber que caminho do LVGL
-  a ISR toca; alternativas sao aumentar o `bounce_buffer_size_px`, ligar
-  `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`+`SPIRAM_RODATA`, ou voltar a render parcial
-  e aceitar o tearing.
-- [ ] **Diagnostico so mostra 4 dos 8 enderecos sem alguem rolar.** A tabela tem
-  altura fixa de 176 px (`ui_diag.c`) e o bloco de rede esta ancorado em y=234,
-  portanto nada e cortado nem empurrado — mas os enderecos 5 a 8 ficam fora da
-  vista e o unico anuncio disso e uma barra de rolagem fina e a 4.ª linha cortada
-  a meio. Num painel que ninguem toca e o mesmo modo de falha que o §5.2 do spec
-  descreve para a esteira. Apanhado em `docs/capturas/t11-diag-8-enderecos.png`
-  (e `t11-diag-8-enderecos-rolado.png` a mostrar que as outras la estao).
-  **Nao ha altura possivel entre y=50 e y=468 que mostre 9 linhas** — e decisao de
-  desenho: encolher o bloco de rede, pagina-lo, ou aceitar o scroll com um
-  gradiente a anuncia-lo.
-- [ ] **Densidade 12 com a coluna de alarmes: `sensor_id` e estado encostam-se.**
-  Com o tile a 146 px le-se `CAM-03ABAIXO` numa palavra so; com `ACIMA`, mais
-  curto, ainda sobra folga. Apanhado em `docs/capturas/t11-densidade12-c.png`.
-  E o risco previsto no §11 do spec ("densidade 12 com sensor_id longo"), so que
-  quem transborda e o par id+estado. Corrigir obriga a decidir o que cede
-  (truncar o id com reticencias, abreviar o estado, ou empilhar).
-- [ ] **Detalhe diz "atualizado ha N s" com o sensor offline.** `atualizado_ms`
-  marca a ultima *tentativa* de leitura, nao a ultima leitura boa, e o rotulo nao
-  distingue as duas: com o `CAM-01` em `sensor_offline` le-se `atualizado ha 1 s`
-  ao lado de `Dispositivo: sensor_offline`. Correcto no codigo, enganador no
-  vidro. Visto em `docs/capturas/t11-offline-detalhe.png`.
+- [ ] **Flush nao espera pelo VSYNC antes do `lv_display_flush_ready`.**
+  `descarregar()` em `ui.c` chama `esp_lcd_panel_draw_bitmap` e logo a seguir
+  `lv_display_flush_ready`. Com `num_fbs = 2`, `rgb_panel_draw_bitmap` **nao
+  bloqueia** — limita-se a mover o ponteiro do DMA para o outro framebuffer, sem
+  esperar pelo VSYNC ([lvgl#6545](https://github.com/lvgl/lvgl/issues/6545), com
+  o maintainer do LVGL a confirmar que e preciso esperar). O LVGL pode portanto
+  comecar a desenhar num buffer que o painel ainda esta a ler ate ao fim do
+  quadro corrente. E uma corrida real, independente da largura de banda — nao da
+  drift, da tearing/artefactos pontuais. O remedio e o padrao do projecto irmao
+  FITADIGITAL: `xTaskNotifyFromISR` no callback de VSYNC e `ulTaskNotifyTake`
+  no flush antes do `flush_ready` (~8 linhas).
+  **Nao se manifesta hoje** — o Afonso inspeccionou o painel depois do fix da
+  linha de cache e nao ha artefactos nenhuns. Fica registado porque a corrida
+  existe no codigo e a janela para ela abrir cresce com a carga: e sob
+  MQTT+RS485+SD que o FITADIGITAL a apanhou. Reavaliar quando a T10 entrar, nao
+  antes — sem sintoma nao ha como saber se o patch serviu de alguma coisa.
+- [ ] **`CONFIG_SPIRAM_XIP_FROM_PSRAM` por ligar, quando houver MQTT/SD.**
+  Recomendacao explicita da doc do `esp_lcd` para o modo bounce buffer, e imuniza
+  contra o segundo modo de falha da FAQ: a PSRAM fica indisponivel durante
+  escritas a flash (NVS, Wi-Fi, OTA), e ai o painel escorrega mesmo com banda de
+  sobra. **Nao ligar agora**: o drift esta a 0 e nao ha carga de rede nenhuma no
+  firmware, portanto ligar isto hoje e mexer numa variavel que nao se consegue
+  medir. Fica para quando a T10 (MQTT) e a T8 (SD) entrarem — que e exactamente
+  quando o FITADIGITAL viu o tearing aparecer. Nessa altura, tambem
+  `COMPILER_OPTIMIZATION_PERF` (estamos em `_DEBUG`, ou seja `-Og`) e o bounce
+  buffer de `LARGURA * 10` para `* 20`, mas **nunca `* 40`** — o FITADIGITAL
+  tentou e esfomeou a heap interna (`xTaskCreate` a devolver `pdFAIL` no
+  MQTT/AsyncTCP, Wi-Fi em loop de `AUTH_EXPIRE`).
 - [ ] **O detalhe nao sabe o endereco Modbus do canal.** `ui_detalhe.c` mostra
   "Dispositivo: responde / <status>" a partir do `status_leitura`, que e o unico
   estado por canal que existe hoje. O design §6 pede "estado do dispositivo Modbus
   que serve o canal"; o endereco so entra no `ui_sensor_t` com a T9 (leitura real do
   RS-485). Ligar entao, e ai a linha passa a poder dizer o endereco e a latencia.
-- [ ] **Rodape pode discordar da pagina durante a animacao do carrossel.**
-  `ir_para_pagina` escreve o `n/m` antes de a animacao do `lv_tileview` acabar.
-  Apanhado em `docs/capturas/t9-voltou-22s.png` (primeira tentativa, sobrescrita):
-  rodape `3/3` com o conteudo da pagina 2. Estabiliza sozinho e nao e regressao da
-  Task 9. Se incomodar, mover o `ui_mostrar_pagina` para o `ao_mudar_pagina`.
 - [ ] **Tela de configuracao aplica WiFi e PIN, o resto ainda nao.** Desde
   2026-07-28 o SSID e a senha persistem em NVS (`wifi_ssid` / `wifi_senha`) e o
   botao "Gravar WiFi" grava-os; o WiFi furou a fila da T11 porque sem rede nao ha
@@ -122,11 +110,8 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
 - [ ] T18 — Rotação do SD + confirmação de download (`sentinela/coletado/...`)
 
 ### Infra (apanhado na UI Task 3)
-- [ ] **PSRAM a 40 MHz não tem folga para o painel RGB.** `CONFIG_SPIRAM_SPEED_40M`
-  com `fb_in_psram` + `bounce_buffer_size_px` deixa o ISR de refill a copiar
-  ~30 MB/s da PSRAM em contexto de interrupção; qualquer carga de desenho séria
-  aproxima o interrupt watchdog (300 ms). Avaliar `CONFIG_SPIRAM_SPEED_80M` em
-  `sdkconfig.defaults` (é o que o demo da Waveshare usa).
+- [x] ~~**PSRAM a 40 MHz não tem folga para o painel RGB.**~~ Feito:
+  `CONFIG_SPIRAM_SPEED_80M=y` em `sdkconfig.defaults`. 36–37 Hz → 39,0 Hz estável.
 - [ ] **`scripts/corrige_flag_map.py` não pega.** Com `framework = espidf` a flag
   `-Wl,-Map` não vem dos `LINKFLAGS` do SCons: é injectada por
   `espidf.py:1856` em `-DCMAKE_EXE_LINKER_FLAGS` e fica gravada no
@@ -137,6 +122,134 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **Tela de historico de alarmes**
+  ([spec](docs/superpowers/specs/2026-07-28-ui-historico-alarmes-design.md),
+  [plano](docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md), ramo
+  `feat/historico-alarmes`).
+  Anel de 50 episodios em RAM (`ui_historico_dados.{c,h}`, **26 testes de host**,
+  todos verificados por mutacao da implementacao) e a tela (`ui_historico.c`), no
+  item `Alarmes` da gaveta — que era o `Historico` registado como futuro. Uma
+  linha por episodio: sensor, limite MAX/MIN, entrada com data, saida ou "em
+  curso", duracao e reconhecimento.
+  Alimentado por dentro do `ui_alarme_mostrar`/`ui_alarme_esconder`, que ja
+  faziam a deteccao de borda — a esteira e o historico leem o mesmo sinal no
+  mesmo instante e nao podem discordar (decisao D4 do spec).
+  `ui_atualizar_status` ganhou um parametro `dia`: a UI nao tinha data nenhuma, e
+  sem ela "14:03" nao distingue ontem de hoje.
+  **Quatro estados verificados no vidro** (toque injectado + captura):
+  `docs/capturas/historico-cheio.png` (50 de 61, ambos os limites, ambos os
+  estados de reconhecimento, uma linha "em curso" vinda de um alarme real, e um
+  episodio aberto antes do primeiro tick do relogio a mostrar `--/-- --:--` em
+  vez de uma celula vazia), `historico-fim-da-lista.png` (as linhas de 27/07 com
+  a sombra ja apagada) e `historico-vazio.png`.
+  **Nove defeitos apanhados por revisao, e a maioria eram do plano, nao do
+  codigo:** o guard que "protegia" a duracao e destruia o calculo correcto da
+  volta do relogio; fechar sem hora a escrever o sentinela de "em curso" e criar
+  episodios eternos; reconhecer a apagar o proprio reconhecimento quando o
+  relogio falha; o historico a partir de um instante diferente do da esteira
+  depois de um reboot; abrir fora do teste de capacidade mas fechar dentro dele,
+  registando entradas sem nunca registar saidas; e as larguras das colunas, que
+  nao cabiam porque o `pad_hor` do tema queima 216 px em seis colunas.
+  **Pendente:** ler o arquivo do SD (T8) e a janela deslizante com carregamento
+  por scroll. O rodape com contagem ja nasce a preparar-lhes o sitio.
+
+- 2026-07-28 — **Idade da leitura passa a ser a idade do VALOR, nao da tentativa.**
+  `ui.c` ja guardava o valor e o historico atras de `status == "ok"`, mas escrevia
+  o `atualizado_ms` fora desse teste — uma leitura descartada reiniciava o relogio.
+  Dai `atualizado ha 1 s` ao lado de `Dispositivo: sensor_offline`, com o numero
+  no vidro a ser o ultimo bom, de ha minutos. A atribuicao mudou para dentro do
+  ramo, o que e a correccao inteira: uma linha.
+  Verificado no hardware: `docs/capturas/t11-offline-idade-cresce.png` (18 s e a
+  subir, valor a cinzento) e `t11-offline-idade-reinicia.png` (volta a 0 s
+  quando o dispositivo responde outra vez).
+  `ui_mock.c` derruba agora o `CAM-01` 20 s em cada 45 — o mock so produzia "ok"
+  e o caminho de offline nunca era exercitado.
+
+- 2026-07-28 — **Rodape do carrossel deixa de se adiantar a animacao.**
+  `ir_para_pagina` escrevia o `n/m` antes de a animacao do `lv_tileview` acabar,
+  e o indicador anunciava uma pagina cujo conteudo ainda nao estava no vidro
+  (rodape `3/3` sobre a pagina 2). Removida essa escrita: quem escreve passa a
+  ser so o `ao_mudar_pagina`, que o tileview dispara no SCROLL_END e que serve
+  tanto o carrossel automatico como o dedo. Fica a atrasar em vez de a
+  adiantar-se — um indicador atrasado concorda com o que se ve, um adiantado
+  mente.
+  Verificado nas tres paginas e depois de um arrasto manual
+  (`docs/capturas/carrossel-rodape-1-de-3.png`); o risco real da mudanca era o
+  rodape deixar de actualizar, e nao deixa. **O instante da animacao em si nao
+  foi capturado** — dura uns quantos quadros e a captura leva 1,06 s, portanto a
+  prova e por construcao (ja nao ha nenhuma escrita antes do fim do scroll) mais
+  a ausencia de regressao.
+
+- 2026-07-28 — **Densidade 12: `sensor_id` deixa de encostar ao estado.**
+  Decisao do Afonso: trunca o id. Cede o id e nao o estado porque o id
+  recupera-se (o tile abre no detalhe, e a coluna de alarmes leva o nome
+  inteiro), enquanto ABAIXO/ACIMA abreviado perdia a direccao da violacao — que
+  e a informacao que faz alguem agir. A largura e **medida** contra o que o
+  estado ocupa no momento, nao uma reserva fixa: o estado tanto e vazio como
+  `ACIMA` como um status cru tipo `sensor_offline`, e reserva fixa ou
+  desperdicava no caso comum ou continuava a encostar no pior.
+  **`LV_LABEL_LONG_MODE_DOTS` sozinho nao trunca** — mantem o TAMANHO do objecto,
+  e com a altura em auto o rotulo cresce para baixo, parte o id em duas linhas e
+  empurra o valor. So funciona com a altura fixada numa linha. Apanhado na
+  primeira captura; um build SUCCESS nao teria mostrado nada.
+  `ui_mock.c` ganhou um `CAM-EXPEDICAO-06`: com todos os ids a seis caracteres o
+  truncamento nunca era exercitado e o defeito so apareceria em campo, com o
+  nome que o cliente escolhesse.
+  Verificado no hardware, incluindo o pior caso (id longo AO LADO do estado, com
+  a coluna de alarmes aberta): `docs/capturas/t11-densidade12-truncado.png` e
+  `t11-densidade12-truncado-com-alarme.png`.
+  **Efeito colateral aceite pelo Afonso:** `AMB-03` em alarme le-se `AMB...` — o
+  truncamento come a parte que identifica. Recuperavel na coluna de alarmes ao
+  lado. Se em campo incomodar, as saidas sao encurtar o estado ou empilhar id e
+  estado em duas linhas.
+
+- 2026-07-28 — **Diagnostico: tabela do barramento passa a anunciar-se.**
+  Decisao do Afonso: fica scroll, porque o Modbus RTU enderecai ate 247 escravos
+  e nenhuma altura de tabela cobre o caso geral — o que estava mal nao era a
+  rolagem, era ela ser invisivel.
+  Tres mudancas em `ui_diag.c`: (1) `MAX_ENDERECOS` de 8 para **32** — 8 era um
+  numero inventado que DESCARTAVA em silencio o 9.º endereco em diante, e 32 e o
+  tecto fisico de um segmento RS-485 sem repetidor (384 bytes de RAM);
+  (2) contagem no titulo (`DIAGNOSTICO - 8 enderecos`), que e a unica forma de a
+  tela dizer quantos existem quando so mostra quatro — fica `DIAGNOSTICO` seco
+  com zero, que no arranque leria como avaria e nao como varredura por chegar;
+  (3) sombra a desvanecer no rodape da tabela, irma e nao filha (como filha
+  rolava com o conteudo e sumia quando era precisa), que se apaga sozinha ao fim
+  da lista via `lv_obj_get_scroll_bottom`, ja descontado o `scroll_y`.
+  `ui_mock.c` passou de 3 para 8 enderecos: com tres a tabela nunca enchia e o
+  transbordo ficava por exercitar — a captura da T11 precisou de uma edicao a
+  mao para o ver.
+  **Tres estados verificados no hardware** (toque injectado + captura):
+  topo com sombra (`docs/capturas/diag-8-enderecos-anunciado.png`), fim da lista
+  sem sombra (`diag-8-enderecos-fim-da-lista.png`), e o regresso ao topo com a
+  sombra de volta.
+
+- 2026-07-28 — **Escorregamento do DMA do painel: resolvido na raiz.**
+  `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y`, uma linha em `sdkconfig.defaults`.
+  O conselho anda invertido na net porque depende do modo: **sem** bounce buffer
+  32B e melhor (esp-idf#11675), **com** bounce buffer a Espressif manda 64B
+  ("set to 64 Bytes when using the RGB Bounce Buffer mode", ESP-FAQ). A ISR de
+  EOF copia PSRAM→bounce em blocos grandes e sequenciais; linha mais longa traz
+  mais bytes por falha de cache.
+  **Medido:** `desvio=-4` por janela → **0 acumulado em 83 janelas**, ja com
+  `CONFIG_LCD_RGB_RESTART_IN_VSYNC` **desligado** — ou seja curado, nao mascarado
+  (a rede de seguranca reinicia o GDMA a cada VBlank e falseava a propria
+  metrica). `vsync` e `quadros` colados nos 39,0 Hz.
+  **Confirmado no hardware pelo Afonso:** sem artefactos, imagem estavel,
+  animacoes sem travamentos, toque com resposta rapida, deslize do carrossel
+  limpo.
+  **Duas coisas apanhadas pelo caminho:** (1) a primeira tentativa pareceu nao
+  pegar porque o `sdkconfig.defaults` **e ignorado assim que existe o
+  `sdkconfig.coletor`** — build SUCCESS, gravado, e a config nunca chegou ao
+  binario; procedimento agora e apagar o `sdkconfig.coletor` e conferir o
+  `.pio/build/coletor/config/sdkconfig.h`, que e o unico ficheiro que reflecte o
+  que foi compilado (armadilha 4). (2) O boot loop do `LCD_RGB_ISR_IRAM_SAFE`
+  ficou explicado: e o driver a recusar callbacks fora da IRAM com
+  `ESP_ERR_INVALID_ARG`, o `ESP_ERROR_CHECK` a chamar `abort()`, e o backtrace a
+  atravessar o LVGL so porque e de la que o registo e feito (esp-bsp#515). A
+  flag nao da banda nenhuma — assunto fechado, nao voltar la.
+  Armadilha 5 reescrita em [docs/ARMADILHAS-ESP32-LVGL.md](docs/ARMADILHAS-ESP32-LVGL.md).
 
 - 2026-07-28 — **UI Task 11** — verificacao dos casos por exercitar e
   [docs/UI.md](docs/UI.md). Oito casos que cada task anterior tinha deixado de
