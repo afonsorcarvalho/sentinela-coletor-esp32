@@ -79,12 +79,14 @@ static void encher(void) {
         const ui_episodio_t *e = ui_hist_ver(i);
         uint32_t r = (uint32_t)i + 1;
 
-        /* 205 px a montserrat_20 dao ~18 caracteres. Cortar em 18 com
-         * reticencias e melhor do que deixar o lv_table cortar a meio de um
-         * caractere sem dizer nada. */
+        /* 230 px a montserrat_16 dao ~19 maiusculas. Cortar em 19 com
+         * reticencias e melhor do que deixar o lv_table QUEBRAR A LINHA — que e
+         * o que ele faz de facto, e nao truncar: um id comprido nao desaparecia,
+         * duplicava a altura da linha e desalinhava a tabela toda. O campo
+         * aceita 48 caracteres, portanto isto acontece de facto. */
         char id[24];
-        if (strlen(e->sensor_id) > 18) {
-            snprintf(id, sizeof id, "%.15s...", e->sensor_id);
+        if (strlen(e->sensor_id) > 19) {
+            snprintf(id, sizeof id, "%.16s...", e->sensor_id);
         } else {
             snprintf(id, sizeof id, "%s", e->sensor_id);
         }
@@ -153,21 +155,38 @@ lv_obj_t *ui_historico_criar(lv_obj_t *pai) {
     lv_obj_set_style_bg_color(tabela_h, lv_color_hex(COR_FUNDO), 0);
     lv_obj_set_style_border_color(tabela_h, lv_color_hex(COR_BORDA), 0);
     lv_obj_set_style_text_color(tabela_h, lv_color_hex(COR_TEXTO), LV_PART_ITEMS);
-    lv_obj_set_style_text_font(tabela_h, &lv_font_montserrat_20, LV_PART_ITEMS);
+    /* montserrat_16 e nao o _20 do ui_diag, e a diferenca e o numero de colunas.
+     * O diag tem quatro e sobra-lhe espaco; aqui sao seis, e a _20 mede ~13,2 px
+     * por caractere — "Reconhecido" sozinho pedia 165 px e a soma dava 866 dos
+     * 776 disponiveis. O lv_table nao trunca o que nao cabe: QUEBRA a linha,
+     * portanto o excesso nao se via como texto cortado, via-se como cada celula
+     * (cabecalho incluido) partida em duas e a tabela a mostrar seis episodios
+     * em vez de dez. Baixar a fonte devolve as linhas e mantem os cabecalhos
+     * escritos por extenso, que e o que diz ao tecnico o que cada coluna e. */
+    lv_obj_set_style_text_font(tabela_h, &lv_font_montserrat_16, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(tabela_h, lv_color_hex(COR_SUPERFICIE), LV_PART_ITEMS);
     lv_obj_set_style_border_color(tabela_h, lv_color_hex(COR_BORDA), LV_PART_ITEMS);
     lv_obj_set_style_pad_ver(tabela_h, 6, LV_PART_ITEMS);
+    /* O ui_diag nao mexe nisto e nao precisa: com quatro colunas o pad do tema
+     * (~18 px de cada lado) nao incomoda. Com seis colunas custa 216 px dos 776,
+     * mais de um quarto da tabela gasto em ar, e era isso que empurrava metade
+     * das celulas para a segunda linha. 6 px chegam para as colunas nao se
+     * colarem umas as outras. */
+    lv_obj_set_style_pad_hor(tabela_h, 6, LV_PART_ITEMS);
 
     lv_table_set_column_count(tabela_h, 6);
     lv_table_set_row_count(tabela_h, 1);
-    /* 205 + 75 + 130 + 105 + 105 + 130 = 750 de 776. A largura da coluna do
-     * reconhecimento e mandada pelo CABECALHO (11 caracteres), nao pelo
-     * conteudo (5). */
-    lv_table_set_column_width(tabela_h, COL_SENSOR, 205);
-    lv_table_set_column_width(tabela_h, COL_LIMITE, 75);
-    lv_table_set_column_width(tabela_h, COL_ENTRADA, 130);
-    lv_table_set_column_width(tabela_h, COL_SAIDA, 105);
-    lv_table_set_column_width(tabela_h, COL_DURACAO, 105);
+    /* 230 + 80 + 125 + 95 + 90 + 130 = 750 de 776, ja com os 12 px de pad por
+     * celula. Medido no vidro e nao no papel: montserrat_16 da ~11 px por
+     * maiuscula, ~9,5 por minuscula e ~9 por digito. Cada coluna leva a folga
+     * de um caractere, senao a proxima palavra que ninguem previu volta a
+     * partir a linha. A largura do reconhecimento e mandada pelo CABECALHO (11
+     * caracteres), nao pelo conteudo (8); a do limite tambem (6 contra 3). */
+    lv_table_set_column_width(tabela_h, COL_SENSOR, 230);
+    lv_table_set_column_width(tabela_h, COL_LIMITE, 80);
+    lv_table_set_column_width(tabela_h, COL_ENTRADA, 125);
+    lv_table_set_column_width(tabela_h, COL_SAIDA, 95);
+    lv_table_set_column_width(tabela_h, COL_DURACAO, 90);
     lv_table_set_column_width(tabela_h, COL_RECONH, 130);
     lv_table_set_cell_value(tabela_h, 0, COL_SENSOR, "Sensor");
     lv_table_set_cell_value(tabela_h, 0, COL_LIMITE, "Limite");
