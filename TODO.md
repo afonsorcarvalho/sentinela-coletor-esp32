@@ -48,6 +48,22 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **screen-dump Tasks C1/C2/C3** ([plano](docs/superpowers/plans/2026-07-28-esp32-screen-dump.md)).
+  `components/esp32_screen_dump/` (lê o framebuffer RGB, envia binário cru pelo
+  USB Serial/JTAG com CRC32), `tools/snap.py` (recebe e grava PNG), e a ligação
+  ao firmware (`ui_painel()`, adaptadores do mutex, arranque no `main.c`).
+  **18 capturas seguidas, CRC certo nas 18**, 768 000 bytes cada, 1,10–1,19 s
+  (~670 KB/s em Windows). PNG em `docs/capturas/dashboard-{1,2,3}.png` —
+  **falta a confirmação visual do Afonso**.
+  **Desvios ao plano:** (1) o problema dos logs a caírem no meio do binário
+  resolvido com filtro global `esp_log_set_vprintf` em vez de flag por sítio de
+  log, e o `[coletor] vivo` passou de `printf` a `ESP_LOGI` para lá caber;
+  (2) o teste do azul do boot é inalcançável — substituído por conferência das
+  cores contra `ui_tema.h` quantizado a RGB565; (3) `snap.py` tem de abrir a
+  porta com DTR/RTS desligados, senão reinicia a placa. Armadilhas 13 e 14 em
+  [docs/ARMADILHAS-ESP32-LVGL.md](docs/ARMADILHAS-ESP32-LVGL.md).
+  **Task C4 (repositório próprio) não feita** — precisa de autorização do Afonso.
+
 - 2026-07-28 — **UI Task 3** — grade de sensores ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
   `ui_dashboard.c` novo (tiles com densidade 1/4/6/12, paginação por `lv_tileview`,
   três estados do tile), `ui_mock.c` com 12 sensores falsos, e a API pública
