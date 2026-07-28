@@ -70,6 +70,17 @@ void ui_mostrar_tela_cheia(lv_obj_t *tela) {
     lv_obj_move_foreground(tela);
 }
 
+/* O dashboard nunca foi escondido, so tapado: destapar chega. Nao se toca no
+ * carrossel nem na esteira — eles continuaram a correr por tras da tela cheia, e
+ * mexer-lhes aqui era uma tela a alterar o estado de outra. O congelamento de
+ * ui_retoma_s segundos que se ve a seguir vem do toque no botao, como qualquer
+ * outro toque, e nao daqui. */
+void ui_voltar_ao_dashboard(void) {
+    if (!tela_cheia_atual) return;
+    lv_obj_add_flag(tela_cheia_atual, LV_OBJ_FLAG_HIDDEN);
+    tela_cheia_atual = NULL;
+}
+
 /* --------------------------------------------------------------- gestos --- */
 
 static void ao_tocar_veu(lv_event_t *ev) { (void)ev; ui_gaveta_fechar(); }

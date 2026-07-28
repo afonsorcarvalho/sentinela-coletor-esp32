@@ -46,4 +46,17 @@ void ui_alarme_mostrar(const char *sensor_id, double valor,
                        const char *tipo_violacao, unsigned long segundos);
 void ui_alarme_esconder(const char *sensor_id);
 
+/* Tela de diagnostico. Uma linha por endereco do barramento; chamar de novo
+ * para o mesmo endereco so actualiza a linha. */
+void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
+                       unsigned latencia_ms);
+
+/* `motivo_mqtt` so e lido quando `mqtt_ok` e falso, e tem de distinguir "sem
+ * rede" de "auth recusada" (design §5.2): o primeiro e erro de campo, o segundo
+ * e erro de cadastro no Odoo. Um "erro" generico manda o tecnico ao sitio errado. */
+void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
+                            const char *motivo_mqtt, unsigned long sd_livre_kb,
+                            const char *ultimo_selado, int config_versao,
+                            const char *fonte_hora);
+
 void ui_mock_iniciar(void);

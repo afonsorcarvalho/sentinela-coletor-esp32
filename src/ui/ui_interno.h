@@ -83,6 +83,12 @@ void ui_gaveta_ligar_puxador(lv_obj_t *puxador);
 void ui_gaveta_registrar_destino(const char *nome, const char *sufixo,
                                  lv_obj_t *tela, int futuro);
 void ui_mostrar_tela_cheia(lv_obj_t *tela);
+/* Esconde a tela cheia que estiver em cima. O dashboard nunca foi escondido —
+ * so estava tapado —, entao voltar e deixar de o tapar. */
+void ui_voltar_ao_dashboard(void);
+
+/* Devolve a tela criada, para o ui.c a registar como destino da gaveta. */
+lv_obj_t *ui_diag_criar(lv_obj_t *tela);
 
 /* Ritmo configuravel pelo Odoo (§7 do spec). Definidos no ui_dashboard.c, que e
  * quem os aplica; o ui.c le o ui_retoma_s no ui_movimento_permitido. */

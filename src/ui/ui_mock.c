@@ -54,6 +54,26 @@ static void tarefa_mock(void *arg) {
             }
         }
         ui_atualizar_status(1, 1, 7 * 1024 * 1024, "14:32:07");
+
+        /* Barramento: dois enderecos vivos com latencia a variar entre 10 e 30 ms,
+         * e um mudo a acumular CRC — o caso que a tela existe para mostrar. */
+        ui_diag_atualizar(1, 1, 0, 10 + t % 21);
+        ui_diag_atualizar(2, 1, 3, 14 + t % 17);
+        ui_diag_atualizar(3, 0, 40 + t / 3, 0);
+
+        /* Cicla os tres estados do MQTT de 10 em 10 s. "sem rede" e "auth
+         * recusada" tem de ser distinguiveis na tela (design §5.2), e um mock que
+         * so mostrasse o caso feliz nunca provava isso. */
+        int mqtt_ok = 1;
+        const char *motivo = "";
+        switch ((t / 10) % 3) {
+            case 1: mqtt_ok = 0; motivo = "sem rede"; break;
+            case 2: mqtt_ok = 0; motivo = "auth recusada - cadastro no Odoo"; break;
+            default: break;
+        }
+        ui_diag_atualizar_rede("REDE-TESTE", -62, mqtt_ok, motivo,
+                               7 * 1024 * 1024,
+                               "2026-07-27_HUB-A-COL-A_leituras.txt", 12, "NTP");
         t++;
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

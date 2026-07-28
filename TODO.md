@@ -56,6 +56,31 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 7** — tela de diagnóstico ([plano](docs/superpowers/plans/2026-07-28-ui-coletor-dashboard.md)).
+  `ui_diag.c` novo (tela cheia opaca com `< Voltar`, `lv_table` do barramento e
+  bloco de rede), `ui_voltar_ao_dashboard` finalmente escrito no `ui_gaveta.c`,
+  destino `Diagnostico` ligado no `montar_shell` e o mock a alimentar três
+  endereços e a rede. **Primeiro destino da gaveta que abre.**
+  **Verificado por toque sintético e captura** (já com dedos deste lado):
+  `TAP 8 240` abre a gaveta, `TAP 138 64` abre o diagnóstico, a tabela mostra os
+  endereços 1 e 2 a responder (latências a variar entre 10 e 30 ms), o 3 a
+  `sem resposta` com a linha inteira a vermelho e o CRC acumulado a amarelo, e o
+  bloco de rede completo. Os três estados do MQTT capturados separadamente:
+  `conectado` a verde, `sem rede` e `auth recusada - cadastro no Odoo` a vermelho
+  mas com textos distintos (design §5.2). `TAP 72 23` volta ao dashboard, e duas
+  capturas a 10 s de intervalo passados os 15 s de congelamento mostram 2/3 e
+  depois 3/3 — o carrossel devolvido intacto. Entrar e voltar duas vezes seguidas
+  também funciona. PNG em `docs/capturas/t7-*.png`.
+  **Desvios ao plano:** (1) o plano passava `1` como último argumento de
+  `ui_gaveta_registrar_destino` — esse campo é o `futuro` da Task 6, e pô-lo a 1
+  teria apagado o item que acabou de ganhar tela; passa-se `0`; (2) o LVGL 9 não
+  tem estilo por célula no `lv_table`, então a cor vem de um callback
+  `LV_EVENT_DRAW_TASK_ADDED` que lê `base.id1/id2` (o plano não dizia como);
+  (3) o amarelo do CRC ganha ao vermelho da linha muda, para separar "cabo solto"
+  de "ruído no barramento"; (4) latência de quem não responde é `-`, não `0 ms`;
+  (5) o plano só mostrava o caso feliz do MQTT no mock — o requisito de §5.2 fica
+  por provar assim, então o mock cicla os três estados de 10 em 10 s.
+
 - 2026-07-28 — **screen-dump Parte 2** — injecção de toque sintético
   ([plano](docs/superpowers/plans/2026-07-28-esp32-screen-dump.md), Parte 2).
   `components/esp32_screen_dump/touch_inject.{c,h}` (segundo `lv_indev_t` do tipo
