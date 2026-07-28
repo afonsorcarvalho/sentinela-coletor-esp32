@@ -32,7 +32,7 @@ typedef struct {
     int32_t hist[UI_HIST];
     size_t n_hist, proximo_hist;
 
-    lv_obj_t *tile, *rot_valor, *rot_faixa, *rot_estado;
+    lv_obj_t *tile, *rot_valor, *rot_faixa, *rot_estado, *rot_id;
 } ui_sensor_t;
 
 extern ui_sensor_t ui_sensores[UI_MAX_SENSORES];

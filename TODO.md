@@ -10,30 +10,34 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Pendente
 
 ### Divida conhecida da UI
-- [ ] **Escorregamento do DMA do painel, por resolver na raiz.** O instrumento novo
-  (`desvio` = quadros entregues menos VSYNCs, em `ui.c`) mostra janelas com `-4`:
-  o painel varre 39 vezes e o DMA entrega 35 quadros. E a imagem a rolar que o
-  Afonso reportou. `CONFIG_LCD_RGB_RESTART_IN_VSYNC=y` impede o desvio de
-  ACUMULAR, portanto trata o sintoma. A causa e a ISR do bounce buffer a chegar
-  atrasada, e agravou-se quando o LVGL passou a render directo: em modo parcial
-  desenhava em SRAM interna, agora escreve na mesma PSRAM de onde a ISR le.
-  O remedio de fundo e `CONFIG_LCD_RGB_ISR_IRAM_SAFE`, que **rebentou**: obriga
-  todos os callbacks do painel a estar em IRAM, e mesmo com `IRAM_ATTR` nos
-  contadores a placa entrou em boot loop com um backtrace que atravessa o LVGL.
-  **Nao diagnosticado.** Proximos passos por ordem: perceber que caminho do LVGL
-  a ISR toca; alternativas sao aumentar o `bounce_buffer_size_px`, ligar
-  `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`+`SPIRAM_RODATA`, ou voltar a render parcial
-  e aceitar o tearing.
-- [ ] **Diagnostico so mostra 4 dos 8 enderecos sem alguem rolar.** A tabela tem
-  altura fixa de 176 px (`ui_diag.c`) e o bloco de rede esta ancorado em y=234,
-  portanto nada e cortado nem empurrado — mas os enderecos 5 a 8 ficam fora da
-  vista e o unico anuncio disso e uma barra de rolagem fina e a 4.ª linha cortada
-  a meio. Num painel que ninguem toca e o mesmo modo de falha que o §5.2 do spec
-  descreve para a esteira. Apanhado em `docs/capturas/t11-diag-8-enderecos.png`
-  (e `t11-diag-8-enderecos-rolado.png` a mostrar que as outras la estao).
-  **Nao ha altura possivel entre y=50 e y=468 que mostre 9 linhas** — e decisao de
-  desenho: encolher o bloco de rede, pagina-lo, ou aceitar o scroll com um
-  gradiente a anuncia-lo.
+- [ ] **Flush nao espera pelo VSYNC antes do `lv_display_flush_ready`.**
+  `descarregar()` em `ui.c` chama `esp_lcd_panel_draw_bitmap` e logo a seguir
+  `lv_display_flush_ready`. Com `num_fbs = 2`, `rgb_panel_draw_bitmap` **nao
+  bloqueia** — limita-se a mover o ponteiro do DMA para o outro framebuffer, sem
+  esperar pelo VSYNC ([lvgl#6545](https://github.com/lvgl/lvgl/issues/6545), com
+  o maintainer do LVGL a confirmar que e preciso esperar). O LVGL pode portanto
+  comecar a desenhar num buffer que o painel ainda esta a ler ate ao fim do
+  quadro corrente. E uma corrida real, independente da largura de banda — nao da
+  drift, da tearing/artefactos pontuais. O remedio e o padrao do projecto irmao
+  FITADIGITAL: `xTaskNotifyFromISR` no callback de VSYNC e `ulTaskNotifyTake`
+  no flush antes do `flush_ready` (~8 linhas).
+  **Nao se manifesta hoje** — o Afonso inspeccionou o painel depois do fix da
+  linha de cache e nao ha artefactos nenhuns. Fica registado porque a corrida
+  existe no codigo e a janela para ela abrir cresce com a carga: e sob
+  MQTT+RS485+SD que o FITADIGITAL a apanhou. Reavaliar quando a T10 entrar, nao
+  antes — sem sintoma nao ha como saber se o patch serviu de alguma coisa.
+- [ ] **`CONFIG_SPIRAM_XIP_FROM_PSRAM` por ligar, quando houver MQTT/SD.**
+  Recomendacao explicita da doc do `esp_lcd` para o modo bounce buffer, e imuniza
+  contra o segundo modo de falha da FAQ: a PSRAM fica indisponivel durante
+  escritas a flash (NVS, Wi-Fi, OTA), e ai o painel escorrega mesmo com banda de
+  sobra. **Nao ligar agora**: o drift esta a 0 e nao ha carga de rede nenhuma no
+  firmware, portanto ligar isto hoje e mexer numa variavel que nao se consegue
+  medir. Fica para quando a T10 (MQTT) e a T8 (SD) entrarem — que e exactamente
+  quando o FITADIGITAL viu o tearing aparecer. Nessa altura, tambem
+  `COMPILER_OPTIMIZATION_PERF` (estamos em `_DEBUG`, ou seja `-Og`) e o bounce
+  buffer de `LARGURA * 10` para `* 20`, mas **nunca `* 40`** — o FITADIGITAL
+  tentou e esfomeou a heap interna (`xTaskCreate` a devolver `pdFAIL` no
+  MQTT/AsyncTCP, Wi-Fi em loop de `AUTH_EXPIRE`).
 - [ ] **Densidade 12 com a coluna de alarmes: `sensor_id` e estado encostam-se.**
   Com o tile a 146 px le-se `CAM-03ABAIXO` numa palavra so; com `ACIMA`, mais
   curto, ainda sobra folga. Apanhado em `docs/capturas/t11-densidade12-c.png`.
@@ -92,11 +96,8 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] T18 — Rotação do SD + confirmação de download (`sentinela/coletado/...`)
 
 ### Infra (apanhado na UI Task 3)
-- [ ] **PSRAM a 40 MHz não tem folga para o painel RGB.** `CONFIG_SPIRAM_SPEED_40M`
-  com `fb_in_psram` + `bounce_buffer_size_px` deixa o ISR de refill a copiar
-  ~30 MB/s da PSRAM em contexto de interrupção; qualquer carga de desenho séria
-  aproxima o interrupt watchdog (300 ms). Avaliar `CONFIG_SPIRAM_SPEED_80M` em
-  `sdkconfig.defaults` (é o que o demo da Waveshare usa).
+- [x] ~~**PSRAM a 40 MHz não tem folga para o painel RGB.**~~ Feito:
+  `CONFIG_SPIRAM_SPEED_80M=y` em `sdkconfig.defaults`. 36–37 Hz → 39,0 Hz estável.
 - [ ] **`scripts/corrige_flag_map.py` não pega.** Com `framework = espidf` a flag
   `-Wl,-Map` não vem dos `LINKFLAGS` do SCons: é injectada por
   `espidf.py:1856` em `-DCMAKE_EXE_LINKER_FLAGS` e fica gravada no
@@ -107,6 +108,53 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **Diagnostico: tabela do barramento passa a anunciar-se.**
+  Decisao do Afonso: fica scroll, porque o Modbus RTU enderecai ate 247 escravos
+  e nenhuma altura de tabela cobre o caso geral — o que estava mal nao era a
+  rolagem, era ela ser invisivel.
+  Tres mudancas em `ui_diag.c`: (1) `MAX_ENDERECOS` de 8 para **32** — 8 era um
+  numero inventado que DESCARTAVA em silencio o 9.º endereco em diante, e 32 e o
+  tecto fisico de um segmento RS-485 sem repetidor (384 bytes de RAM);
+  (2) contagem no titulo (`DIAGNOSTICO - 8 enderecos`), que e a unica forma de a
+  tela dizer quantos existem quando so mostra quatro — fica `DIAGNOSTICO` seco
+  com zero, que no arranque leria como avaria e nao como varredura por chegar;
+  (3) sombra a desvanecer no rodape da tabela, irma e nao filha (como filha
+  rolava com o conteudo e sumia quando era precisa), que se apaga sozinha ao fim
+  da lista via `lv_obj_get_scroll_bottom`, ja descontado o `scroll_y`.
+  `ui_mock.c` passou de 3 para 8 enderecos: com tres a tabela nunca enchia e o
+  transbordo ficava por exercitar — a captura da T11 precisou de uma edicao a
+  mao para o ver.
+  **Tres estados verificados no hardware** (toque injectado + captura):
+  topo com sombra (`docs/capturas/diag-8-enderecos-anunciado.png`), fim da lista
+  sem sombra (`diag-8-enderecos-fim-da-lista.png`), e o regresso ao topo com a
+  sombra de volta.
+
+- 2026-07-28 — **Escorregamento do DMA do painel: resolvido na raiz.**
+  `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y`, uma linha em `sdkconfig.defaults`.
+  O conselho anda invertido na net porque depende do modo: **sem** bounce buffer
+  32B e melhor (esp-idf#11675), **com** bounce buffer a Espressif manda 64B
+  ("set to 64 Bytes when using the RGB Bounce Buffer mode", ESP-FAQ). A ISR de
+  EOF copia PSRAM→bounce em blocos grandes e sequenciais; linha mais longa traz
+  mais bytes por falha de cache.
+  **Medido:** `desvio=-4` por janela → **0 acumulado em 83 janelas**, ja com
+  `CONFIG_LCD_RGB_RESTART_IN_VSYNC` **desligado** — ou seja curado, nao mascarado
+  (a rede de seguranca reinicia o GDMA a cada VBlank e falseava a propria
+  metrica). `vsync` e `quadros` colados nos 39,0 Hz.
+  **Confirmado no hardware pelo Afonso:** sem artefactos, imagem estavel,
+  animacoes sem travamentos, toque com resposta rapida, deslize do carrossel
+  limpo.
+  **Duas coisas apanhadas pelo caminho:** (1) a primeira tentativa pareceu nao
+  pegar porque o `sdkconfig.defaults` **e ignorado assim que existe o
+  `sdkconfig.coletor`** — build SUCCESS, gravado, e a config nunca chegou ao
+  binario; procedimento agora e apagar o `sdkconfig.coletor` e conferir o
+  `.pio/build/coletor/config/sdkconfig.h`, que e o unico ficheiro que reflecte o
+  que foi compilado (armadilha 4). (2) O boot loop do `LCD_RGB_ISR_IRAM_SAFE`
+  ficou explicado: e o driver a recusar callbacks fora da IRAM com
+  `ESP_ERR_INVALID_ARG`, o `ESP_ERROR_CHECK` a chamar `abort()`, e o backtrace a
+  atravessar o LVGL so porque e de la que o registo e feito (esp-bsp#515). A
+  flag nao da banda nenhuma — assunto fechado, nao voltar la.
+  Armadilha 5 reescrita em [docs/ARMADILHAS-ESP32-LVGL.md](docs/ARMADILHAS-ESP32-LVGL.md).
 
 - 2026-07-28 — **UI Task 11** — verificacao dos casos por exercitar e
   [docs/UI.md](docs/UI.md). Oito casos que cada task anterior tinha deixado de

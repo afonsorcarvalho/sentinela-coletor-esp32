@@ -17,7 +17,17 @@
 #include "ui_interno.h"
 #include "ui_tema.h"
 
-#define MAX_ENDERECOS 8
+/*
+ * O Modbus RTU enderecai ate 247 escravos (0 e broadcast, 248-255 reservados),
+ * mas um segmento RS-485 sem repetidor aguenta 32 nos — e esse o tecto fisico
+ * que interessa. 8 era um numero inventado que DESCARTAVA em silencio o 9.
+ * endereco em diante: quem instalasse um barramento maior via a tabela mentir
+ * por omissao, sem um aviso em lado nenhum. A 12 bytes por linha, 32 custa 384
+ * bytes de RAM — mais barato do que a duvida.
+ * ponytail: se algum dia houver repetidores no barramento, isto sobe; ate la
+ * gastar 247 linhas e pagar por um caso que a electronica nao permite.
+ */
+#define MAX_ENDERECOS 32
 
 #define COL_ENDERECO 0
 #define COL_ESTADO 1
@@ -35,9 +45,54 @@ typedef struct {
 static linha_t linhas[MAX_ENDERECOS];
 static size_t n_linhas;
 
-static lv_obj_t *tela_diag, *tabela;
+static lv_obj_t *tela_diag, *tabela, *titulo, *sombra_scroll;
 static lv_obj_t *rot_wifi_d, *rot_mqtt_d, *rot_sd_d, *rot_selado, *rot_cfg,
     *rot_fonte_hora;
+
+/*
+ * A tabela cabe em 176 px — cabecalho e tres linhas e meia. Com o barramento
+ * cheio, os enderecos de baixo existem e nao se veem, e o unico sinal disso era
+ * uma barra de rolagem fina de 4 px. Num painel que ninguem toca, isso le-se
+ * como "sao estes quatro": quem viesse ver porque e que um sensor falta podia
+ * olhar para quatro linhas verdes e ir embora com o endereco morto por baixo da
+ * dobra. Mesmo modo de falha do §5.2 do spec.
+ *
+ * Dois anuncios, porque resolvem coisas diferentes: a contagem no titulo diz
+ * QUANTOS ha (verdade que a tabela sozinha nao consegue dizer), e a sombra no
+ * rodape diz que a lista CONTINUA (afordancia — mostra que da para arrastar).
+ * So a contagem deixaria o tecnico informado e sem saber o que fazer.
+ */
+/*
+ * lv_obj_get_scroll_bottom devolve quanto conteudo sobra por baixo do que esta
+ * visivel, ja descontado o scroll_y — portanto chega a zero sozinho quando se
+ * rola ate ao fim, e a sombra apaga-se em vez de ficar a prometer conteudo que
+ * ja nao ha. E preciso o update_layout antes: a tabela so recalcula a altura
+ * propria no passo de layout, e sem ele a primeira leitura vem do tamanho velho.
+ */
+static void atualizar_sombra(lv_event_t *ev) {
+    (void)ev;
+    if (!sombra_scroll || !tabela) return;
+    lv_obj_update_layout(tabela);
+    if (lv_obj_get_scroll_bottom(tabela) > 0) {
+        lv_obj_remove_flag(sombra_scroll, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(sombra_scroll, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void anunciar_scroll(void) {
+    if (!titulo) return;
+    /* Sem enderecos ainda, "0 enderecos" seria pior do que nada: no arranque le-se
+     * como avaria do barramento quando e so a primeira varredura por chegar. */
+    if (n_linhas == 0) {
+        lv_label_set_text(titulo, "DIAGNOSTICO");
+    } else {
+        lv_label_set_text_fmt(titulo, n_linhas == 1 ? "DIAGNOSTICO - %u endereco"
+                                                    : "DIAGNOSTICO - %u enderecos",
+                              (unsigned)n_linhas);
+    }
+    atualizar_sombra(NULL);
+}
 
 /* ------------------------------------------------------------------ cor --- */
 
@@ -77,6 +132,7 @@ void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
         if (i == n_linhas && n_linhas < MAX_ENDERECOS) {
             n_linhas++;
             lv_table_set_row_count(tabela, n_linhas + 1);
+            anunciar_scroll();
         }
         if (i < n_linhas) {
             linhas[i].endereco = endereco;
@@ -173,9 +229,9 @@ lv_obj_t *ui_diag_criar(lv_obj_t *pai) {
                              &lv_font_montserrat_16, COR_TEXTO);
     lv_obj_center(rv);
 
-    lv_obj_t *tit = ui_rotulo(tela_diag, "DIAGNOSTICO", &lv_font_montserrat_20,
-                              COR_TEXTO_FRACO);
-    lv_obj_align(tit, LV_ALIGN_TOP_LEFT, 148, 12);
+    titulo = ui_rotulo(tela_diag, "DIAGNOSTICO", &lv_font_montserrat_20,
+                       COR_TEXTO_FRACO);
+    lv_obj_align(titulo, LV_ALIGN_TOP_LEFT, 148, 12);
 
     tabela = lv_table_create(tela_diag);
     lv_obj_set_size(tabela, 776, 176);
@@ -201,6 +257,29 @@ lv_obj_t *ui_diag_criar(lv_obj_t *pai) {
 
     lv_obj_add_flag(tabela, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(tabela, ao_desenhar_celula, LV_EVENT_DRAW_TASK_ADDED, NULL);
+    lv_obj_add_event_cb(tabela, atualizar_sombra, LV_EVENT_SCROLL, NULL);
+
+    /* Sombra a desvanecer no rodape da tabela: diz que a lista continua. Fica
+     * irma da tabela e nao filha, senao rolava com o conteudo e desaparecia
+     * exactamente quando era precisa. Alinhada ao fundo da tabela, 1 px para
+     * dentro para nao tapar a moldura.
+     * Sem CLICKABLE e sem SCROLLABLE: e decoracao por cima da area de arrasto,
+     * e roubar o toque aqui deixaria a tabela sem se poder rolar nos ultimos
+     * 28 px — que e onde o dedo pousa para arrastar para cima. */
+    sombra_scroll = lv_obj_create(tela_diag);
+    lv_obj_set_size(sombra_scroll, 774, 28);
+    lv_obj_align_to(sombra_scroll, tabela, LV_ALIGN_OUT_BOTTOM_MID, 0, -29);
+    lv_obj_remove_flag(sombra_scroll, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(sombra_scroll, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(sombra_scroll, 0, 0);
+    lv_obj_set_style_radius(sombra_scroll, 0, 0);
+    lv_obj_set_style_pad_all(sombra_scroll, 0, 0);
+    lv_obj_set_style_bg_color(sombra_scroll, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_bg_grad_color(sombra_scroll, lv_color_hex(COR_FUNDO), 0);
+    lv_obj_set_style_bg_grad_dir(sombra_scroll, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_main_opa(sombra_scroll, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_grad_opa(sombra_scroll, LV_OPA_COVER, 0);
+    lv_obj_add_flag(sombra_scroll, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *bloco = lv_obj_create(tela_diag);
     lv_obj_set_size(bloco, 776, 234);

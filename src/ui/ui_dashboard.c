@@ -59,8 +59,21 @@ static void criar_tile(ui_sensor_t *s, lv_obj_t *pagina, int larg, int alt) {
     lv_obj_add_flag(s->tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s->tile, ao_tocar_tile, LV_EVENT_CLICKED, s);
 
-    lv_obj_t *id = ui_rotulo(s->tile, s->sensor_id, &lv_font_montserrat_16, COR_TEXTO_FRACO);
-    lv_obj_align(id, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* DOTS em vez de deixar crescer: na densidade 12 o tile tem 146 px e o
+     * sensor_id encostava ao estado, lendo-se "CAM-03ABAIXO" numa palavra so.
+     * Quem cede e o id, porque e o unico dos dois que se recupera — o tile abre
+     * no detalhe com o nome inteiro, enquanto ABAIXO/ACIMA abreviado perdia a
+     * direccao da violacao, que e a informacao que faz alguem agir.
+     * A largura e definida no atualizar_tile, que e onde se sabe quanto e que o
+     * estado esta a ocupar naquele momento. */
+    s->rot_id = ui_rotulo(s->tile, s->sensor_id, &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_label_set_long_mode(s->rot_id, LV_LABEL_LONG_MODE_DOTS);
+    /* A altura TEM de ser fixada, senao o DOTS nao trunca nada: ele mantem o
+     * tamanho do objecto, e com a altura em auto o rotulo cresce para baixo e
+     * parte o id em duas linhas, empurrando o valor. Com uma linha de altura,
+     * so lhe resta cortar e por as reticencias. */
+    lv_obj_set_height(s->rot_id, lv_font_get_line_height(&lv_font_montserrat_16));
+    lv_obj_align(s->rot_id, LV_ALIGN_TOP_LEFT, 0, 0);
 
     s->rot_estado = ui_rotulo(s->tile, "", &lv_font_montserrat_16, COR_ALARME);
     lv_obj_align(s->rot_estado, LV_ALIGN_TOP_RIGHT, 0, 0);
@@ -289,4 +302,15 @@ void ui_dashboard_refletir(ui_sensor_t *s) {
     lv_label_set_text(s->rot_estado, estado);
     lv_obj_set_style_text_color(s->rot_estado,
                                 lv_color_hex(offline ? COR_OFFLINE : COR_ALARME), 0);
+
+    /* Dar ao id o que sobra depois do estado. Medir em vez de reservar um valor
+     * fixo: o estado tanto e "" (tile normal, id fica com a largura toda) como
+     * "ACIMA", como um status cru do tipo "sensor_offline", que e bem mais
+     * largo — uma reserva fixa ou desperdicava espaco no caso comum ou continuava
+     * a deixar encostar no pior. O update_layout e preciso porque a largura do
+     * estado so existe depois de o texto novo ser aplicado. */
+    lv_obj_update_layout(s->tile);
+    int32_t sobra = lv_obj_get_content_width(s->tile);
+    if (estado[0] != '\0') sobra -= lv_obj_get_width(s->rot_estado) + 8;
+    lv_obj_set_width(s->rot_id, sobra > 0 ? sobra : 0);
 }

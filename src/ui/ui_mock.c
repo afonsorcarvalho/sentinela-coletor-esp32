@@ -21,7 +21,12 @@ static const mock_sensor_t SENSORES[] = {
     {"CAM-03", "Camara Fria 2", "C", -19.0, 1.2, -20.0, -15.0},
     {"CAM-04", "Camara Fria 2", "C", -17.5, 1.8, -20.0, -15.0},
     {"CAM-05", "Camara Fria 3", "C", -18.2, 1.4, -20.0, -15.0},
-    {"CAM-06", "Camara Fria 3", "C", -16.8, 2.0, -20.0, -15.0},
+    /* Id longo de proposito, e o unico: o campo aceita 48 caracteres e o §11 do
+     * spec avisa que a densidade 12 (tile de 146 px) e onde ele parte. Com todos
+     * os ids a seis caracteres, o truncamento nunca era exercitado e o defeito so
+     * aparecia em campo, com o nome que o cliente escolhesse. Este sobe de alarme
+     * como os outros, portanto passa pelo pior caso — id longo AO LADO do estado. */
+    {"CAM-EXPEDICAO-06", "Camara Fria 3", "C", -16.8, 2.0, -20.0, -15.0},
     {"AMB-01", "Sala Tecnica",  "C",  22.0, 2.0,  15.0,  25.0},
     {"AMB-02", "Sala Tecnica",  "C",  21.5, 2.0,  15.0,  25.0},
     {"AMB-03", "Deposito",      "C",  23.0, 2.5,  15.0,  25.0},
@@ -55,11 +60,22 @@ static void tarefa_mock(void *arg) {
         }
         ui_atualizar_status(1, 1, 7 * 1024 * 1024, "14:32:07");
 
-        /* Barramento: dois enderecos vivos com latencia a variar entre 10 e 30 ms,
-         * e um mudo a acumular CRC — o caso que a tela existe para mostrar. */
+        /* Barramento: enderecos vivos com latencia a variar entre 10 e 30 ms, e
+         * dois mudos a acumular CRC — o caso que a tela existe para mostrar.
+         *
+         * Sao oito de proposito, e nao os tres do inicio: a tabela so mostra
+         * quatro linhas, portanto tres nunca a enchiam e o transbordo ficava por
+         * exercitar. Quem quisesse ver a contagem no titulo e a sombra do rodape
+         * tinha de editar isto a mao — e foi o que aconteceu na captura da T11.
+         * Um mock que nunca chega ao caso dificil nao prova nada sobre ele. */
         ui_diag_atualizar(1, 1, 0, 10 + t % 21);
         ui_diag_atualizar(2, 1, 3, 14 + t % 17);
         ui_diag_atualizar(3, 0, 40 + t / 3, 0);
+        ui_diag_atualizar(4, 1, 0, 16 + t % 13);
+        ui_diag_atualizar(5, 1, 1, 21 + t % 11);
+        ui_diag_atualizar(6, 0, 7, 0);
+        ui_diag_atualizar(7, 1, 0, 24 + t % 9);
+        ui_diag_atualizar(8, 1, 12, 26 + t % 7);
 
         /* Cicla os tres estados do MQTT de 10 em 10 s. "sem rede" e "auth
          * recusada" tem de ser distinguiveis na tela (design §5.2), e um mock que
