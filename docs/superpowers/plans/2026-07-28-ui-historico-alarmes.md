@@ -830,13 +830,26 @@ o valor calculado acima:
 
 - [ ] **Step 3: Enganchar em `ui_alarme_esconder`**
 
-Dentro de `ui_alarme_esconder`, dentro do `if` que encontra o alarme e antes de
-o remover do vector:
+O fecho fica **fora** do laco que procura o cartao, logo a seguir ao `ui_lock()`:
 
 ```c
-            /* Borda de descida, pela mesma razao. */
-            ui_hist_fechar(sensor_id, ui_relogio_hora(), ui_agora_ms());
+    /* Borda de descida, e fora do laco pela mesma razao que a subida ficou fora
+     * do teste de capacidade: um alarme que a esteira nunca admitiu (a 25.a) nao
+     * esta no vector, portanto o laco nunca o encontraria e o episodio NUNCA
+     * fechava — duracao a crescer para sempre e, pior, a guarda de idempotencia
+     * a bloquear todos os episodios futuros daquele sensor. Registar a entrada e
+     * nunca registar a saida e pior do que nao registar nada.
+     * O ui_hist_fechar nao faz nada sem episodio aberto, portanto chamar sempre
+     * e seguro; custa uma varredura de <= 50 ids curtos. */
+    ui_hist_fechar(sensor_id, ui_relogio_hora(), ui_agora_ms());
 ```
+
+**Nota de honestidade:** hoje isto e inalcancavel — `UI_MAX_SENSORES` e
+`UI_MAX_ALARMES` valem os dois 24, portanto a esteira cabe todos os sensores
+registados. So passa a poder acontecer se as duas constantes divergirem, ou se
+um id nao registado alarmar. Fica simetrico na mesma, porque e o tipo de
+incoerencia que sobrevive ate alguem mexer nas constantes e depois falha em
+silencio.
 
 - [ ] **Step 4: Implementar `ui_historico_reconhecer`**
 
