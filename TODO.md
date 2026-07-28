@@ -93,6 +93,28 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **Botao "Zerar CRC" no diagnostico.** Pedido do Afonso: poder
+  avaliar uma intervencao no barramento sem os erros de ontem por cima.
+  **E uma linha de base, nao um reset**, e a distincao e o desenho todo: o
+  contador nao e da UI — chega no `ui_diag_atualizar` e a prazo e o leitor Modbus
+  da T9 quem o mantem. Apaga-lo de verdade destruia evidencia que o arquivo do
+  dia pode precisar, e nem era o que o tecnico quer: ele quer contar a partir de
+  agora. Guarda-se quanto ja la estava (`base_crc` por linha) e mostra-se a
+  diferenca; o cru fica intacto.
+  O botao passa a dizer `Zerado 14:32` depois de premido, porque um "0" sem a
+  sua janela le-se como "este barramento esta limpo" quando quer dizer "limpo
+  nos ultimos dois minutos" — um numero sem janela nao e uma medicao. A janela
+  ficou no botao e nao no cabecalho da coluna por medida: "Erros CRC (14:32)"
+  pede ~260 px numa coluna de 190, e o `lv_table` quebra a linha em vez de
+  truncar.
+  Se o contador cru DESCER abaixo da base, quem conta reiniciou e a base deixa
+  de valer — mostra-se o cru, em vez de um numero enorme por underflow.
+  A cor amarela passa a olhar para o valor MOSTRADO: a zeros, uma coluna amarela
+  diria que ha problema onde a janela nova ainda nao viu nenhum.
+  Verificado no vidro: `docs/capturas/diag-crc-antes-de-zerar.png` (49 erros no
+  endereco 3) e `diag-crc-a-recontar.png` (18 novos, 45 s depois de zerar) — o
+  que prova o que interessa, que a contagem recomeca em vez de congelar.
+
 - 2026-07-28 — **Tela de historico de alarmes**
   ([spec](docs/superpowers/specs/2026-07-28-ui-historico-alarmes-design.md),
   [plano](docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md), ramo

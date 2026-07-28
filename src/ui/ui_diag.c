@@ -14,6 +14,7 @@
 
 #include "ui.h"
 #include "ui_calc.h"
+#include "ui_historico_dados.h" /* UI_HIST_HORA */
 #include "ui_interno.h"
 #include "ui_tema.h"
 
@@ -39,13 +40,18 @@
 typedef struct {
     uint8_t endereco;
     int respondendo;
-    unsigned erros_crc;
+    unsigned erros_crc; /* o valor CRU que o barramento reportou */
+    unsigned base_crc;  /* quanto ja la estava quando se carregou em Zerar */
 } linha_t;
 
 static linha_t linhas[MAX_ENDERECOS];
 static size_t n_linhas;
 
-static lv_obj_t *tela_diag, *tabela, *titulo, *sombra_scroll;
+/* Vazio = a contar desde o arranque. Com conteudo = ha uma linha de base activa,
+ * e o rotulo do botao diz desde quando. */
+static char zerado_as[UI_HIST_HORA];
+
+static lv_obj_t *tela_diag, *tabela, *titulo, *sombra_scroll, *rot_zerar;
 static lv_obj_t *rot_wifi_d, *rot_mqtt_d, *rot_sd_d, *rot_selado, *rot_cfg,
     *rot_fonte_hora;
 
@@ -94,6 +100,60 @@ static void anunciar_scroll(void) {
     atualizar_sombra(NULL);
 }
 
+/* ---------------------------------------------------------------- zerar --- */
+
+/*
+ * O contador de CRC nao e nosso. Chega em `ui_diag_atualizar` vindo de quem fala
+ * com o barramento, e a prazo e o leitor Modbus da T9 quem o mantem. Um botao
+ * que o apagasse de verdade destruia evidencia que o arquivo do dia pode
+ * precisar — e o tecnico nem precisa disso: o que ele quer e CONTAR A PARTIR DE
+ * AGORA, para avaliar uma intervencao sem os erros de ontem por cima.
+ *
+ * Por isso isto e uma linha de base, nao um reset: guarda-se quanto ja la
+ * estava e mostra-se a diferenca. O contador cru continua intacto.
+ */
+static unsigned crc_mostrado(const linha_t *l) {
+    /* Se o cru DESCEU abaixo da base, quem conta reiniciou (o dispositivo
+     * arrancou, ou a T9 recriou o estado). Continuar a subtrair dava um numero
+     * enorme por underflow; a leitura honesta e que a base deixou de valer. */
+    if (l->erros_crc < l->base_crc) return l->erros_crc;
+    return l->erros_crc - l->base_crc;
+}
+
+/*
+ * A janela vai no botao e nao no cabecalho da coluna. Nao por gosto: "Erros CRC
+ * (14:32)" pede ~260 px numa coluna de 190, e o lv_table nao trunca o que nao
+ * cabe — QUEBRA a linha e duplica a altura do cabecalho. O botao ja tem 130 px
+ * e e onde a accao aconteceu, portanto e onde faz sentido ler o que ela fez.
+ *
+ * Sem isto, um "0" depois de zerar le-se como "este barramento esta limpo",
+ * quando quer dizer "limpo nos ultimos dois minutos". Um numero sem a sua
+ * janela nao e uma medicao.
+ */
+static void atualizar_rotulo_zerar(void) {
+    if (!rot_zerar) return;
+    if (zerado_as[0]) {
+        lv_label_set_text_fmt(rot_zerar, "Zerado %.5s", zerado_as);
+    } else {
+        lv_label_set_text(rot_zerar, "Zerar CRC");
+    }
+}
+
+static void redesenhar_crc(void) {
+    for (size_t i = 0; i < n_linhas; i++) {
+        lv_table_set_cell_value_fmt(tabela, (uint32_t)i + 1, COL_CRC, "%u",
+                                    crc_mostrado(&linhas[i]));
+    }
+}
+
+static void ao_tocar_zerar(lv_event_t *ev) {
+    (void)ev;
+    for (size_t i = 0; i < n_linhas; i++) linhas[i].base_crc = linhas[i].erros_crc;
+    snprintf(zerado_as, sizeof zerado_as, "%s", ui_relogio_hora());
+    atualizar_rotulo_zerar();
+    redesenhar_crc();
+}
+
 /* ------------------------------------------------------------------ cor --- */
 
 /*
@@ -114,7 +174,10 @@ static void ao_desenhar_celula(lv_event_t *ev) {
     if (d->base.id1 == 0 || d->base.id1 > n_linhas) return; /* cabecalho */
 
     const linha_t *l = &linhas[d->base.id1 - 1];
-    if (d->base.id2 == COL_CRC && l->erros_crc > 0) {
+    /* Amarelo pelo que se VE, nao pelo cru: depois de zerar, uma coluna a zero
+     * pintada de amarelo diria que ha problema onde a janela nova ainda nao viu
+     * nenhum. */
+    if (d->base.id2 == COL_CRC && crc_mostrado(l) > 0) {
         d->color = lv_color_hex(COR_ATENCAO);
     } else if (!l->respondendo) {
         d->color = lv_color_hex(COR_ALARME);
@@ -143,7 +206,8 @@ void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
             lv_table_set_cell_value_fmt(tabela, r, COL_ENDERECO, "%u", endereco);
             lv_table_set_cell_value(tabela, r, COL_ESTADO,
                                     respondendo ? "responde" : "sem resposta");
-            lv_table_set_cell_value_fmt(tabela, r, COL_CRC, "%u", erros_crc);
+            lv_table_set_cell_value_fmt(tabela, r, COL_CRC, "%u",
+                                        crc_mostrado(&linhas[i]));
             /* Latencia de quem nao responde e zero por falta de resposta, nao
              * por ser rapido — "0 ms" ao lado de "sem resposta" era mentira. */
             if (respondendo) {
@@ -232,6 +296,19 @@ lv_obj_t *ui_diag_criar(lv_obj_t *pai) {
     titulo = ui_rotulo(tela_diag, "DIAGNOSTICO", &lv_font_montserrat_20,
                        COR_TEXTO_FRACO);
     lv_obj_align(titulo, LV_ALIGN_TOP_LEFT, 148, 12);
+
+    /* "Zerar CRC" e nao "Limpar": limpar sugere que os erros desaparecem, e o
+     * contador cru fica onde estava — isto so move o ponto de partida da conta.
+     * Canto direito, a altura do "< Voltar": a linha de cima e a das accoes, e
+     * um botao no meio da tabela roubava altura a unica coisa que ali interessa. */
+    lv_obj_t *zerar = lv_obj_create(tela_diag);
+    lv_obj_set_size(zerar, 130, 34);
+    lv_obj_align(zerar, LV_ALIGN_TOP_RIGHT, -12, 6);
+    ui_estilo_cartao(zerar);
+    lv_obj_add_flag(zerar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(zerar, ao_tocar_zerar, LV_EVENT_CLICKED, NULL);
+    rot_zerar = ui_rotulo(zerar, "Zerar CRC", &lv_font_montserrat_16, COR_TEXTO);
+    lv_obj_center(rot_zerar);
 
     tabela = lv_table_create(tela_diag);
     lv_obj_set_size(tabela, 776, 176);
