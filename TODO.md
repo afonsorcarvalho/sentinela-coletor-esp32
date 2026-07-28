@@ -5,7 +5,11 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada)
+- [ ] **Tela de historico de alarmes** (ramo `feat/historico-alarmes`).
+  Plano: [docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md](docs/superpowers/plans/2026-07-28-ui-historico-alarmes.md)
+  - [x] T1 — anel de episodios puro (`src/ui/ui_historico_dados.{c,h}`,
+    `test/test_ui_historico/`), 9 testes no host. 2026-07-28
+  - [ ] T2 em diante — tela LVGL e ligacao a esteira de alarmes.
 
 ## Pendente
 
