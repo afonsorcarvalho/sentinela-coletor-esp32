@@ -1,5 +1,8 @@
 #include <string.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -88,6 +91,10 @@ static int transaccao(uint8_t endereco, uint16_t *regs, unsigned *latencia_ms) {
 
     int64_t t0 = esp_timer_get_time();
     if (uart_write_bytes(s_uart, pedido, n) != (int)n) return -3;
+    /* uart_write_bytes so enfileira. O Python equivalente faz ser.flush() logo a
+     * seguir ao write, e sem esperar aqui o barramento pode ainda estar a ser
+     * atacado quando o escravo comeca a responder. */
+    uart_wait_tx_done(s_uart, pdMS_TO_TICKS(200));
 
     uint8_t resposta[3 + REGISTOS_POR_DISPOSITIVO * 2 + 2];
     int lidos = uart_read_bytes(s_uart, resposta, sizeof resposta,
@@ -129,6 +136,12 @@ int leitor_ler_dispositivo(uint8_t endereco, canal_cfg_t *canais, size_t n_canai
          * repetir da o mesmo, e o custo e uma janela de 500 ms no barramento. */
         if (n == -2) break;
         if (endereco <= MAX_ENDERECOS) s_estat[endereco].erros++;
+        /* O transporte do Pi deixa ~300 ms de silencio entre transaccoes, de
+         * graca: o laco de dreno dele bloqueia o timeout inteiro depois de ja
+         * ter o frame. Nao e T3.5 (3.65 ms a 9600) — e duas ordens de grandeza
+         * mais, e e o unico regime em que este modulo esta provado a responder.
+         * Disparar em rajada e territorio nao testado. */
+        vTaskDelay(pdMS_TO_TICKS(300));
     }
 
     if (endereco <= MAX_ENDERECOS) {
@@ -175,6 +188,15 @@ int leitor_ler_dispositivo(uint8_t endereco, canal_cfg_t *canais, size_t n_canai
                  v, c->unidade, saida[i].status);
     }
     return 0;
+}
+
+int leitor_sondar(uint8_t endereco, uint8_t funcao, uint16_t reg, uint16_t qtd,
+                  uint8_t *buf, size_t max, int timeout_ms) {
+    uint8_t pedido[8];
+    size_t n = rtu_montar_leitura(pedido, endereco, funcao, reg, qtd);
+    uart_flush_input(s_uart);
+    if (uart_write_bytes(s_uart, pedido, n) != (int)n) return -1;
+    return uart_read_bytes(s_uart, buf, max, pdMS_TO_TICKS(timeout_ms));
 }
 
 void leitor_estatistica(uint8_t endereco, int *respondendo, unsigned *erros,

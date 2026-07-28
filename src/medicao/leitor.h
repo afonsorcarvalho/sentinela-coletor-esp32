@@ -58,6 +58,17 @@ int leitor_iniciar(int uart_num, int tx, int rx, int de_re, int baud,
 int leitor_ler_dispositivo(uint8_t endereco, canal_cfg_t *canais, size_t n_canais,
                            leitura_t *saida);
 
+/*
+ * Sonda crua de bring-up: manda um pedido com a funcao indicada e devolve os
+ * bytes que voltarem, sem os interpretar. Existe por causa de uma propriedade
+ * util do N4AIB16 — FC03 e documentado como devolvendo excepcao 0x02 — o que da
+ * um pedido cuja resposta CERTA e um frame de erro. Receber esse frame prova
+ * que a transmissao e a recepcao funcionam, e separa "o modulo ignora-nos" de
+ * "nao ouvimos o modulo". Devolve o numero de bytes recebidos.
+ */
+int leitor_sondar(uint8_t endereco, uint8_t funcao, uint16_t reg, uint16_t qtd,
+                  uint8_t *buf, size_t max, int timeout_ms);
+
 /* Contadores por endereco, para a tela de diagnostico. `latencia_ms` e a da
  * ultima transaccao boa. Enderecos nunca lidos devolvem respondendo=0. */
 void leitor_estatistica(uint8_t endereco, int *respondendo, unsigned *erros,

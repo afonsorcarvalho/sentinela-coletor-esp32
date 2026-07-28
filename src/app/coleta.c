@@ -124,6 +124,20 @@ static void tarefa_coleta(void *arg) {
             ESP_LOGW(TAG, "  tx=%d rx=%d endereco %u: %s",
                      PINOS[p].tx, PINOS[p].rx, a, r == 0 ? "RESPONDE" : "sem resposta");
         }
+
+        /* Sonda com FC03 no endereco 1. O manual do N4AIB16 diz que esta funcao
+         * devolve excepcao 0x02 neste modulo — logo QUALQUER byte de volta aqui
+         * prova que o caminho completo funciona, e o silencio ate com um pedido
+         * que ele deveria recusar diz que ele nunca nos ouve. */
+        uint8_t cru[16];
+        int nb = leitor_sondar(1, 0x03, 0x0000, 0x0010, cru, sizeof cru, 1500);
+        if (nb > 0) {
+            ESP_LOGW(TAG, "  FC03 devolveu %d bytes: %02x %02x %02x %02x %02x",
+                     nb, cru[0], nb > 1 ? cru[1] : 0, nb > 2 ? cru[2] : 0,
+                     nb > 3 ? cru[3] : 0, nb > 4 ? cru[4] : 0);
+        } else {
+            ESP_LOGW(TAG, "  FC03 tambem mudo (%d)", nb);
+        }
     }
     /* Voltar a atribuicao da wiki para o ciclo normal. */
     leitor_iniciar(UART_MODBUS, PINO_TX, PINO_RX, -1, BAUD, 'N', 1);

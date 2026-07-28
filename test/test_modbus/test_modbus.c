@@ -52,6 +52,42 @@ void test_parse_detecta_excecao_modbus(void) {
     TEST_ASSERT_EQUAL_INT(-2, rtu_parse_resposta(f, 5, 0x01, 0x04, regs, 8));
 }
 
+/*
+ * O transporte Python que funciona no Pi tem um find_frame que varre o buffer a
+ * procura do inicio do frame, e o comentario dele diz porque: conversores de
+ * direccao automatica cortam bytes na virada TX->RX, e sobra lixo (0xFF/0x00) a
+ * frente da resposta. Exigir que o primeiro byte seja o endereco deita fora uma
+ * resposta perfeitamente boa e reporta "sem resposta".
+ */
+void test_parse_ignora_lixo_antes_do_frame(void) {
+    uint8_t frame[9] = {0x01, 0x04, 0x04, 0x01, 0x2C, 0x07, 0xD0};
+    uint16_t crc = rtu_crc16(frame, 7);
+    frame[7] = crc & 0xFF; frame[8] = (crc >> 8) & 0xFF;
+
+    uint8_t com_lixo[12] = {0xFF, 0x00, 0xFF};
+    for (int i = 0; i < 9; i++) com_lixo[3 + i] = frame[i];
+
+    uint16_t regs[8];
+    int n = rtu_parse_resposta(com_lixo, sizeof com_lixo, 0x01, 0x04, regs, 8);
+    TEST_ASSERT_EQUAL_INT(2, n);
+    TEST_ASSERT_EQUAL_UINT16(300, regs[0]);
+    TEST_ASSERT_EQUAL_UINT16(2000, regs[1]);
+}
+
+/* A excepcao tambem tem de sobreviver ao lixo: e ela que prova que ha alguem
+ * vivo no endereco, e perde-la faz um dispositivo presente parecer ausente. */
+void test_parse_acha_excecao_depois_de_lixo(void) {
+    uint8_t frame[5] = {0x01, 0x84, 0x02};
+    uint16_t crc = rtu_crc16(frame, 3);
+    frame[3] = crc & 0xFF; frame[4] = (crc >> 8) & 0xFF;
+
+    uint8_t com_lixo[7] = {0x00, 0xFF};
+    for (int i = 0; i < 5; i++) com_lixo[2 + i] = frame[i];
+
+    uint16_t regs[8];
+    TEST_ASSERT_EQUAL_INT(-2, rtu_parse_resposta(com_lixo, sizeof com_lixo, 0x01, 0x04, regs, 8));
+}
+
 void test_bruto_do_n4aib16_vira_miliamperes(void) {
     TEST_ASSERT_DOUBLE_WITHIN(1e-9,  3.0, n4aib16_bruto_para_ma(300));
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 20.0, n4aib16_bruto_para_ma(2000));
@@ -64,6 +100,8 @@ int main(void) {
     RUN_TEST(test_parse_de_resposta_valida);
     RUN_TEST(test_parse_rejeita_crc_errado);
     RUN_TEST(test_parse_detecta_excecao_modbus);
+    RUN_TEST(test_parse_ignora_lixo_antes_do_frame);
+    RUN_TEST(test_parse_acha_excecao_depois_de_lixo);
     RUN_TEST(test_bruto_do_n4aib16_vira_miliamperes);
     return UNITY_END();
 }
