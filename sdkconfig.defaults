@@ -21,3 +21,23 @@ CONFIG_SPIRAM_SPEED_80M=y
 
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_FREERTOS_HZ=1000
+
+# Imagem a rolar de cima para baixo (perda de sincronismo vertical), intermitente.
+# O framebuffer vive na PSRAM e uma ISR copia-o para o bounce buffer a cada 10
+# linhas. Se essa ISR chegar atrasada, o DMA entrega os pixeis deslocados e o
+# desvio acumula — a imagem anda. Agravou-se quando o LVGL passou a render
+# DIRECTO: em modo parcial ele desenhava em SRAM interna, agora escreve na mesma
+# PSRAM de onde a ISR le.
+#
+# ISR_IRAM_SAFE: a ISR passa a correr com a cache desligada, portanto um acesso
+# a flash deixa de a poder atrasar. E a causa de fundo.
+# RESTART_IN_VSYNC: reinicia o GDMA a cada VBlank, o que impede o desvio de
+# acumular. E a rede de seguranca — trata o sintoma mesmo que sobre alguma
+# fonte de atraso.
+# ISR_IRAM_SAFE ficou DESLIGADO: obriga TODOS os callbacks do painel a estar em
+# IRAM (o driver recusa com "on_vsync callback not in IRAM" e o ESP_ERROR_CHECK
+# poe a placa em boot loop). Pos os contadores em IRAM_ATTR e mesmo assim
+# rebentou mais fundo, num backtrace que atravessa o LVGL — o requisito alastra
+# a tudo o que a ISR toca. Nao ficou diagnosticado. Ver TODO.md.
+# CONFIG_LCD_RGB_ISR_IRAM_SAFE nao definido de proposito.
+CONFIG_LCD_RGB_RESTART_IN_VSYNC=y

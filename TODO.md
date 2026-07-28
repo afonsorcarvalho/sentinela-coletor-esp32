@@ -10,6 +10,20 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Pendente
 
 ### Divida conhecida da UI
+- [ ] **Escorregamento do DMA do painel, por resolver na raiz.** O instrumento novo
+  (`desvio` = quadros entregues menos VSYNCs, em `ui.c`) mostra janelas com `-4`:
+  o painel varre 39 vezes e o DMA entrega 35 quadros. E a imagem a rolar que o
+  Afonso reportou. `CONFIG_LCD_RGB_RESTART_IN_VSYNC=y` impede o desvio de
+  ACUMULAR, portanto trata o sintoma. A causa e a ISR do bounce buffer a chegar
+  atrasada, e agravou-se quando o LVGL passou a render directo: em modo parcial
+  desenhava em SRAM interna, agora escreve na mesma PSRAM de onde a ISR le.
+  O remedio de fundo e `CONFIG_LCD_RGB_ISR_IRAM_SAFE`, que **rebentou**: obriga
+  todos os callbacks do painel a estar em IRAM, e mesmo com `IRAM_ATTR` nos
+  contadores a placa entrou em boot loop com um backtrace que atravessa o LVGL.
+  **Nao diagnosticado.** Proximos passos por ordem: perceber que caminho do LVGL
+  a ISR toca; alternativas sao aumentar o `bounce_buffer_size_px`, ligar
+  `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`+`SPIRAM_RODATA`, ou voltar a render parcial
+  e aceitar o tearing.
 - [ ] **Diagnostico so mostra 4 dos 8 enderecos sem alguem rolar.** A tabela tem
   altura fixa de 176 px (`ui_diag.c`) e o bloco de rede esta ancorado em y=234,
   portanto nada e cortado nem empurrado — mas os enderecos 5 a 8 ficam fora da

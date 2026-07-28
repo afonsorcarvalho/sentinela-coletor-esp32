@@ -116,8 +116,15 @@ static void resetar_painel_e_toque(void) {
     vTaskDelay(pdMS_TO_TICKS(200));
 }
 
-static bool ao_vsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e,
-                     void *ctx);
+/* IRAM_ATTR obrigatorio: com CONFIG_LCD_RGB_ISR_IRAM_SAFE o driver recusa
+ * callbacks em flash ("on_vsync callback not in IRAM") e o ESP_ERROR_CHECK
+ * poe a placa em boot loop. Faz sentido — a opcao existe para a ISR correr
+ * com a cache desligada, e um callback em flash anularia isso. */
+static bool IRAM_ATTR ao_vsync(esp_lcd_panel_handle_t p,
+                               const esp_lcd_rgb_panel_event_data_t *e, void *ctx);
+static bool IRAM_ATTR ao_quadro_completo(esp_lcd_panel_handle_t p,
+                                         const esp_lcd_rgb_panel_event_data_t *e,
+                                         void *ctx);
 
 static void painel_iniciar(void) {
     esp_lcd_rgb_panel_config_t cfg = {
@@ -155,7 +162,8 @@ static void painel_iniciar(void) {
     };
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&cfg, &painel));
 
-    esp_lcd_rgb_panel_event_callbacks_t cb = {.on_vsync = ao_vsync};
+    esp_lcd_rgb_panel_event_callbacks_t cb = {.on_vsync = ao_vsync,
+                                              .on_frame_buf_complete = ao_quadro_completo};
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(painel, &cb, NULL));
 
     ESP_ERROR_CHECK(esp_lcd_panel_init(painel));
@@ -205,10 +213,30 @@ static void pintar(uint16_t cor_rgb565) {
  */
 static volatile uint32_t cont_vsync, cont_flush, cont_px;
 
-static bool ao_vsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e,
-                     void *ctx) {
+static bool IRAM_ATTR ao_vsync(esp_lcd_panel_handle_t p,
+                               const esp_lcd_rgb_panel_event_data_t *e, void *ctx) {
     (void)p; (void)e; (void)ctx;
     cont_vsync++;
+    return false;
+}
+
+/*
+ * O VSYNC sozinho nao chega, e isso custou-me uma leitura errada: e gerado pelo
+ * periferico LCD e corre livre, portanto continua a bater 39 Hz mesmo com o DMA
+ * a entregar os pixeis deslocados — que e precisamente a imagem a rolar. Mede o
+ * metronomo, nao quem toca.
+ *
+ * Este conta quadros COMPLETOS entregues ao DMA. Os dois relogios tem de andar
+ * 1:1. Se as entregas ficarem atras do VSYNC, ha escorregamento, e e ai que a
+ * imagem comeca a andar para cima ou para baixo.
+ */
+static volatile uint32_t cont_quadro;
+
+static bool IRAM_ATTR ao_quadro_completo(esp_lcd_panel_handle_t p,
+                                         const esp_lcd_rgb_panel_event_data_t *e,
+                                         void *ctx) {
+    (void)p; (void)e; (void)ctx;
+    cont_quadro++;
     return false;
 }
 
@@ -224,11 +252,11 @@ static void tarefa_metricas(void *arg) {
         float s = (agora - anterior) / 1e6f;
         anterior = agora;
 
-        uint32_t v = cont_vsync, f = cont_flush, px = cont_px;
-        cont_vsync = cont_flush = cont_px = 0;
-        ESP_LOGI(TAG, "metricas: vsync=%.1f Hz (nominal 39.0) flush=%.0f/s %.2f ecras/s "
-                      "[janela %.0f ms]",
-                 v / s, f / s, px / (float)(LARGURA * ALTURA) / s, s * 1000.0f);
+        uint32_t v = cont_vsync, f = cont_flush, px = cont_px, q = cont_quadro;
+        cont_vsync = cont_flush = cont_px = cont_quadro = 0;
+        ESP_LOGI(TAG, "metricas: vsync=%.1f quadros=%.1f desvio=%+d | flush=%.0f/s %.2f ecras/s",
+                 v / s, q / s, (int)q - (int)v, f / s,
+                 px / (float)(LARGURA * ALTURA) / s);
     }
 }
 
