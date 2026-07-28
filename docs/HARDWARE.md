@@ -219,7 +219,17 @@ tem de alternar o modo — e o LCD_RST/backlight ficam em aberto durante essa ja
   fios A/B e repetir gravou **à primeira**, sem mais nenhuma alteração.
   Procedimento obrigatório em bancada: **desligar A/B → gravar → religar A/B**.
   O ciclo de leitura pergunta de segundo a segundo, portanto não é preciso reset
-  depois de religar. Causa de fundo por diagnosticar.
+  depois de religar.
+  **Causa provável, não confirmada:** o cabo USB da bancada tem 3 m. Um cabo
+  marginal aguenta enquanto nada mais perturba a linha, e as correntes de terra
+  que o 485 acrescenta empurram-no para lá do limite — o que explica o carácter
+  intermitente (numa tentativa chegou a ler o MAC do chip antes de falhar). Um GND
+  comum entre módulo e placa melhorou o handshake mas não resolveu. **Testar com um
+  cabo USB curto antes de culpar a placa.**
+- **Leitura real validada** (2026-07-28): N4AIB16 no endereço 1, 9600 8N1, FC04,
+  base `0x0000`, 16 registos. Resposta de 37 bytes, `01 04 20 …`. Conferido à mão
+  do hex ao vidro: `0x05CB` = 1483 → 14,83 mA → 74,15 °C num map 0–20 mA → 0…100 °C.
+  Captura em `docs/capturas/t9-leitura-real-n4aib16.png`.
 - **Não há eco — CONFIRMADO por medição** (2026-07-28, Task 9). Transceptores de
   direção automática costumam devolver no RX o frame que a própria placa acabou de
   transmitir, e isso obrigaria a descartá-lo antes de procurar a resposta. Aqui não

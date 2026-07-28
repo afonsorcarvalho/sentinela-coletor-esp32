@@ -6,7 +6,8 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Em curso
 
 - **Base de dados do LCD** (worktree `worktree-dados-base`, placa 2 na COM3).
-  T4, T5, T6 fechadas e commitadas; T9 escrita, por verificar no hardware.
+  T4, T5, T6 e T9 fechadas, commitadas e verificadas com sinal real. Falta
+  o merge para master, a coordenar com a sessão do LCD.
 
 ## Pendente
 
@@ -81,25 +82,19 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ### Alvo (ESP32)
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
 - [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
-- [ ] **Recepção do RS-485 está surda — por diagnosticar.** A placa transmite (o LED
-  de comunicação do N4AIB16 pisca) mas `uart_read_bytes` devolve `lidos=0` em todas as
-  tentativas, e **nem o próprio eco volta** com o barramento vivo. Já excluído por
-  medição: polaridade A/B (trocar apaga o LED, logo a original é a certa); baud,
-  paridade e endereço (9600 N1 addr 1, iguais aos do `hub/config.example.yaml` que
-  funciona no Pi); GND comum (ligado, sem mudança); endereço do módulo (varredura
-  1..8, todos sem resposta); consola em UART0 a disputar os pinos
-  (`CONFIG_ESP_CONSOLE_UART_NUM=-1` no `sdkconfig.coletor` gerado). Por testar, já
-  compilado e à espera de gravação: `gpio_reset_pin` no 43/44 antes de os entregar ao
-  UART1 (o 43 é U0TXD por omissão e pode estar preso como saída), e a atribuição de
-  pinos contrária à da wiki (tx=43, rx=44). Se ambas falharem, o passo seguinte é
-  esquemático ou multímetro no pino RO do transceptor, não mais código.
-- [~] T9 — Leitura real do barramento RS-485. Steps 1–3 e 5 feitos e verificados
-  na placa 2 (COM3): UART1 em tx=44/rx=43 com direcção automática, transacção com
-  3 tentativas e timeout de 500 ms, pipeline de conversão ligado, e `coleta.c` a
-  alimentar tiles + coluna de alarme + diagnóstico. **Falta o Step 4**: nunca foi
-  lido um N4AIB16 real — o que está provado é o caminho de falha (barramento mudo →
-  `sensor_offline` em todos os canais, erros a acumular no diagnóstico), não o de
-  sucesso. Nenhum valor plausível foi visto no vidro ainda.
+- [ ] **Qual das quatro correcções destravou o RS-485, por apurar.** A gravação que
+  passou a ler levava tudo junto: `gpio_reset_pin` nos 43/44, re-sincronização no
+  parser, `uart_wait_tx_done`, e 300 ms entre transacções. O frame chega limpo
+  (`01 04 20 …`, sem lixo à frente), o que sugere que **não** foi a
+  re-sincronização; os suspeitos são o `gpio_reset_pin` e o intervalo de 300 ms.
+  Não bloqueia nada — o sistema funciona — mas saber qual era evitaria carregar
+  três correcções desnecessárias para sempre. Apura-se removendo uma de cada vez.
+- [x] T9 — Leitura real do barramento RS-485 — 2026-07-28. N4AIB16 no endereço 1
+  lido na bancada: CH1 74,2 °C e CH2 5,1 Pa no vidro, cadeia conferida à mão do hex
+  cru ao pixel (`0x05CB` = 1483 → 14,83 mA → 74,15 °C). O detector de alarme disparou
+  sozinho no CH1 (`ACIMA`, com tempo decorrido na coluna), o que fecha também a
+  dívida da "direcção da violação com duas fontes".
+  Captura: `docs/capturas/t9-leitura-real-n4aib16.png`.
 - [ ] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT)
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only

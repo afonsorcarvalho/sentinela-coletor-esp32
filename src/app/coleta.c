@@ -27,7 +27,10 @@ static const char *TAG = "coleta";
 #define PERIODO_MS 1000
 #define HISTERESE_N   3
 #define MARGEM_SAIDA  0.0
-#define VARRER_ENDERECOS_NO_ARRANQUE 1   /* bring-up; por a 0 quando o barramento der leituras */
+/* Andaime de bring-up: custa ~43 s de arranque, por isso fica desligado. Mantido
+ * no codigo porque foi o que separou "modulo mudo" de "modulo noutro endereco",
+ * e a proxima instalacao vai precisar da mesma resposta. */
+#define VARRER_ENDERECOS_NO_ARRANQUE 0
 
 /*
  * ponytail: tabela fixa ate a T11 (agente de config) existir. Descreve a
