@@ -69,6 +69,17 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
 - [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
 - [ ] T9 — Leitura real do barramento RS-485
+  - **Os contadores de erros de CRC vivem SO em RAM** (decisao do Afonso,
+    2026-07-28): reiniciar a placa zera-os, e nao vao para NVS nem para o
+    arquivo. Confere com o que ja existe — o CRC nao esta em nenhuma coluna do
+    arquivo (nem leituras nem alarmes) e o unico uso de NVS e o PIN. E uma
+    grandeza de sessao, para diagnosticar ali e naquele momento, nao um registo.
+  - Consequencia para a tela: o botao "Zerar CRC" e hoje uma linha de base na UI
+    (`base_crc` por linha em `ui_diag.c`) porque nao ha contador nenhum para
+    reiniciar. Com a T9 feita, o caminho mais simples passa a ser o leitor expor
+    um `modbus_zerar_crc()` e a UI deixar cair a base — menos estado em dois
+    sitios. Avaliar entao; nao vale a pena construir a API antes de haver quem a
+    sirva.
 - [ ] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT)
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only
@@ -95,12 +106,16 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 - 2026-07-28 — **Botao "Zerar CRC" no diagnostico.** Pedido do Afonso: poder
   avaliar uma intervencao no barramento sem os erros de ontem por cima.
-  **E uma linha de base, nao um reset**, e a distincao e o desenho todo: o
-  contador nao e da UI — chega no `ui_diag_atualizar` e a prazo e o leitor Modbus
-  da T9 quem o mantem. Apaga-lo de verdade destruia evidencia que o arquivo do
-  dia pode precisar, e nem era o que o tecnico quer: ele quer contar a partir de
-  agora. Guarda-se quanto ja la estava (`base_crc` por linha) e mostra-se a
-  diferenca; o cru fica intacto.
+  **E uma linha de base, nao um reset.** O contador nao e da UI — chega no
+  `ui_diag_atualizar` e a prazo e o leitor Modbus da T9 quem o mantem. Hoje
+  simplesmente NAO HA contador para reiniciar, portanto a UI guarda quanto ja la
+  estava (`base_crc` por linha) e mostra a diferenca.
+  **Correccao ao que escrevi primeiro:** justifiquei isto com "apagar destruia
+  evidencia que o arquivo precisa", e isso e falso — o CRC nao aparece em coluna
+  nenhuma do arquivo, nem de leituras nem de alarmes, e nada o persiste. O
+  Afonso confirmou depois que estes contadores sao de RAM e morrem no reboot.
+  A decisao continua certa, mas pela razao mais simples: nao ha dono a quem
+  pedir o reset ate a T9 existir. Ver a nota na T9.
   O botao passa a dizer `Zerado 14:32` depois de premido, porque um "0" sem a
   sua janela le-se como "este barramento esta limpo" quando quer dizer "limpo
   nos ultimos dois minutos" — um numero sem janela nao e uma medicao. A janela
