@@ -523,3 +523,10 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
   Duas armadilhas de ambiente resolvidas e registadas em [docs/BUILD.md](docs/BUILD.md):
   build não pode correr no Git Bash (MSYS quebra o `idf_tools.py` em silêncio) e `click` teve
   de ser fixado em 8.1.8 (8.2+ quebra o esptool).
+
+- [ ] **Aviso do que grava caiu abaixo da dobra na tela de configuracao.** Com o
+  campo `hub_id` e o botao "Gravar broker" (T10), a grelha passou a ter 9 campos e
+  3 botoes, e a nota que diz quais campos persistem so aparece rolando
+  (`docs/capturas/t10-config-broker.png`). E o mesmo modo de falha que o §5.2 do
+  spec descreve para a esteira: um aviso que ninguem ve nao avisa. Decidir o que
+  cede — encurtar a nota, po-la no topo junto ao aviso do FTP, ou paginar os campos.

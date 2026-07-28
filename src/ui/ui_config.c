@@ -23,6 +23,8 @@
  * rede nao ha broker, nao ha hora por NTP, e o proprio agente de configuracao
  * nao teria por onde chegar.
  */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "nvs.h"
@@ -37,6 +39,10 @@
 #define NVS_CHAVE_PIN "pin_ui"
 #define NVS_CHAVE_SSID "wifi_ssid"
 #define NVS_CHAVE_SENHA "wifi_senha"
+#define NVS_CHAVE_BROKER "mqtt_host"
+#define NVS_CHAVE_PORTA "mqtt_porta"
+#define NVS_CHAVE_COLETOR "coletor_id"
+#define NVS_CHAVE_HUB "hub_id"
 #define PIN_FABRICA "0000"
 #define PIN_DIGITOS 4
 
@@ -74,7 +80,8 @@ static lv_obj_t *rot_pin_mascara, *rot_pin_erro, *rot_pin_fabrica;
 static lv_obj_t *campos, *teclado, *bt_chave;
 static lv_obj_t *ta_ssid, *ta_senha_wifi, *ta_broker, *ta_porta, *ta_coletor_id,
     *ta_ftp_user, *ta_ftp_senha, *ta_pin_novo;
-static lv_obj_t *rot_wifi_gravado;
+static lv_obj_t *ta_hub_id;
+static lv_obj_t *rot_wifi_gravado, *rot_broker_gravado;
 static lv_obj_t *rot_pin_gravado;
 
 /* Nunca sai daqui: nao vai a log, nao vai a serial, nao vai ao ecra. */
@@ -292,6 +299,44 @@ static void ao_gravar_wifi(lv_event_t *ev) {
     teclado_esconder();
 }
 
+/*
+ * O broker e a identidade seguem o WiFi e nao esperam pela T11, pela mesma
+ * razao: o `coletor_id` e o `hub_id` entram nos TOPICOS, e publicar num topico
+ * errado e indistinguivel de nao publicar — o Hub simplesmente nao ouve, sem
+ * erro nenhum de nenhum dos lados.
+ */
+static int broker_gravar(const char *host, const char *porta, const char *coletor,
+                         const char *hub) {
+    nvs_garantir();
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return 0;
+    esp_err_t e = nvs_set_str(h, NVS_CHAVE_BROKER, host);
+    if (e == ESP_OK) e = nvs_set_u16(h, NVS_CHAVE_PORTA, (uint16_t)atoi(porta));
+    if (e == ESP_OK) e = nvs_set_str(h, NVS_CHAVE_COLETOR, coletor);
+    if (e == ESP_OK) e = nvs_set_str(h, NVS_CHAVE_HUB, hub);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static void ao_gravar_broker(lv_event_t *ev) {
+    (void)ev;
+    const char *host = lv_textarea_get_text(ta_broker);
+    const char *coletor = lv_textarea_get_text(ta_coletor_id);
+    const char *hub = lv_textarea_get_text(ta_hub_id);
+    if (!host[0] || !coletor[0] || !hub[0]) {
+        lv_label_set_text(rot_broker_gravado, "Broker: host, coletor_id e hub_id sao obrigatorios");
+        lv_obj_set_style_text_color(rot_broker_gravado, lv_color_hex(COR_ALARME), 0);
+    } else if (broker_gravar(host, lv_textarea_get_text(ta_porta), coletor, hub)) {
+        lv_label_set_text(rot_broker_gravado, "Broker gravado. Reiniciar para ligar.");
+        lv_obj_set_style_text_color(rot_broker_gravado, lv_color_hex(COR_OK), 0);
+    } else {
+        lv_label_set_text(rot_broker_gravado, "Broker: falha a gravar no NVS");
+        lv_obj_set_style_text_color(rot_broker_gravado, lv_color_hex(COR_ALARME), 0);
+    }
+    teclado_esconder();
+}
+
 static void ao_tocar_chave(lv_event_t *ev) {
     (void)ev;
     teclado_esconder();
@@ -458,12 +503,33 @@ static void montar_fase_campos(void) {
             if (nvs_get_str(h, NVS_CHAVE_SSID, lido, &n) == ESP_OK && lido[0]) {
                 lv_textarea_set_text(ta_ssid, lido);
             }
+            n = sizeof lido;
+            if (nvs_get_str(h, NVS_CHAVE_BROKER, lido, &n) == ESP_OK && lido[0]) {
+                lv_textarea_set_text(ta_broker, lido);
+            }
+            n = sizeof lido;
+            if (nvs_get_str(h, NVS_CHAVE_COLETOR, lido, &n) == ESP_OK && lido[0]) {
+                lv_textarea_set_text(ta_coletor_id, lido);
+            }
+            n = sizeof lido;
+            if (nvs_get_str(h, NVS_CHAVE_HUB, lido, &n) == ESP_OK && lido[0]) {
+                lv_textarea_set_text(ta_hub_id, lido);
+            }
+            uint16_t porta = 0;
+            if (nvs_get_u16(h, NVS_CHAVE_PORTA, &porta) == ESP_OK && porta) {
+                char p[8];
+                snprintf(p, sizeof p, "%u", porta);
+                lv_textarea_set_text(ta_porta, p);
+            }
             nvs_close(h);
         }
     }
     ta_broker = celula(campos, "Broker MQTT (host)", "192.168.1.10", 0);
     ta_porta = celula(campos, "Broker MQTT (porta)", "1883", 0);
     ta_coletor_id = celula(campos, "coletor_id", "COL-TEST-01", 0);
+    /* hub_id entra no topico do MQTT junto com o coletor_id. Nao estava no
+     * desenho original da tela porque so a T10 lhe deu uso. */
+    ta_hub_id = celula(campos, "hub_id", "HUB-A", 0);
     ta_ftp_user = celula(campos, "Utilizador FTP", "hub", 0);
     ta_ftp_senha = celula(campos, "Senha FTP", "", 1);
     ta_pin_novo = celula(campos, "PIN novo (4 digitos, unico que grava)", "", 1);
@@ -493,13 +559,23 @@ static void montar_fase_campos(void) {
     rot_wifi_gravado = ui_rotulo(linha_wifi, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
     lv_obj_align(rot_wifi_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
 
+    lv_obj_t *linha_broker = lv_obj_create(campos);
+    lv_obj_set_size(linha_broker, LARG_CELULA, 58);
+    lv_obj_set_style_bg_opa(linha_broker, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(linha_broker, 0, 0);
+    lv_obj_set_style_pad_all(linha_broker, 0, 0);
+    lv_obj_clear_flag(linha_broker, LV_OBJ_FLAG_SCROLLABLE);
+    botao(linha_broker, "Gravar broker", 170, ao_gravar_broker);
+    rot_broker_gravado = ui_rotulo(linha_broker, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_broker_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
+
     /* Duas linhas, nao quatro: o que sobra da grelha sao ~46 px, e a versao
      * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso de
      * "isto nao grava" cortado a meio e pior do que nenhum. */
     lv_obj_t *nota = ui_rotulo(
         campos,
-        "Gravam: PIN e WiFi (o WiFi so liga no reinicio seguinte).\n"
-        "Broker, coletor_id e credencial FTP NAO gravam ainda (falta a T11).",
+        "Gravam: PIN, WiFi e broker/identidade (aplicam no reinicio seguinte).\n"
+        "Credencial FTP NAO grava ainda (falta a T12).",
         &lv_font_montserrat_16, COR_ALARME);
     lv_obj_set_width(nota, 760);
 

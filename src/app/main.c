@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
 #include "screen_dump.h"
@@ -39,6 +40,9 @@ void app_main(void) {
      * gravar prova sem hora, e disso trata o relogio_valido(). */
     if (wifi_iniciar() == 0) {
         relogio_iniciar();
+        /* O cliente MQTT arranca aqui e liga-se sozinho quando houver IP; nao
+         * espera pelo WiFi de proposito, para nao atrasar o arranque da coleta. */
+        mqtt_iniciar();
     }
 
     coleta_iniciar();

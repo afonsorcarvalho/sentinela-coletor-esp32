@@ -15,6 +15,7 @@
 #include "alarme/detector.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
 #include "medicao/leitor.h"
@@ -150,6 +151,7 @@ static void tarefa_coleta(void *arg) {
 #endif
 
     leitura_t leituras[N_CANAIS];
+    unsigned ciclos = 0;
     while (1) {
         leitor_ler_dispositivo(ENDERECO, s_canais, N_CANAIS, leituras);
 
@@ -160,6 +162,34 @@ static void tarefa_coleta(void *arg) {
                                                   s_canais[i].tem_max, s_canais[i].limite_max,
                                                   HISTERESE_N, MARGEM_SAIDA);
             if (ev.houve_evento && ev.tipo_evento == 1) s_alarme_desde[i] = esp_timer_get_time();
+
+            /*
+             * Publicar so com hora fidedigna. Um timestamp inventado circula
+             * pela API e pela SPA como se fosse medicao, e depois nao ha como
+             * distingui-lo de um bom — pior do que o silencio.
+             */
+            char ts[40];
+            int tem_hora = relogio_iso8601(ts, sizeof ts) == 0;
+
+            if (tem_hora) {
+                mqtt_publicar_telemetria(s_canais[i].sensor_id, ts,
+                                         s_canais[i].tipo_medida, leituras[i].valor,
+                                         s_canais[i].unidade, s_canais[i].area_id,
+                                         leituras[i].status);
+
+                if (ev.houve_evento) {
+                    /* Os nomes vem do contrato, nao do detector: ele fala em
+                     * inteiros e o payload quer as strings que a ingestao espera. */
+                    mqtt_publicar_alarme(
+                        s_canais[i].sensor_id, ts, s_canais[i].area_id,
+                        s_canais[i].tipo_medida,
+                        ev.tipo_evento == 1 ? "entrada_alarme" : "saida_alarme",
+                        ev.tipo_violacao == 1 ? "acima_limite" : "abaixo_limite",
+                        leituras[i].valor,
+                        s_canais[i].tem_min, s_canais[i].limite_min,
+                        s_canais[i].tem_max, s_canais[i].limite_max);
+                }
+            }
 
             ui_atualizar_leitura(s_canais[i].sensor_id, leituras[i].valor,
                                  s_canais[i].unidade, leituras[i].status,
@@ -193,10 +223,18 @@ static void tarefa_coleta(void *arg) {
         char dia[8], hora[16];
         relogio_dia_curto(dia, sizeof dia);
         relogio_hora_curta(hora, sizeof hora);
-        ui_atualizar_status(wifi_ligado(), 0, sd_livre, dia, hora);
+        ui_atualizar_status(wifi_ligado(), mqtt_ligado(), sd_livre, dia, hora);
 
-        ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), 0, "sem cliente MQTT (T10)",
-                               sd_livre, "", 0, relogio_fonte());
+        ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), mqtt_ligado(),
+                               mqtt_motivo_falha(), sd_livre, "", 0, relogio_fonte());
+
+        /* Status retido de 30 em 30 s. E o batimento que diz a SPA que o coletor
+         * existe; sem ele so o LWT falaria, e um coletor calado seria
+         * indistinguivel de um coletor que nunca existiu. */
+        if (++ciclos % 30 == 0) {
+            mqtt_publicar_status(0, (unsigned long)(esp_timer_get_time() / 1000000),
+                                 sd_livre, wifi_rssi());
+        }
 
         vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));
     }

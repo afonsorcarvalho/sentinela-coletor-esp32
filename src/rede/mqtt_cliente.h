@@ -1,0 +1,48 @@
+#ifndef REDE_MQTT_CLIENTE_H
+#define REDE_MQTT_CLIENTE_H
+
+/*
+ * Cliente MQTT: telemetria, alarme, status retido e LWT.
+ *
+ * MQTT e conveniencia, nao prova. A fonte de verdade e o ficheiro assinado no
+ * cartao — por isso publicacao falhada NUNCA propaga erro para o ciclo de
+ * leitura, e as publicacoes de telemetria vao em QoS 0. Perder uma amostra em
+ * tempo real e um incomodo; parar de medir por causa disso seria um defeito.
+ */
+
+/*
+ * Le broker, coletor_id e hub_id do NVS (escritos pela tela de configuracao) e
+ * liga. Devolve 0 se arrancou, -1 se nao ha broker configurado.
+ *
+ * Diverge do plano, que passava tudo por argumento: o wifi ja le do NVS por
+ * dentro, e ter duas convencoes para a mesma coisa no mesmo firmware custa mais
+ * do que a flexibilidade que dava.
+ */
+int mqtt_iniciar(void);
+
+int mqtt_ligado(void);
+
+/* Vazio enquanto nao houver falha. Distingue "sem rede" de "auth recusada",
+ * que o design §5.2 exige: o primeiro e erro de campo, o segundo e erro de
+ * cadastro no Odoo, e um "erro" generico manda o tecnico ao sitio errado. */
+const char *mqtt_motivo_falha(void);
+
+int mqtt_publicar_telemetria(const char *sensor_id, const char *timestamp,
+                             const char *tipo_medida, double valor,
+                             const char *unidade, const char *area_id,
+                             const char *status);
+
+int mqtt_publicar_alarme(const char *sensor_id, const char *timestamp,
+                         const char *area_id, const char *tipo_medida,
+                         const char *tipo_evento, const char *tipo_violacao,
+                         double valor, int tem_min, double lmin,
+                         int tem_max, double lmax);
+
+/* Retido: e o que a SPA le para saber que o coletor existe e esta vivo. */
+int mqtt_publicar_status(unsigned config_version_aplicada, unsigned long uptime_s,
+                         unsigned long sd_livre_kb, int rssi);
+
+/* Chamado quando chega config retida no topico do coletor. Alimenta a T11. */
+void mqtt_registrar_callback_config(void (*cb)(const char *payload, int len));
+
+#endif
