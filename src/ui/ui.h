@@ -9,7 +9,16 @@
 
 #include <stdint.h>
 
+#include "esp_lcd_panel_ops.h"
+
 void ui_iniciar(void);
+
+/* Para o componente de captura. Devolve NULL antes de ui_iniciar(). */
+esp_lcd_panel_handle_t ui_painel(void);
+
+/* Adaptadores para o screen_dump, que nao conhece o nosso mutex. */
+void ui_travar_para_captura(void *ctx);
+void ui_destravar_para_captura(void *ctx);
 
 void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
                          const char *hora);

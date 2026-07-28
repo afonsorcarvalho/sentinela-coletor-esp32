@@ -27,6 +27,8 @@ Ambiente onde foram encontradas: Windows 10, PlatformIO Core 6.1.19, pioarduino
 | `ESP_ERR_INVALID_ARG` ao criar o painel I2C do touch | [10](#10) |
 | Boot loop com `interrupt wdt timeout`, intermitente | [11](#11) |
 | Teste de host não linka: função "não definida" mas o `.c` existe | [12](#12) |
+| Abrir a porta série reinicia a placa | [13](#13) |
+| Transferência binária pelo serial chega corrompida a meio | [14](#14) |
 
 ---
 
@@ -337,6 +339,81 @@ build_src_filter = +<caminho/modulo_puro.c>
 ```
 Acrescentar cada novo módulo puro ao filtro. Deixar comentário, senão o próximo
 liga `test_build_src` sozinho e parte tudo.
+
+---
+
+<a id="13"></a>
+## 13. Abrir a porta com pyserial reinicia a placa
+
+**Sintoma:** um script Python que fala com a placa lê sempre estado de arranque.
+No caso da captura de ecrã, o PNG saía com o dashboard **vazio** — a barra e o
+rodapé lá, a área de conteúdo sem um único tile — e nada no log a dizer porquê.
+
+**Causa:** no USB Serial/JTAG nativo do ESP32-S3 não há UART, mas o CDC continua
+a expor DTR e RTS, e o silício liga-os a **EN** e **GPIO0** (é assim que o
+esptool reinicia a placa sem lhe tocar). A `pyserial` activa os dois ao abrir a
+porta, portanto `serial.Serial("COM9")` é um reset.
+
+**Correcção:** desligar antes de abrir — só funciona com o construtor vazio, o
+`serial.Serial(porta, ...)` já abre.
+```python
+s = serial.Serial()
+s.port, s.baudrate, s.timeout = "COM9", 115200, 30
+s.dtr = False
+s.rts = False
+s.open()
+```
+
+**Confirmar:** ler o uptime dos logs (`I (12345)`) em aberturas sucessivas. Com
+DTR/RTS activos fica preso em ~3 s; desligados sobe (3151 → 6151 → 10297).
+
+**Relacionado:** com a porta fechada, o driver do USB Serial/JTAG guarda o que
+os `printf` escrevem até encher o `tx_buffer_size` e descarta o resto. Ao ligar,
+o host recebe primeiro esse **atraso** — linhas de há minutos, com timestamps
+antigos, que parecem um reset e não são. Quem faz parsing tem de saltar linhas
+até ao seu cabeçalho, nunca assumir que a primeira linha é a resposta.
+
+---
+
+<a id="14"></a>
+## 14. Binário pelo serial: quem estraga é o log, e estraga sempre
+
+**Sintoma:** transferência binária longa (aqui 768 000 bytes de framebuffer)
+chega com o CRC errado. Não de vez em quando — quase sempre.
+
+**Causa:** o serial não é de quem transmite. Qualquer tarefa que escreva um byte
+durante a transferência entra **no meio** do binário: o driver do USB
+Serial/JTAG tem um único ring buffer de TX e escritas de tarefas diferentes
+intercalam-se em qualquer fronteira. Um log periódico de 1 em 1 s cai *sempre*
+dentro de uma janela de ~1 s. O CRC apanha, mas então falham todas.
+
+**Correcção:** filtro global de log durante a transferência. Cobre todo o
+`ESP_LOGx` que existe e o que alguém acrescentar depois — que é o que uma flag
+consultada em cada sítio de log nunca consegue, porque esquece sempre o próximo.
+```c
+static vprintf_like_t log_anterior;
+static volatile bool a_transmitir;
+
+static int filtro_log(const char *fmt, va_list ap) {
+    if (a_transmitir) return 0;
+    return log_anterior(fmt, ap);
+}
+/* no arranque: */ log_anterior = esp_log_set_vprintf(filtro_log);
+```
+
+**O que o filtro NÃO cobre**, e tem de ser tratado à mão:
+- `printf()` directo — não passa pelo `esp_log`. Passar esses sítios a `ESP_LOGx`.
+- LVGL com `LV_LOG_PRINTF 1` — também é `printf`. Fica calado a nível `WARN`
+  (o default) num sistema saudável; se começar a avisar, o caminho é
+  `LV_LOG_PRINTF 0` + `lv_log_register_print_cb()` a encaminhar para `ESP_LOGx`.
+- `esp_log_level_set(..., NONE)` **não serve como alternativa**: só cala o
+  `esp_log`, e é exactamente o que o filtro já faz, sem apanhar mais nada.
+
+**Ligar a flag antes da cópia do buffer**, não antes da primeira escrita: dá
+tempo a um log já a meio da escrita para acabar antes do cabeçalho sair.
+
+**Medido nesta placa:** 768 000 bytes em 1,10–1,19 s (~670 KB/s) em Windows 10,
+18 capturas seguidas, CRC certo nas 18.
 
 ---
 

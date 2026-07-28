@@ -281,6 +281,11 @@ static uint32_t ultimo_toque_ms;
 
 void ui_lock(void) { xSemaphoreTakeRecursive(trava, portMAX_DELAY); }
 void ui_unlock(void) { xSemaphoreGiveRecursive(trava); }
+
+esp_lcd_panel_handle_t ui_painel(void) { return painel; }
+void ui_travar_para_captura(void *ctx) { (void)ctx; ui_lock(); }
+void ui_destravar_para_captura(void *ctx) { (void)ctx; ui_unlock(); }
+
 uint32_t ui_agora_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 lv_obj_t *ui_camada_conteudo(void) { return conteudo; }
 
