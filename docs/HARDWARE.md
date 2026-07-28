@@ -226,6 +226,17 @@ tem de alternar o modo — e o LCD_RST/backlight ficam em aberto durante essa ja
   intermitente (numa tentativa chegou a ler o MAC do chip antes de falhar). Um GND
   comum entre módulo e placa melhorou o handshake mas não resolveu. **Testar com um
   cabo USB curto antes de culpar a placa.**
+- **Cartão SD validado** (2026-07-28): montado a **20 MHz à primeira** (SE32G, 30436 MB,
+  CSD ver=2). MOSI=11, SCK=12, MISO=13, e o **CS é o EXIO4 do CH422G, não um GPIO** —
+  o `sdspi` do IDF só sabe mexer em GPIOs, por isso a transacção é embrulhada pelo
+  `host.do_transaction` (`src/armazenamento/sd.c`). O CS tem de passar pelo dono do
+  expansor (`ui_exio_sd_cs`): o mesmo byte carrega DISP, LCD_RST e TP_RST, e um segundo
+  shadow apagaria o ecrã no primeiro comando de SD.
+- **A partição de fábrica default (1 MiB) não chega.** Assim que o FatFs entrou, a
+  aplicação passou a 1 050 448 bytes e a placa entrou em ciclo de reinício com
+  `No bootable app partitions`. Resolvido com `partitions.csv` (factory de 4 MB em
+  `0x20000`, nvs de 64 KB). **A aplicação passou a ser gravada em `0x20000`, não em
+  `0x10000`** — gravar só a app no offset antigo deixa a placa em boot loop.
 - **Leitura real validada** (2026-07-28): N4AIB16 no endereço 1, 9600 8N1, FC04,
   base `0x0000`, 16 registos. Resposta de 37 bytes, `01 04 20 …`. Conferido à mão
   do hex ao vidro: `0x05CB` = 1483 → 14,83 mA → 74,15 °C num map 0–20 mA → 0…100 °C.

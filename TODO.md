@@ -6,8 +6,14 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 ## Em curso
 
 - **Base de dados do LCD** (worktree `worktree-dados-base`, placa 2 na COM3).
-  T4, T5, T6 e T9 fechadas, commitadas e verificadas com sinal real. Falta
-  o merge para master, a coordenar com a sessão do LCD.
+  T4, T5, T6 e T9 fechadas e verificadas com sinal real. Cartão SD montado e a
+  escrever. Falta o merge para master, a coordenar com a sessão do LCD.
+
+### Armadilha recorrente: `sdkconfig.coletor` ignora o `sdkconfig.defaults`
+O ficheiro gerado **persiste** e não reflecte alterações posteriores aos defaults.
+Mordeu três vezes: PSRAM a 80 MHz, `FATFS_LFN_HEAP`, e a tabela de partições.
+Depois de mexer no `sdkconfig.defaults`, **apagar `sdkconfig.coletor` e reconstruir**,
+e confirmar o valor no ficheiro gerado — nunca no defaults.
 
 ## Pendente
 

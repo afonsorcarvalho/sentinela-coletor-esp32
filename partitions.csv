@@ -1,0 +1,18 @@
+# Tabela de particoes do coletor. Flash de 16 MB.
+#
+# A default do IDF da 1 MiB a aplicacao, e o firmware passou disso assim que o
+# FatFs entrou (1 050 448 bytes contra 1 048 576) — a placa entrou em ciclo de
+# reinicio com "No bootable app partitions". Com 16 MB instalados nao ha motivo
+# para viver nesse limite.
+#
+# Sem particoes OTA: o design poe OTA fora da v1. Quando entrar, ha espaco de
+# sobra para partir isto em ota_0/ota_1 sem mexer no resto.
+#
+# nvs com 64 KB e nao os 24 KB da default: alem do WiFi, guarda a chave privada
+# EC (T7), o PIN de provisionamento e a config aplicada (T11). Aumentar mais
+# tarde obrigaria a apagar o que la estivesse — e a chave privada nao se recupera.
+#
+# Name,     Type, SubType,  Offset,   Size
+nvs,        data, nvs,      0x9000,   0x10000
+phy_init,   data, phy,      0x19000,  0x1000
+factory,    app,  factory,  0x20000,  0x400000
