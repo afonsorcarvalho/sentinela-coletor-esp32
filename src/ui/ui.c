@@ -8,9 +8,11 @@
 #include "ui.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ui_calc.h"
+#include "ui_historico_dados.h"
 #include "ui_interno.h"
 #include "ui_tema.h"
 
@@ -445,7 +447,10 @@ static void montar_shell(void) {
      * frente, e mostrar a tela cheia faz o mesmo por ela. */
     ui_gaveta_registrar_destino("Diagnostico", "", ui_diag_criar(tela), 0);
     ui_gaveta_registrar_destino("Configuracao", "PIN", ui_config_criar(tela), 0);
-    ui_gaveta_registrar_destino("Historico", "futuro", NULL, 1);
+    /* O item "Historico" estava registado como futuro exactamente a espera
+     * disto. Passa a "Alarmes", que e o nome que o Afonso escolheu e o que a
+     * tela de facto mostra. */
+    ui_gaveta_registrar_destino("Alarmes", "", ui_historico_criar(tela), 0);
     ui_gaveta_registrar_destino("Sobre", "futuro", NULL, 1);
 
     /* Tela cheia como as outras, mas sem entrada no menu: abre-se tocando num
@@ -465,8 +470,16 @@ static void tarefa_lvgl(void *arg) {
     }
 }
 
+/* Ultimo relogio recebido. E a unica nocao de hora de parede que a UI tem: nao
+ * ha RTC ligado nem NTP ate a T15. Quem carimba episodios le daqui. */
+static char relogio_dia[UI_HIST_DIA] = "--/--";
+static char relogio_hora[UI_HIST_HORA] = "--:--:--";
+
+const char *ui_relogio_dia(void) { return relogio_dia; }
+const char *ui_relogio_hora(void) { return relogio_hora; }
+
 void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
-                         const char *hora) {
+                         const char *dia, const char *hora) {
     ui_lock();
     lv_label_set_text_fmt(rot_wifi, LV_SYMBOL_WIFI " %s", wifi_ok ? "OK" : "--");
     lv_obj_set_style_text_color(rot_wifi, lv_color_hex(wifi_ok ? COR_OK : COR_OFFLINE), 0);
@@ -474,6 +487,8 @@ void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
     lv_obj_set_style_text_color(rot_mqtt, lv_color_hex(mqtt_ok ? COR_OK : COR_OFFLINE), 0);
     lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
     lv_label_set_text(rot_hora, hora ? hora : "--:--:--");
+    if (dia && *dia) snprintf(relogio_dia, sizeof relogio_dia, "%s", dia);
+    if (hora && *hora) snprintf(relogio_hora, sizeof relogio_hora, "%s", hora);
     ui_unlock();
 }
 

@@ -50,6 +50,12 @@ Ficheiro `src/ui/ui_historico_dados.h`:
  *
  * Um EPISODIO e um par entrada/saida. O arquivo do SD guarda uma linha por
  * TRANSICAO; a tela quer uma linha por episodio. A conversao e aqui.
+ *
+ * Sem trava propria: chamar sempre sob ui_lock().
+ *
+ * Os sensor_id sao comparados ja truncados em UI_HIST_ID - 1 caracteres. Nada
+ * na UI usa ids tao longos (o ui_interno.h tambem os corta em 48), mas acima
+ * disso dois sensores diferentes passam a ser o mesmo para este modulo.
  */
 #pragma once
 
@@ -267,8 +273,9 @@ const ui_episodio_t *ui_hist_ver(size_t i) {
     if (i >= n_guardados) return NULL;
     /* proximo aponta para a proxima escrita, portanto proximo-1 e o mais
      * recente. Somar UI_HIST_ALARMES antes do modulo evita o underflow do
-     * size_t, que daria um indice enorme em vez de dar a volta. */
-    size_t idx = (proximo + UI_HIST_ALARMES * 2 - 1 - i) % UI_HIST_ALARMES;
+     * size_t, que daria um indice enorme em vez de dar a volta. Uma vez chega:
+     * com proximo <= 49 e i <= 49, o minimo de proximo + 50 - 1 - i e zero. */
+    size_t idx = (proximo + UI_HIST_ALARMES - 1 - i) % UI_HIST_ALARMES;
     return &anel[idx];
 }
 
@@ -321,7 +328,14 @@ void ui_hist_fechar(const char *sensor_id, const char *hora, uint32_t agora_ms) 
      * o sensor esta bem, e depois de o anel dar a volta por cima de um episodio
      * que ficou aberto. Nos dois casos, calar-se e o correcto. */
     if (!e) return;
-    snprintf(e->hora_saida, sizeof e->hora_saida, "%s", hora ? hora : "");
+    /* Hora vazia NAO pode ir para o hora_saida: e o mesmo sentinela do "em
+     * curso", e o episodio ficava zombie — lido como aberto apesar de ter
+     * saida_ms, a bloquear todos os episodios seguintes daquele sensor pela
+     * guarda de idempotencia, e com uma duracao a crescer para sempre.
+     * "--:--:--" e o mesmo marcador que o ui_relogio_hora() devolve antes da
+     * primeira sincronizacao. */
+    snprintf(e->hora_saida, sizeof e->hora_saida, "%s",
+             (hora && *hora) ? hora : "--:--:--");
     e->saida_ms = agora_ms;
 }
 
@@ -341,9 +355,22 @@ void ui_hist_reconhecer(const char *sensor_id, const char *hora) {
 }
 
 void ui_hist_duracao(const ui_episodio_t *e, uint32_t agora_ms, char *buf, size_t n) {
-    if (!e || !buf || n == 0) return;
+    /* O buffer fica SEMPRE valido antes de qualquer saida em falso: quem chama
+     * isto passa o resultado directo ao lv_table, e um buf por inicializar
+     * seria desenhado como pilha crua ate ao primeiro NUL — rebentaria longe
+     * daqui e sem deixar rasto no sitio do crash. */
+    if (!buf || n == 0) return;
+    buf[0] = '\0';
+    if (!e) return;
     uint32_t fim = (e->hora_saida[0] == '\0') ? agora_ms : e->saida_ms;
-    uint32_t seg = (fim >= e->entrada_ms) ? (fim - e->entrada_ms) / 1000U : 0U;
+    /* Subtraccao sem guard, de proposito. O uint32_t e definido modulo 2^32,
+     * portanto atravessar a volta do millis() (49,7 dias) da o tempo
+     * VERDADEIRO. Um "se fim < entrada entao zero" parece defensivo e e o
+     * contrario: transforma a resposta certa em "< 1 min", e e a unica coisa
+     * que ali pode acontecer, porque o ui_agora_ms e monotonico e o saida_ms so
+     * e carimbado depois do entrada_ms. O ui_alarmes.c e o ui_detalhe.c ja
+     * fazem assim. */
+    uint32_t seg = (fim - e->entrada_ms) / 1000U;
     unsigned min = (unsigned)(seg / 60U);
     if (min < 1U) {
         snprintf(buf, n, "< 1 min");
@@ -410,6 +437,30 @@ void test_reconhecer_sensor_desconhecido_nao_faz_nada(void) {
     TEST_ASSERT_EQUAL_UINT(1, ui_hist_guardados());
 }
 
+/*
+ * Fechar sem hora nao pode deixar o episodio a ler como aberto: "" e o
+ * sentinela do "em curso", e um zombie desses bloqueia o sensor para sempre —
+ * a guarda de idempotencia ve-o como aberto e nunca mais deixa entrar um
+ * episodio novo daquele sensor.
+ *
+ * O modulo ACEITA hora vazia e NULL (ha um ramo explicito para isso), portanto
+ * tem de provar o que faz ao aceitar. Sem este teste, a garantia fica
+ * pendurada numa promessa do ui_relogio_hora(), que so nasce na Task 5: se
+ * alguma vez ele devolver NULL numa falha de RTC, nada na suite se queixa e o
+ * zombie volta.
+ *
+ * Afirma o INVARIANTE, nao o literal: o dia em que alguem preferir "?" a
+ * "--:--:--" o teste nao pode partir por causa disso.
+ */
+void test_fechar_com_hora_vazia_fecha_mesmo_assim(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_fechar("CAM-01", "", 61000);
+    TEST_ASSERT_NOT_EQUAL(0, ui_hist_ver(0)->hora_saida[0]);
+    /* E o sensor tem de conseguir alarmar outra vez. */
+    ui_hist_abrir("CAM-01", "acima", "28/07", "15:00:00", 4000000);
+    TEST_ASSERT_EQUAL_UINT(2, ui_hist_guardados());
+}
+
 /* Com um aberto e um fechado do mesmo sensor, ganha o aberto — e o que esta a
  * acontecer agora, e e esse que o tecnico esta a ver na esteira. */
 void test_reconhecer_prefere_o_aberto_ao_fechado(void) {
@@ -431,6 +482,7 @@ E registar no `main`, a seguir a `RUN_TEST(test_dois_sensores_em_simultaneo);`:
     RUN_TEST(test_reconhecer_sem_aberto_apanha_o_ultimo_fechado);
     RUN_TEST(test_reconhecer_sensor_desconhecido_nao_faz_nada);
     RUN_TEST(test_reconhecer_prefere_o_aberto_ao_fechado);
+    RUN_TEST(test_fechar_com_hora_vazia_fecha_mesmo_assim);
 ```
 
 - [ ] **Step 2: Correr os testes**
@@ -508,7 +560,7 @@ Acrescentar `#include <stdio.h>` ao topo do ficheiro de testes, para o `snprintf
 - [ ] **Step 2: Correr os testes**
 
 Run: `pio test -e native`
-Expected: PASS. Uma falha em `test_anel_cheio_...` com um indice absurdo aponta para o underflow do `size_t` em `ui_hist_ver` — e por isso que a formula soma `UI_HIST_ALARMES * 2` antes do modulo.
+Expected: PASS. Uma falha em `test_anel_cheio_...` com um indice absurdo aponta para o underflow do `size_t` em `ui_hist_ver` — e por isso que a formula soma `UI_HIST_ALARMES` antes do modulo. **Uma vez chega**, e nao duas: com `proximo <= 49` e `i <= 49`, o minimo de `proximo + 50 - 1 - i` e exactamente zero. Se este teste falhar, o erro esta noutro sitio — repor um `* 2` so esconde o sintoma.
 
 - [ ] **Step 3: Commit**
 
@@ -567,12 +619,18 @@ void test_duracao_passa_a_horas(void) {
     TEST_ASSERT_EQUAL_STRING("2 h 05", buf);
 }
 
-void test_duracao_de_nulo_nao_rebenta(void) {
-    char buf[16] = "intacto";
+/* Episodio nulo tem de deixar o buffer VAZIO, nao intacto: quem chama passa o
+ * resultado directo ao lv_table, e uma pilha por inicializar seria desenhada
+ * como texto ate ao primeiro NUL. */
+void test_duracao_de_nulo_esvazia_o_buffer(void) {
+    char buf[16] = "lixo";
     ui_hist_duracao(NULL, 0, buf, sizeof buf);
-    TEST_ASSERT_EQUAL_STRING("intacto", buf);
+    TEST_ASSERT_EQUAL_STRING("", buf);
 }
 ```
+
+**Nota:** o teste da volta do relogio (`test_duracao_atravessa_a_volta_do_relogio`)
+ja entrou na Task 1, junto com a remocao do guard que o motivou. Nao repetir aqui.
 
 Registar no `main`:
 
@@ -581,7 +639,7 @@ Registar no `main`:
     RUN_TEST(test_duracao_em_curso_conta_ate_agora);
     RUN_TEST(test_duracao_abaixo_de_um_minuto);
     RUN_TEST(test_duracao_passa_a_horas);
-    RUN_TEST(test_duracao_de_nulo_nao_rebenta);
+    RUN_TEST(test_duracao_de_nulo_esvazia_o_buffer);
 ```
 
 - [ ] **Step 2: Correr os testes**
@@ -729,27 +787,69 @@ Em `src/ui/ui_alarmes.c`, acrescentar o include no topo, junto aos outros:
 #include "ui_historico_dados.h"
 ```
 
-Dentro de `ui_alarme_mostrar`, no bloco que so corre na primeira vez, logo a
-seguir a `snprintf(a->sensor_id, sizeof a->sensor_id, "%s", sensor_id);`:
+**Reestruturar a entrada de `ui_alarme_mostrar`.** O calculo do instante de
+inicio sobe para fora do bloco de capacidade, e o historico abre no seu proprio
+`if (!a)`:
 
 ```c
-        /* O episodio abre-se AQUI e nao no chamador: este bloco e a borda de
-         * subida — so corre quando ainda nao havia cartao para este sensor. A
-         * esteira e o historico passam a ler o mesmo sinal no mesmo instante,
-         * portanto nao podem discordar. */
+void ui_alarme_mostrar(const char *sensor_id, double valor,
+                       const char *tipo_violacao, unsigned long segundos) {
+    ui_lock();
+    alarme_t *a = NULL;
+    for (size_t i = 0; i < n_alarmes; i++) {
+        if (strcmp(alarmes[i].sensor_id, sensor_id) == 0) { a = &alarmes[i]; break; }
+    }
+
+    /* `segundos` diz ha quanto tempo o alarme JA dura — depois de um reboot com
+     * o alarme activo nao vem zero. A esteira ja o usa para o seu relogio; o
+     * historico tem de partir do mesmo instante, senao o cartao diz "20 min" e a
+     * linha do historico diz "< 1 min" para o mesmo alarme. Era exactamente a
+     * discordancia que a decisao D4 do spec existe para impedir. */
+    uint32_t desde_ms = ui_agora_ms() - (uint32_t)(segundos * 1000UL);
+
+    /* O episodio abre-se AQUI e nao no chamador: este `if (!a)` e a borda de
+     * subida. A esteira e o historico leem o mesmo sinal no mesmo instante,
+     * portanto nao podem discordar.
+     *
+     * E fica FORA do teste de capacidade de proposito. A esteira so mostra 24
+     * cartoes; o anel guarda 50. Com a esteira cheia, o bloco de baixo nao corre
+     * e o 25.o alarme nunca chegaria ao historico — um furo silencioso, e logo
+     * na altura em que ha mais alarmes do que alguem consegue ver. */
+    if (!a) {
         ui_hist_abrir(sensor_id, tipo_violacao, ui_relogio_dia(),
-                      ui_relogio_hora(), ui_agora_ms());
+                      ui_relogio_hora(), desde_ms);
+    }
+```
+
+E dentro do bloco que ja existia, trocar a linha do `desde_ms` para reaproveitar
+o valor calculado acima:
+
+```c
+        a->desde_ms = desde_ms;
 ```
 
 - [ ] **Step 3: Enganchar em `ui_alarme_esconder`**
 
-Dentro de `ui_alarme_esconder`, dentro do `if` que encontra o alarme e antes de
-o remover do vector:
+O fecho fica **fora** do laco que procura o cartao, logo a seguir ao `ui_lock()`:
 
 ```c
-            /* Borda de descida, pela mesma razao. */
-            ui_hist_fechar(sensor_id, ui_relogio_hora(), ui_agora_ms());
+    /* Borda de descida, e fora do laco pela mesma razao que a subida ficou fora
+     * do teste de capacidade: um alarme que a esteira nunca admitiu (a 25.a) nao
+     * esta no vector, portanto o laco nunca o encontraria e o episodio NUNCA
+     * fechava — duracao a crescer para sempre e, pior, a guarda de idempotencia
+     * a bloquear todos os episodios futuros daquele sensor. Registar a entrada e
+     * nunca registar a saida e pior do que nao registar nada.
+     * O ui_hist_fechar nao faz nada sem episodio aberto, portanto chamar sempre
+     * e seguro; custa uma varredura de <= 50 ids curtos. */
+    ui_hist_fechar(sensor_id, ui_relogio_hora(), ui_agora_ms());
 ```
+
+**Nota de honestidade:** hoje isto e inalcancavel — `UI_MAX_SENSORES` e
+`UI_MAX_ALARMES` valem os dois 24, portanto a esteira cabe todos os sensores
+registados. So passa a poder acontecer se as duas constantes divergirem, ou se
+um id nao registado alarmar. Fica simetrico na mesma, porque e o tipo de
+incoerencia que sobrevive ate alguem mexer nas constantes e depois falha em
+silencio.
 
 - [ ] **Step 4: Implementar `ui_historico_reconhecer`**
 

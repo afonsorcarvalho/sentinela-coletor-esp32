@@ -68,6 +68,14 @@ void ui_mostrar_tela_cheia(lv_obj_t *tela) {
     tela_cheia_atual = tela;
     lv_obj_clear_flag(tela, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(tela);
+    /* Avisar a tela de que acabou de aparecer. Quem so se redesenha quando esta
+     * visivel — para nao gastar banda de PSRAM a pintar o que ninguem ve — fica
+     * senao a mostrar o que tinha no arranque ate ao proximo tick: o historico
+     * abria com "sem alarmes desde o arranque" durante um segundo inteiro, com
+     * cinquenta episodios ja guardados. Aqui, e nao em cada tela, porque todas
+     * passam por esta funcao e a proxima teria o mesmo problema.
+     * Quem nao precisa ignora o evento. */
+    lv_obj_send_event(tela, LV_EVENT_REFRESH, NULL);
 }
 
 /* O dashboard nunca foi escondido, so tapado: destapar chega. Nao se toca no
