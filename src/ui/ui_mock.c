@@ -58,8 +58,13 @@ static const mock_sensor_t SENSORES[] = {
  * uma por chamada, porque a tela tambem nao deve apanhar o anel meio semeado.
  */
 static void semear_historico(void) {
+    /* O ultimo tem 22 caracteres e existe so aqui, nao na lista de sensores: a
+     * coluna corta acima de 19 e sem um id assim o ramo do truncamento nunca
+     * chegava a correr. Fica fora do SENSORES de proposito — o dashboard ja tem
+     * o seu caso longo e nao precisa de outro. */
     static const char *IDS[] = {"CAM-01", "CAM-02", "CAM-03", "AMB-01",
-                                "AMB-02", "EST-01", "CAM-EXPEDICAO-06"};
+                                "AMB-02", "EST-01", "CAM-EXPEDICAO-06",
+                                "CAM-EXPEDICAO-NORTE-07"};
     const size_t n_ids = sizeof IDS / sizeof IDS[0];
 
     ui_lock();
@@ -109,6 +114,14 @@ static void tarefa_mock(void *arg) {
 
     unsigned t = 0;
     while (1) {
+        /* O relogio ANTES da passagem dos alarmes, e nao depois. E daqui que o
+         * ui_hist_abrir tira a hora de entrada: com esta chamada no fim do ciclo,
+         * o primeiro alarme do arranque era carimbado com o relogio ainda por
+         * estrear ("--/--", "--:--:--") e ficava para sempre com a entrada
+         * desconhecida ao lado de uma saida conhecida. No alvo e pior — o relogio
+         * so chega com o NTP, portanto era toda a janela ate a rede subir. */
+        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "28/07", "14:32:07");
+
         for (size_t i = 0; i < N_MOCK; i++) {
             const mock_sensor_t *m = &SENSORES[i];
             /* Fase por sensor para os valores nao subirem todos juntos. */
@@ -134,7 +147,6 @@ static void tarefa_mock(void *arg) {
                 ui_alarme_esconder(m->id);
             }
         }
-        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "28/07", "14:32:07");
 
         /* Barramento: enderecos vivos com latencia a variar entre 10 e 30 ms, e
          * dois mudos a acumular CRC — o caso que a tela existe para mostrar.

@@ -12,7 +12,7 @@
 #include <string.h>
 
 #include "ui.h"
-#include "ui_calc.h"
+#include "ui_calc.h" /* UI_LARGURA_PAINEL */
 #include "ui_historico_dados.h"
 #include "ui_interno.h"
 #include "ui_tema.h"
@@ -97,15 +97,26 @@ static void encher(void) {
          * data um episodio de ontem as 14:03 le-se igual a um de hoje. */
         lv_table_set_cell_value_fmt(tabela_h, r, COL_ENTRADA, "%s %.5s",
                                     e->dia_entrada, e->hora_entrada);
-        lv_table_set_cell_value(tabela_h, r, COL_SAIDA,
-                                e->hora_saida[0] ? e->hora_saida : "em curso");
+        /* HH:MM como na entrada, e nao os segundos crus do campo. Uma linha que
+         * escreva "19:32" a entrada e "19:50:00" a saida contradiz-se a si
+         * propria na mesma linha, e o segundo nao acrescenta nada a quem esta a
+         * ler um historico. */
+        if (e->hora_saida[0]) {
+            lv_table_set_cell_value_fmt(tabela_h, r, COL_SAIDA, "%.5s", e->hora_saida);
+        } else {
+            lv_table_set_cell_value(tabela_h, r, COL_SAIDA, "em curso");
+        }
 
         char dur[16];
         ui_hist_duracao(e, agora, dur, sizeof dur);
         lv_table_set_cell_value(tabela_h, r, COL_DURACAO, dur);
 
-        lv_table_set_cell_value(tabela_h, r, COL_RECONH,
-                                e->hora_reconhecido[0] ? e->hora_reconhecido : "--");
+        if (e->hora_reconhecido[0]) {
+            lv_table_set_cell_value_fmt(tabela_h, r, COL_RECONH, "%.5s",
+                                        e->hora_reconhecido);
+        } else {
+            lv_table_set_cell_value(tabela_h, r, COL_RECONH, "--");
+        }
     }
     atualizar_sombra_h(NULL);
 }
@@ -116,6 +127,16 @@ static void encher(void) {
 static void ao_bater(lv_timer_t *t) {
     (void)t;
     if (!tela_hist || lv_obj_has_flag(tela_hist, LV_OBJ_FLAG_HIDDEN)) return;
+    encher();
+}
+
+/* O ui_mostrar_tela_cheia manda LV_EVENT_REFRESH ao destapar. Sem isto, a tela
+ * abria com o que tinha no arranque — anel vazio, ou seja "sem alarmes desde o
+ * arranque" — e so o tick seguinte a corrigia. Um segundo inteiro a dizer que
+ * nao ha alarmes com cinquenta ja guardados e pior do que nao ter optimizacao
+ * nenhuma. */
+static void ao_aparecer(lv_event_t *ev) {
+    (void)ev;
     encher();
 }
 
@@ -217,6 +238,8 @@ lv_obj_t *ui_historico_criar(lv_obj_t *pai) {
     rot_vazio = ui_rotulo(tela_hist, "sem alarmes desde o arranque",
                           &lv_font_montserrat_20, COR_TEXTO_FRACO);
     lv_obj_align(rot_vazio, LV_ALIGN_CENTER, 0, 0);
+
+    lv_obj_add_event_cb(tela_hist, ao_aparecer, LV_EVENT_REFRESH, NULL);
 
     lv_timer_create(ao_bater, 1000, NULL);
     encher();
