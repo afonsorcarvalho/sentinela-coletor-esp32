@@ -6,6 +6,8 @@
  *
  * Um EPISODIO e um par entrada/saida. O arquivo do SD guarda uma linha por
  * TRANSICAO; a tela quer uma linha por episodio. A conversao e aqui.
+ *
+ * Sem trava propria: chamar sempre sob ui_lock().
  */
 #pragma once
 
@@ -13,6 +15,9 @@
 #include <stdint.h>
 
 #define UI_HIST_ALARMES 50
+/* Um id de 48 ou mais caracteres entra truncado e deixa de casar com ele
+ * proprio na comparacao, o que desliga a guarda de idempotencia em silencio.
+ * O limite e o mesmo de ui_interno.h, portanto nada na UI o atinge hoje. */
 #define UI_HIST_ID 48
 #define UI_HIST_HORA 9 /* "14:03:07" + NUL */
 #define UI_HIST_DIA 6  /* "28/07" + NUL */

@@ -23,7 +23,7 @@ const ui_episodio_t *ui_hist_ver(size_t i) {
     /* proximo aponta para a proxima escrita, portanto proximo-1 e o mais
      * recente. Somar UI_HIST_ALARMES antes do modulo evita o underflow do
      * size_t, que daria um indice enorme em vez de dar a volta. */
-    size_t idx = (proximo + UI_HIST_ALARMES * 2 - 1 - i) % UI_HIST_ALARMES;
+    size_t idx = (proximo + UI_HIST_ALARMES - 1 - i) % UI_HIST_ALARMES;
     return &anel[idx];
 }
 
@@ -76,7 +76,13 @@ void ui_hist_fechar(const char *sensor_id, const char *hora, uint32_t agora_ms) 
      * o sensor esta bem, e depois de o anel dar a volta por cima de um episodio
      * que ficou aberto. Nos dois casos, calar-se e o correcto. */
     if (!e) return;
-    snprintf(e->hora_saida, sizeof e->hora_saida, "%s", hora ? hora : "");
+    /* "" e o sentinela de "em curso", portanto uma hora vazia fechava o
+     * episodio deixando-o a ler como aberto: bloqueava todos os episodios
+     * seguintes daquele sensor pela guarda de idempotencia e mostrava uma
+     * duracao a crescer para sempre. O mesmo marcador do relogio antes do
+     * primeiro sync serve aqui. */
+    snprintf(e->hora_saida, sizeof e->hora_saida, "%s",
+             (hora && *hora) ? hora : "--:--:--");
     e->saida_ms = agora_ms;
 }
 
@@ -96,9 +102,19 @@ void ui_hist_reconhecer(const char *sensor_id, const char *hora) {
 }
 
 void ui_hist_duracao(const ui_episodio_t *e, uint32_t agora_ms, char *buf, size_t n) {
-    if (!e || !buf || n == 0) return;
+    if (!buf || n == 0) return;
+    /* Terminar o buffer ANTES de desistir por `e` nulo: quem chama passa
+     * ui_hist_ver(linha) direito para o lv_table, e uma linha fora do anel
+     * deixaria a pilha por inicializar a ser lida como string. */
+    buf[0] = '\0';
+    if (!e) return;
     uint32_t fim = (e->hora_saida[0] == '\0') ? agora_ms : e->saida_ms;
-    uint32_t seg = (fim >= e->entrada_ms) ? (fim - e->entrada_ms) / 1000U : 0U;
+    /* Subtraccao sem guard de propositio: em uint32_t e definida modulo 2^32,
+     * portanto atravessar a volta do millis() (49,7 dias) da o tempo
+     * verdadeiro. Um "se fim < entrada entao zero" pareceria defensivo e era o
+     * contrario — transformava a resposta certa em "< 1 min". Mesmo padrao de
+     * ui_alarmes.c e ui_detalhe.c. */
+    uint32_t seg = (fim - e->entrada_ms) / 1000U;
     unsigned min = (unsigned)(seg / 60U);
     if (min < 1U) {
         snprintf(buf, n, "< 1 min");

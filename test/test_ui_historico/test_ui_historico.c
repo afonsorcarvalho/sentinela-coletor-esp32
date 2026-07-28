@@ -101,6 +101,19 @@ void test_dois_sensores_em_simultaneo(void) {
     TEST_ASSERT_EQUAL_STRING("14:21:30", ui_hist_ver(1)->hora_saida);
 }
 
+/* O millis() da a volta aos 49,7 dias. A subtraccao uint32_t trata isso
+ * sozinha: e definida modulo 2^32, portanto atravessar a volta da o tempo
+ * verdadeiro. Um guard "se fim < entrada entao zero" parece defensivo e e o
+ * contrario — transforma a resposta certa em "< 1 min". */
+void test_duracao_atravessa_a_volta_do_relogio(void) {
+    char buf[16];
+    ui_hist_abrir("CAM-01", "acima", "28/07", "23:58:00", 0xFFFF0000U);
+    ui_hist_fechar("CAM-01", "00:00:06", 0x0000F000U);
+
+    ui_hist_duracao(ui_hist_ver(0), 0, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("2 min", buf);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abrir_cria_episodio_em_curso);
@@ -112,5 +125,6 @@ int main(void) {
     RUN_TEST(test_fechar_duas_vezes_nao_mexe_na_segunda);
     RUN_TEST(test_reabrir_depois_de_fechar_cria_novo);
     RUN_TEST(test_dois_sensores_em_simultaneo);
+    RUN_TEST(test_duracao_atravessa_a_volta_do_relogio);
     return UNITY_END();
 }
