@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -180,6 +181,43 @@ void test_reconhecer_prefere_o_aberto_ao_fechado(void) {
     TEST_ASSERT_EQUAL_STRING("", ui_hist_ver(1)->hora_reconhecido);
 }
 
+/* O anel guarda 50 e a contagem total conta todos. E essa diferenca que
+ * permite ao rodape dizer "50 de 137" em vez de calar o que descartou. */
+void test_anel_cheio_guarda_os_ultimos_e_conta_todos(void) {
+    char id[UI_HIST_ID];
+    for (unsigned i = 0; i < 60; i++) {
+        snprintf(id, sizeof id, "S-%02u", i);
+        ui_hist_abrir(id, "acima", "28/07", "10:00:00", 1000 * (i + 1));
+        ui_hist_fechar(id, "10:01:00", 1000 * (i + 1) + 60000);
+    }
+
+    TEST_ASSERT_EQUAL_UINT(UI_HIST_ALARMES, ui_hist_guardados());
+    TEST_ASSERT_EQUAL_UINT(60, ui_hist_total());
+
+    /* O mais recente e o ultimo que entrou. */
+    TEST_ASSERT_EQUAL_STRING("S-59", ui_hist_ver(0)->sensor_id);
+    /* O mais antigo ainda guardado e o 60-50 = 10. */
+    TEST_ASSERT_EQUAL_STRING("S-10", ui_hist_ver(UI_HIST_ALARMES - 1)->sensor_id);
+    /* Nao ha um 51.o. */
+    TEST_ASSERT_NULL(ui_hist_ver(UI_HIST_ALARMES));
+}
+
+void test_ver_fora_do_alcance_devolve_nulo(void) {
+    TEST_ASSERT_NULL(ui_hist_ver(0));
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    TEST_ASSERT_NOT_NULL(ui_hist_ver(0));
+    TEST_ASSERT_NULL(ui_hist_ver(1));
+}
+
+void test_limpar_zera_tudo_incluindo_o_total(void) {
+    ui_hist_abrir("CAM-01", "acima", "28/07", "14:03:07", 1000);
+    ui_hist_limpar();
+
+    TEST_ASSERT_EQUAL_UINT(0, ui_hist_guardados());
+    TEST_ASSERT_EQUAL_UINT(0, ui_hist_total());
+    TEST_ASSERT_NULL(ui_hist_ver(0));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abrir_cria_episodio_em_curso);
@@ -197,5 +235,8 @@ int main(void) {
     RUN_TEST(test_reconhecer_sensor_desconhecido_nao_faz_nada);
     RUN_TEST(test_reconhecer_prefere_o_aberto_ao_fechado);
     RUN_TEST(test_fechar_com_hora_vazia_fecha_mesmo_assim);
+    RUN_TEST(test_anel_cheio_guarda_os_ultimos_e_conta_todos);
+    RUN_TEST(test_ver_fora_do_alcance_devolve_nulo);
+    RUN_TEST(test_limpar_zera_tudo_incluindo_o_total);
     return UNITY_END();
 }
