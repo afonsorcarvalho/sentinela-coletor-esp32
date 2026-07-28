@@ -9,5 +9,15 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
+
+# 80 MHz, nao os 40 do default. O framebuffer do painel RGB vive na PSRAM e a
+# ISR do bounce buffer copia ~30 MB/s de la, a cada 10 linhas. A 40 MHz nao
+# sobra folga: a primeira carga de desenho a serio (12 tiles de uma vez) segurou
+# a CPU o suficiente para o interrupt watchdog disparar, e a placa entrou em
+# boot loop. O demo da Waveshare usa 80.
+# A wiki menciona 120 MHz, mas isso exige CONFIG_IDF_EXPERIMENTAL_FEATURES e que
+# a flash va tambem a 120 — mais risco do que precisamos agora.
+CONFIG_SPIRAM_SPEED_80M=y
+
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_FREERTOS_HZ=1000

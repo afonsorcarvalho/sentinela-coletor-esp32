@@ -2,28 +2,51 @@
 Contorno para pioarduino issue #214 — a flag -Wl,-Map= chega corrompida ao linker.
 
 A plataforma monta a flag com os.path.join(), que em Windows produz separadores
-`\`. Essa string passa pelo CMake e e depois retokenizada com
-click.parser.split_arg_string, que usa shlex em modo POSIX — onde `\` e
-caractere de escape e desaparece. Sobra `C:Users...`, que no Windows e caminho
-RELATIVO A UNIDADE, e o linker acaba a escrever o mapa na raiz do projecto.
+`\`. Essa string e retokenizada com shlex em modo POSIX, onde `\` e escape e
+desaparece. Sobra `C:Users...`, que no Windows e caminho RELATIVO A UNIDADE, e
+o linker escreve o mapa na raiz do projecto em vez de em .pio/build/<env>/.
 
-O estrago que interessa nao e o ficheiro de 5 MB largado na raiz: e o
-.pio/build/<env>/firmware.map legitimo ficar OBSOLETO, preso a uma ligacao
-anterior. Um mapa desactualizado da numeros de consumo de flash de outro
-binario, sem avisar — e e precisamente para isso que o vamos usar quando a
-fonte de 96 px e o mbedTLS comecarem a disputar memoria.
+O estrago que interessa nao e o ficheiro largado na raiz: e o firmware.map
+legitimo ficar OBSOLETO, preso a uma ligacao anterior. Um mapa desactualizado
+da numeros de consumo de flash de outro binario, sem avisar.
 
-Corrigido a partir da linha 55.x da plataforma (ESP-IDF 5.5), que aplica
-fs.to_unix_path() antes do parse. Estamos fixados em 54.03.21 / IDF 5.4.2 de
-proposito, entao contornamos aqui.
+PRIMEIRA TENTATIVA, QUE FALHOU: mexer em LINKFLAGS do SCons
+(env.ProcessUnFlags + env.Append). Nao funciona com framework = espidf, porque
+quem linka e o ninja, nao o SCons. A flag esta gravada no build.ninja desde o
+configure do CMake, e um extra_script de SCons nunca lhe toca.
 
-Quando subirmos para 55.x ou mais, este script deixa de ser preciso e deve ser
-apagado — confirmar primeiro que o firmware.map tem o mesmo timestamp do
-firmware.elf depois de um build limpo.
+O QUE FUNCIONA: deixar o linker escrever onde quiser e mover o ficheiro para o
+sitio certo depois de ligar. Nao e bonito, mas ataca o problema onde ele e
+observavel, em vez de tentar corrigir uma flag que ja foi assada no build.ninja.
+
+Quando subirmos para a linha 55.x da plataforma (ESP-IDF 5.5), que aplica
+fs.to_unix_path() antes do parse, isto deixa de ser preciso e deve ser apagado.
 """
+
+import glob
+import os
+import shutil
 
 Import("env")
 
-# Barras para a frente sobrevivem ao shlex; barras para tras nao.
-env.ProcessUnFlags(["-Wl,-Map"])
-env.Append(LINKFLAGS=["-Wl,-Map=.pio/build/%s/firmware.map" % env["PIOENV"]])
+
+def recuperar_mapa(source, target, env):
+    """Move o mapa do caminho achatado na raiz para .pio/build/<env>/."""
+    raiz = env.subst("$PROJECT_DIR")
+    destino = os.path.join(env.subst("$BUILD_DIR"), "firmware.map")
+
+    # O nome e o caminho absoluto com os separadores comidos, portanto acaba
+    # sempre em ...firmware.map e comeca pelo nome do utilizador.
+    candidatos = [c for c in glob.glob(os.path.join(raiz, "*firmware.map"))
+                  if os.path.basename(c) != "firmware.map"]
+    if not candidatos:
+        print("[mapa] nada na raiz — ou a plataforma foi corrigida, ou nao ligou")
+        return
+
+    parasita = max(candidatos, key=os.path.getmtime)
+    shutil.move(parasita, destino)
+    print("[mapa] %s -> %s (%.1f MB)" % (
+        os.path.basename(parasita), destino, os.path.getsize(destino) / 1e6))
+
+
+env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", recuperar_mapa)
