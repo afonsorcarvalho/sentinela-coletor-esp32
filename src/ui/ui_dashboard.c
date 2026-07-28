@@ -30,9 +30,14 @@ static size_t pagina_atual;
 static uint32_t segurar_ate_ms;   /* alarme segura a pagina por um tempo */
 static int com_alarme;            /* a coluna de alarmes esta presente */
 
+/* A Montserrat embutida no LVGL para nos 48 px. A densidade 1 existe para se
+ * ler do fundo do corredor (spec §3.1, 6+ m) e isso pede 96 px, portanto a
+ * fonte e gerada — ver o cabecalho do fonte_valor_96.c. */
+LV_FONT_DECLARE(fonte_valor_96);
+
 static const lv_font_t *fonte_do_valor(int densidade) {
     switch (ui_calc_densidade_valida(densidade)) {
-        case 1:  return &lv_font_montserrat_48;  /* 96 px chega na Task 10 */
+        case 1:  return &fonte_valor_96;
         case 6:  return &lv_font_montserrat_40;
         case 12: return &lv_font_montserrat_28;
         default: return &lv_font_montserrat_48;

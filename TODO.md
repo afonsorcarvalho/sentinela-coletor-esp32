@@ -73,6 +73,19 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Feito
 
+- 2026-07-28 — **UI Task 10** — fonte de 96 px para a densidade 1 (design §3.1,
+  plano T10). `src/ui/fonte_valor_96.c` gerado com `lv_font_conv` a partir da
+  `Montserrat-Medium.ttf` que o proprio LVGL usa para as fontes embutidas, para o
+  tipo de letra nao mudar ao trocar de densidade. **Custo: +17 892 bytes de flash**
+  (936 168 -> 954 060), sendo 17 518 do `glyph_bitmap` no `firmware.map` — menos de
+  metade do tecto de 40 KB. Dois cortes contra o `--symbols` do plano: as letras de
+  unidade ficaram de fora porque o rotulo do valor so desenha `%.1f` e `--` (a
+  unidade vive no rotulo da faixa, a 16 px) e custavam +18,6 KB de pixeis nunca
+  pedidos; e `--no-compress` e obrigatorio porque `LV_USE_FONT_COMPRESSED` esta a 0.
+  **Verificado por captura:** o digito passou de ~35 px para ~68 px — o dobro, como
+  o spec pede para os 6+ m. Nenhum glifo em falta, e no caso estreito (624 px, com a
+  coluna de alarmes) o numero continua a nao tocar em `ACIMA` nem na faixa.
+  `docs/capturas/t10-densidade1{,-b,-c}.png`, `t10-densidade4.png`.
 - 2026-07-28 — **UI Task 9** — tela de detalhe do sensor (design §6, plano T14
   step 1). `ui_detalhe.c` novo: tela cheia com `lv_chart` das ultimas 60 leituras,
   linhas de limite, `sensor_id`/area/valor/unidade, idade da leitura e estado do
