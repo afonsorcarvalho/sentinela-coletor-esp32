@@ -4,3 +4,7 @@ sdkconfig.coletor
 .remember/
 managed_components/
 .superpowers/
+
+# Artefacto com nome de caminho achatado que a plataforma deixa na raiz.
+# Ja apareceu duas vezes; 5 MB de cada vez.
+UsersAfonso*firmware.map

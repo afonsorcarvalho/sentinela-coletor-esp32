@@ -928,6 +928,27 @@ git commit -m "feat: sensor grid with configurable density and derived paginatio
   - `void ui_definir_ritmo(unsigned rotacao_s, unsigned retoma_s, unsigned esteira_px_s);`
   - `void ui_dashboard_ir_para_sensor(const char *sensor_id);` *(interno — usado pelo alarme na Task 5)*
 
+- [ ] **Step 0: Corrigir dois defeitos que a Task 2 deixou (apanhados na revisão)**
+
+Ambos estão no `src/ui/ui.c` e são meus, não de quem implementou a Task 2.
+
+**Defeito 1 — o movimento fica bloqueado nos primeiros 15 s de boot.** `ultimo_toque_ms` nasce a `0`, e a conta `(ui_agora_ms() - 0) > 15000` é falsa até ao uptime chegar a 15 s. Ninguém tocou em nada, mas o carrossel não arranca.
+
+**Defeito 2 — duas fontes de verdade para o mesmo valor.** `RETOMA_MS` está hardcoded no `ui.c`, e esta task introduz `ui_retoma_s`, que o Odoo configura (§7 do spec).
+
+Correção única para os dois, em `src/ui/ui.c`. Apagar o `#define RETOMA_MS 15000` e substituir a função por:
+
+```c
+/* Zero significa "nunca ninguem tocou", nao "tocou no instante 0" — sem esta
+ * distincao o movimento fica bloqueado ate aos ui_retoma_s de uptime. */
+int ui_movimento_permitido(void) {
+    if (ultimo_toque_ms == 0) return 1;
+    return (ui_agora_ms() - ultimo_toque_ms) > ui_retoma_s * 1000;
+}
+```
+
+`ui_retoma_s` passa a viver no `ui.c` (é quem a lê), declarada `extern` em `ui_interno.h` como abaixo.
+
 - [ ] **Step 1: Declarações**
 
 Em `src/ui/ui.h`:
