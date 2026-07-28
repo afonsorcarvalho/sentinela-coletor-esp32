@@ -112,6 +112,13 @@ static void ao_bater_carrossel(lv_timer_t *t) {
 }
 
 void ui_dashboard_ir_para_sensor(const char *sensor_id) {
+    /* U7 (alarme salta para a pagina do sensor) contra U8 (toque congela todo o
+     * movimento): o spec nao resolvia o choque, e ganha o toque. A justificacao
+     * escrita do U8 e "alvo em movimento faz abrir o alarme errado", e uma
+     * pagina a saltar debaixo do dedo e exactamente esse dano. O alarme nao se
+     * perde por nao saltarmos: fica na coluna, que existe para isso. */
+    if (!ui_movimento_permitido()) return;
+
     for (size_t i = 0; i < ui_n_sensores; i++) {
         if (strcmp(ui_sensores[i].sensor_id, sensor_id) == 0) {
             ir_para_pagina(ui_calc_pagina_do_indice(i, ui_densidade));

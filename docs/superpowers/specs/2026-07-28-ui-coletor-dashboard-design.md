@@ -116,7 +116,9 @@ Sensor offline **mantém o último valor conhecido** em cinza, em vez de mostrar
 - Carrossel avança automaticamente a cada `rotacao_s` (default **8 s**).
 - **Uma única página não roda** e não mostra pontos. Movimento sem motivo distrai.
 - **Toque congela** o carrossel. Retoma `retoma_s` (default **15 s**) após o último toque. Vale para toque em qualquer ponto da tela, não só sobre a grade.
-- **Alarme novo** força a página do sensor afetado e segura lá por `retoma_s`, depois volta a rodar (U7).
+- **Alarme novo** força a página do sensor afetado e segura lá por `retoma_s`, depois volta a rodar (U7) — **exceto se o dedo estiver na tela**.
+
+**U7 contra U8, resolvido na implementação:** o spec original não dizia o que acontece quando um alarme chega enquanto alguém toca. Ganha o toque, e o alarme **não** salta. A justificação escrita do U8 é "alvo em movimento faz abrir o alarme errado", e uma página a saltar debaixo do dedo é precisamente esse dano. O alarme não se perde por não saltarmos: aparece na coluna, que existe para isso. Verificado por injeção de toque — com o carrossel congelado, dois alarmes entraram, a coluna apareceu e a grade refluiu, e a página ficou onde estava, incluindo um alarme de um sensor de outra página.
 
 **Por que o carrossel volta a rodar em vez de ficar preso na página do alarme:** enquanto o reconhecimento não existir (§8), nenhum alarme sai da coluna por ação humana. Um carrossel que só destrava ao reconhecer ficaria parado para sempre no primeiro alarme, e os outros 11 sensores deixariam de ser vistos — trocando um problema de visibilidade por outro pior. O alarme continua visível na coluna depois de o carrossel seguir em frente, que é exatamente para isso que a coluna existe.
 
