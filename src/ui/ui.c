@@ -116,6 +116,9 @@ static void resetar_painel_e_toque(void) {
     vTaskDelay(pdMS_TO_TICKS(200));
 }
 
+static bool ao_vsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e,
+                     void *ctx);
+
 static void painel_iniciar(void) {
     esp_lcd_rgb_panel_config_t cfg = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
@@ -146,6 +149,10 @@ static void painel_iniciar(void) {
         .flags = {.fb_in_psram = 1},
     };
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&cfg, &painel));
+
+    esp_lcd_rgb_panel_event_callbacks_t cb = {.on_vsync = ao_vsync};
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(painel, &cb, NULL));
+
     ESP_ERROR_CHECK(esp_lcd_panel_init(painel));
 }
 
@@ -180,14 +187,49 @@ static void pintar(uint16_t cor_rgb565) {
     free(buf);
 }
 
-static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels) {
-    /* Sem câmara no CI, este log é a única prova de que o LVGL desenhou. */
-    static int n;
-    if (n < 3) {
-        ESP_LOGI(TAG, "lvgl flush #%d area %d,%d-%d,%d", n, (int)area->x1, (int)area->y1,
-                 (int)area->x2, (int)area->y2);
+/* --------------------------------------------------------- instrumentação --- */
+/*
+ * Dois números diferentes, e confundi-los leva a diagnosticar o problema errado:
+ *
+ *   vsync/s  — ritmo a que o PAINEL varre o vidro. Depende só dos timings do
+ *              RGB, não do LVGL. Esperado: pclk / (htotal * vtotal) =
+ *              16e6 / (820 * 500) = 39.0 Hz. Se este numero oscilar, o DMA
+ *              esta a perder sincronismo — e a causa e banda, nao desenho.
+ *   flush/s  — quanto o LVGL esta a redesenhar. px/s diz o tamanho da area.
+ *              Um ecra inteiro sao 384000 px.
+ */
+static volatile uint32_t cont_vsync, cont_flush, cont_px;
+
+static bool ao_vsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e,
+                     void *ctx) {
+    (void)p; (void)e; (void)ctx;
+    cont_vsync++;
+    return false;
+}
+
+/* Dividir pelo tempo REAL decorrido, nao assumir 1000 ms. Esta tarefa corre em
+ * prioridade baixa e chega a atrasar-se 170 ms; assumir a janela nominal
+ * inflaciona a taxa e faz parecer que o painel acelerou. Quase me enganou. */
+static void tarefa_metricas(void *arg) {
+    (void)arg;
+    int64_t anterior = esp_timer_get_time();
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        int64_t agora = esp_timer_get_time();
+        float s = (agora - anterior) / 1e6f;
+        anterior = agora;
+
+        uint32_t v = cont_vsync, f = cont_flush, px = cont_px;
+        cont_vsync = cont_flush = cont_px = 0;
+        ESP_LOGI(TAG, "metricas: vsync=%.1f Hz (nominal 39.0) flush=%.0f/s %.2f ecras/s "
+                      "[janela %.0f ms]",
+                 v / s, f / s, px / (float)(LARGURA * ALTURA) / s, s * 1000.0f);
     }
-    n++;
+}
+
+static void descarregar(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels) {
+    cont_flush++;
+    cont_px += (uint32_t)(area->x2 - area->x1 + 1) * (uint32_t)(area->y2 - area->y1 + 1);
     esp_lcd_panel_draw_bitmap(painel, area->x1, area->y1, area->x2 + 1, area->y2 + 1,
                               pixels);
     lv_display_flush_ready(disp);
@@ -386,6 +428,7 @@ void ui_iniciar(void) {
     exio_definir(EXIO2_LCD_BL, 1);
 
     lvgl_iniciar();
+    xTaskCreate(tarefa_metricas, "metricas", 3072, NULL, 1, NULL);
     ESP_LOGI(TAG, "shell pronto");
 }
 
