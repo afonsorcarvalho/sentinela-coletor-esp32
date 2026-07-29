@@ -334,6 +334,7 @@ size_t ui_n_sensores;
 static SemaphoreHandle_t trava;
 static lv_obj_t *conteudo;
 static lv_obj_t *rot_wifi, *rot_mqtt, *rot_sd, *rot_hora, *rot_pagina;
+static lv_obj_t *faixa_aviso;
 static uint32_t ultimo_toque_ms;
 
 void ui_lock(void) { xSemaphoreTakeRecursive(trava, portMAX_DELAY); }
@@ -523,6 +524,48 @@ void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
     lv_label_set_text(rot_hora, hora ? hora : "--:--:--");
     if (dia && *dia) snprintf(relogio_dia, sizeof relogio_dia, "%s", dia);
     if (hora && *hora) snprintf(relogio_hora, sizeof relogio_hora, "%s", hora);
+    ui_unlock();
+}
+
+/*
+ * Na lv_layer_top() e nao na tela: as telas cheias (diagnostico, historico,
+ * configuracao) sao objectos opacos de 800x480 que tapam TUDO, barra incluida.
+ * Uma faixa na camada de conteudo ficava escondida exactamente quando o tecnico
+ * esta a investigar porque e que nao ha dados.
+ *
+ * O texto diz a CONSEQUENCIA e nao o facto. O facto — "sem cartao" — ja esta na
+ * barra; o que faz alguem agir e saber que as leituras nao estao a ser gravadas.
+ *
+ * Sem botao para dispensar, de proposito: um aviso que se pode calar e um aviso
+ * que se cala, e este marca perda de prova.
+ */
+void ui_aviso_sem_cartao(int sem_cartao) {
+    ui_lock();
+    if (!faixa_aviso) {
+        faixa_aviso = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(faixa_aviso, UI_LARGURA_PAINEL, 32);
+        lv_obj_align(faixa_aviso, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_set_style_bg_color(faixa_aviso, lv_color_hex(COR_ALARME_FUNDO), 0);
+        lv_obj_set_style_bg_opa(faixa_aviso, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(faixa_aviso, lv_color_hex(COR_ALARME), 0);
+        lv_obj_set_style_border_width(faixa_aviso, 1, 0);
+        lv_obj_set_style_radius(faixa_aviso, 0, 0);
+        lv_obj_set_style_pad_all(faixa_aviso, 0, 0);
+        /* Sem CLICKABLE: a faixa nao rouba o toque ao que estiver por baixo. */
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *r = ui_rotulo(faixa_aviso,
+                                LV_SYMBOL_WARNING
+                                "  SEM CARTAO SD - as leituras NAO estao a ser gravadas",
+                                &lv_font_montserrat_16, COR_ALARME);
+        lv_obj_center(r);
+        lv_obj_add_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (sem_cartao) {
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    }
     ui_unlock();
 }
 

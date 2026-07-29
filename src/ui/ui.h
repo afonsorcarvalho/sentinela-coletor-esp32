@@ -31,6 +31,10 @@ void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
                          unsigned long sd_livre_kb,
                          const char *dia, const char *hora);
 
+/* Faixa vermelha no topo, por cima de tudo. Idempotente: chamar com o mesmo
+ * estado repetidamente nao faz nada. */
+void ui_aviso_sem_cartao(int sem_cartao);
+
 void ui_registrar_sensor(const char *sensor_id, const char *area_id,
                          const char *unidade, int tem_min, double limite_min,
                          int tem_max, double limite_max);
