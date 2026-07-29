@@ -39,22 +39,40 @@ seleccionada, e o IDF usava a `singleapp` de 1 MiB. Quem o fez funcionar ligou-o
 *gitignored*, portanto a correcção desaparecia a cada máquina nova. Agora está
 no `sdkconfig.defaults`, versionada.
 
-### `pio run -t upload` grava no offset errado
-**Sintoma:** a placa arranca em ciclo com `E boot: No bootable app partitions in
-the partition table`.
-A tabela gerada está certa (`factory,app,factory,0x20000,4M`) e os flash args do
-próprio IDF dizem `0x20000`, mas o uploader do PlatformIO grava o `firmware.bin`
-em `0x10000`. Os dois sistemas de build discordam e ninguém avisa — o upload diz
-`Hash of data verified` na mesma, porque escreveu bem no sítio errado.
+### ~~`pio run -t upload` grava no offset errado~~ — resolvido 2026-07-29
+**Sintoma que era:** a placa arrancava em ciclo com `E boot: No bootable app
+partitions in the partition table`, e o upload dizia `Hash of data verified` na
+mesma — porque escreveu bem no sítio errado.
 
-Enquanto não se apurar, gravar a app à mão depois do build:
+**Causa:** o builder da plataforma só reconhece a partição de aplicação quando o
+**subtipo** é `ota_0`. Está nos dois caminhos, com a mesma forma:
+`builder/main.py:200` e `builder/frameworks/espidf.py:2327`.
+```python
+if partition["subtype"] == "ota_0":
+    app_offset = next_offset
 ```
-& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m esptool --chip esp32s3 \
-    --port COM9 --baud 921600 write_flash 0x20000 .pio\build\coletor\firmware.bin
-```
-(o `python` do sistema não tem o `esptool`; o do PlatformIO tem.)
-Conferir sempre o offset na linha `Wrote ... at 0x...` — é a única prova de que
-foi para a partição certa.
+A nossa tabela não tem OTA (o design põe OTA fora da v1), portanto a app é
+`factory` e nenhum dos dois ramos dispara. O `app_offset` fica no default de
+`0x10000` enquanto a `factory` vive em `0x20000`. Devia olhar para o **tipo**,
+não para o subtipo.
+
+**Correcção:** `scripts/corrige_offset_app.py`, `post:` no `extra_scripts`. Lê o
+offset da primeira partição de tipo `app` da própria tabela.
+
+**Mexer só no `ESP32_APP_OFFSET` não chega, e isto foi medido:** com o
+`env.Replace` sozinho o upload continuou a escrever em `0x10000`. O
+`INTEGRATION_EXTRA_DATA` guarda o valor errado (`espidf.py:2337`) e o
+`main.py:380` volta a lê-lo de lá, portanto a variável é reposta depois de lhe
+tocarmos. O script mexe também no `UPLOADCMD`, que é o último sítio antes do
+esptool.
+
+**Verificado no hardware:** `Wrote 1706416 bytes ... at 0x00020000`, placa
+arranca, WiFi liga, hora por NTP, painel a 39 Hz com desvio ±1. Continuar a
+conferir a linha `Wrote ... at 0x...` — é a única prova de que foi para a
+partição certa, e é o que faltava fazer da primeira vez.
+
+Quando a plataforma passar a olhar para o tipo, apagar o script — ele próprio
+avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
