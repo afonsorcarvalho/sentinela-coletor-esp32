@@ -162,7 +162,9 @@ O brainstorm foi feito em 27/07/2026 e o desenho está aprovado em
 - Config por **MQTT retido com payload completo**, com versão aplicada reportada de volta.
 - Stack: **pioarduino + `framework = espidf` + LVGL**.
 - LCD faz dashboard, detalhe do sensor, diagnóstico, alarme e provisionamento — mas **não edita limiar nem calibração**.
-- Fora da v1: OTA, buzzer/LED, multi-barramento.
+- Fora da v1: OTA, LED, multi-barramento.
+- **O buzzer entrou na v1** em 2026-07-29 (DO0, padroes distintos por fonte).
+  Ver `docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md`.
 
 Itens de hardware a confirmar na wiki/esquemático da Waveshare estão listados na §12 do design.
 

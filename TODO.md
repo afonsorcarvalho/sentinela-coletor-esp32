@@ -58,6 +58,23 @@ foi para a partição certa.
 
 ## Pendente
 
+### Apanhado ao medir o buzzer (2026-07-29)
+- [ ] **O batimento de status MQTT conta ciclos, nao tempo.** `coleta.c` publica
+  o status retido em `ciclos % 30`, documentado como "de 30 em 30 s". Medido na
+  bancada: **o ciclo de coleta nao corre a 1 Hz** — com o RS-485 sem dispositivo
+  cada leitura espera o timeout e uma volta leva varios segundos, portanto o
+  batimento sai a cada ~3 minutos. A sonda do cartao tinha o mesmo defeito e ja
+  passou a contar microssegundos (`SD_VERIFICA_US`); esta ficou por corrigir
+  porque nao e deste ramo. **Importa:** o design usa este batimento como prova de
+  vida do coletor para a SPA, e um sinal de vida tres minutos atrasado e um sinal
+  de vida que mente.
+- [ ] **A coluna de alarmes reconstroi todos os cartoes LVGL a cada segundo**
+  enquanto houver algum alarme activo. O `ui_alarme_mostrar` marca `fita_suja` em
+  TODAS as chamadas e nao so na borda, e o `coleta.c` re-reporta cada alarme
+  activo por ciclo. Predatava este trabalho e nada foi mudado; fica registado
+  porque e o tipo de rotatividade de objectos por segundo de que a armadilha 11
+  fala.
+
 ### Divida conhecida da UI
 - [ ] **Flush nao espera pelo VSYNC antes do `lv_display_flush_ready`.**
   `descarregar()` em `ui.c` chama `esp_lcd_panel_draw_bitmap` e logo a seguir

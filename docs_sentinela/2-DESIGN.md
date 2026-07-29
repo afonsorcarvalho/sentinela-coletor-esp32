@@ -209,7 +209,14 @@ Se o SD do coletor morrer antes do rollover, o `.parcial` copiado pelo Pi tem as
 
 ## 11. Fora da v1
 
-OTA, buzzer/LED, múltiplos barramentos RS-485, assinatura da config pelo servidor (endurecimento previsto em `diretrizes_projeto.md` §10.1), ack de alarme com assinatura eletrônica humana (trilha "tier regulado").
+OTA, LED, múltiplos barramentos RS-485, assinatura da config pelo servidor (endurecimento previsto em `diretrizes_projeto.md` §10.1), ack de alarme com assinatura eletrônica humana (trilha "tier regulado").
+
+> **O buzzer saiu desta lista em 2026-07-29.** Entrou na v1 por decisão do
+> Afonso: saída DO0 (OD0 do CH422G), com padrões distintos para alarme de
+> sensor e para falha de sistema, e política de silêncio por sensor vinda da
+> config. Ver
+> [o spec](../docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md).
+> O LED continua fora.
 
 ---
 
