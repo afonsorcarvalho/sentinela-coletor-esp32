@@ -30,6 +30,32 @@ Mordeu três vezes: PSRAM a 80 MHz, `FATFS_LFN_HEAP`, e a tabela de partições.
 Depois de mexer no `sdkconfig.defaults`, **apagar `sdkconfig.coletor` e reconstruir**,
 e confirmar o valor no ficheiro gerado — nunca no defaults.
 
+**Porque é que a tabela de partições mordeu tantas vezes (resolvido 2026-07-28):**
+o `board_build.partitions = partitions.csv` do `platformio.ini` preenche o
+`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` mas **não liga** o
+`CONFIG_PARTITION_TABLE_CUSTOM`. O nome certo estava lá, a tabela não estava
+seleccionada, e o IDF usava a `singleapp` de 1 MiB. Quem o fez funcionar ligou-o
+à mão por `menuconfig`, ou seja dentro do `sdkconfig.coletor` — que é
+*gitignored*, portanto a correcção desaparecia a cada máquina nova. Agora está
+no `sdkconfig.defaults`, versionada.
+
+### `pio run -t upload` grava no offset errado
+**Sintoma:** a placa arranca em ciclo com `E boot: No bootable app partitions in
+the partition table`.
+A tabela gerada está certa (`factory,app,factory,0x20000,4M`) e os flash args do
+próprio IDF dizem `0x20000`, mas o uploader do PlatformIO grava o `firmware.bin`
+em `0x10000`. Os dois sistemas de build discordam e ninguém avisa — o upload diz
+`Hash of data verified` na mesma, porque escreveu bem no sítio errado.
+
+Enquanto não se apurar, gravar a app à mão depois do build:
+```
+& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m esptool --chip esp32s3 \
+    --port COM9 --baud 921600 write_flash 0x20000 .pio\build\coletor\firmware.bin
+```
+(o `python` do sistema não tem o `esptool`; o do PlatformIO tem.)
+Conferir sempre o offset na linha `Wrote ... at 0x...` — é a única prova de que
+foi para a partição certa.
+
 ## Pendente
 
 ### Divida conhecida da UI

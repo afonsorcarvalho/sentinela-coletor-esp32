@@ -63,3 +63,15 @@ CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 # do projecto irmao (ver docs/HARDWARE.md).
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
+
+# Tabela de particoes: ESCOLHER a custom, e nao so dar-lhe o nome.
+# O `board_build.partitions = partitions.csv` do platformio.ini preenche o
+# CONFIG_PARTITION_TABLE_CUSTOM_FILENAME mas NAO liga o
+# CONFIG_PARTITION_TABLE_CUSTOM — fica "is not set" e o IDF usa a tabela
+# singleapp, que da 1 MiB a aplicacao. O firmware passou disso com o FatFs, e a
+# placa arranca em ciclo com "No bootable app partitions": o nome certo estava
+# la, so nao estava seleccionado.
+# Isto vivia no sdkconfig.coletor de quem o ligou a mao por menuconfig, e esse
+# ficheiro e gitignored — por isso a correccao desaparecia a cada maquina nova e
+# a armadilha "mordeu tres vezes". Aqui fica versionada.
+CONFIG_PARTITION_TABLE_CUSTOM=y
