@@ -85,4 +85,15 @@ void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
  */
 void ui_exio_sd_cs(int baixo);
 
+/*
+ * Saidas digitais isoladas DO0/DO1 (OC0/OC1 do CH422G, comando 0x23).
+ * `indice` 0 ou 1.
+ *
+ * Vive aqui pela mesma razao que o ui_exio_sd_cs: a UI e dona do CH422G porque
+ * e ela que o inicializa no arranque do painel, e o expansor tem de estar de pe
+ * antes de qualquer outra coisa. Esta e a porta estreita para quem so precisa de
+ * uma saida.
+ */
+void ui_saida_isolada(int indice, int ligado);
+
 void ui_mock_iniciar(void);

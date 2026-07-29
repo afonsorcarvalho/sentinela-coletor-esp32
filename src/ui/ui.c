@@ -46,6 +46,7 @@ static const char *TAG = "ui";
 #define CH422G_MODO 0x24
 #define CH422G_MODO_IO_OE 0x01 /* IO0..IO7 em modo saída */
 #define CH422G_SAIDA_IO 0x38
+#define CH422G_SAIDA_OD 0x23
 
 #define EXIO1_TP_RST 0x02
 #define EXIO2_LCD_BL 0x04
@@ -56,7 +57,8 @@ static const char *TAG = "ui";
 static uint8_t estado_exio = EXIO4_SD_CS;
 
 static i2c_master_bus_handle_t barramento;
-static i2c_master_dev_handle_t ch422g_modo, ch422g_io;
+static i2c_master_dev_handle_t ch422g_modo, ch422g_io, ch422g_od;
+static uint8_t estado_od;
 static esp_lcd_panel_handle_t painel;
 static esp_lcd_touch_handle_t toque;
 
@@ -99,6 +101,19 @@ void ui_exio_sd_cs(int baixo) {
     if (exio_mutex) xSemaphoreGive(exio_mutex);
 }
 
+void ui_saida_isolada(int indice, int ligado) {
+    if (!ch422g_od || indice < 0 || indice > 1) return;
+    uint8_t bit = (uint8_t)(1u << indice);
+    if (ligado) {
+        estado_od |= bit;
+    } else {
+        estado_od &= (uint8_t)~bit;
+    }
+    /* Sem ESP_ERROR_CHECK: uma falha de I2C aqui nao pode derrubar o aparelho.
+     * Um buzzer mudo e mau; um coletor em panico por causa do buzzer e pior. */
+    (void)i2c_master_transmit(ch422g_od, &estado_od, 1, 100);
+}
+
 static void adicionar_dispositivo(uint8_t endereco, i2c_master_dev_handle_t *saida) {
     i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -121,6 +136,7 @@ static void i2c_iniciar(void) {
     ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &barramento));
     adicionar_dispositivo(CH422G_MODO, &ch422g_modo);
     adicionar_dispositivo(CH422G_SAIDA_IO, &ch422g_io);
+    adicionar_dispositivo(CH422G_SAIDA_OD, &ch422g_od);
 }
 
 /* Reset do painel e do touch pelo expansor. O GT911 lê o pino INT durante a
