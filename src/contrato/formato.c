@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "contrato/formato.h"
+#include "contrato/fmt_num.h"
 #include "crypto/sha256.h"
 
 int formato_identificador_valido(const char *valor) {
@@ -49,4 +50,36 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
 
 void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
     sha256_hex(cabecalho_canonico, strlen(cabecalho_canonico), saida);
+}
+
+/* Encadeia o hash anterior com a linha (sem o campo hash) num unico SHA-256.
+ * Task 3 (formato_linha_alarme, formato_rodape) reusa este helper. */
+static void encadear(const char *hash_anterior, const char *linha_sem_hash,
+                     char saida[65]) {
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s%s", hash_anterior, linha_sem_hash);
+    sha256_hex(buf, strlen(buf), saida);
+}
+
+int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
+                          unsigned seq, const char *timestamp, const char *sensor_id,
+                          const char *area_id, const char *tipo_medida, double valor,
+                          const char *unidade, const char *protocolo_origem,
+                          const char *status_leitura, int cert_ver,
+                          double cal_ganho, double cal_offset, char novo_hash[65]) {
+    if (!formato_identificador_valido(sensor_id) ||
+        !formato_identificador_valido(area_id)) return -1;
+    char v[32], g[32], o[32];
+    fmt_valor(valor, v, sizeof v);
+    fmt_coef(cal_ganho, g, sizeof g);
+    fmt_coef(cal_offset, o, sizeof o);
+    char sem_hash[512];
+    int n = snprintf(sem_hash, sizeof sem_hash, "%u|%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%s",
+                     seq, timestamp, sensor_id, area_id, tipo_medida, v, unidade,
+                     protocolo_origem, status_leitura, cert_ver, g, o);
+    if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
+    encadear(hash_anterior, sem_hash, novo_hash);
+    n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
+    if (n < 0 || (size_t)n >= max) return -1;
+    return n;
 }

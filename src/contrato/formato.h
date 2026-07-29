@@ -28,4 +28,15 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                               const char *cliente_id, const char *site_id);
 void formato_hash_seed(const char *cabecalho_canonico, char saida[65]);
 
+/* Monta a linha de leitura sem o campo `sig` (assinatura fica para outra
+ * task) e encadeia o hash com o da linha anterior. Devolve o comprimento
+ * escrito, ou -1 se sensor_id/area_id forem invalidos (ver
+ * formato_identificador_valido). */
+int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
+                          unsigned seq, const char *timestamp, const char *sensor_id,
+                          const char *area_id, const char *tipo_medida, double valor,
+                          const char *unidade, const char *protocolo_origem,
+                          const char *status_leitura, int cert_ver,
+                          double cal_ganho, double cal_offset, char novo_hash[65]);
+
 #endif
