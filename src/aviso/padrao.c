@@ -26,6 +26,10 @@ static int sistema_em_falha;
  * daqui e nao do zero absoluto, para recomecar do inicio quando o sistema sai. */
 static uint32_t origem_sensor_ms;
 static int havia_som_de_sensor;
+/* O mesmo para o sistema, fixado na borda de entrada em falha. Sem isto o trio
+ * contava do zero absoluto e a entrada a meio de um ciclo cortava o primeiro
+ * bipe: a t=450 saia um chirp de 50 ms e depois 2,4 s de nada. */
+static uint32_t origem_sistema_ms;
 
 void aviso_limpar(void) {
     memset(sensores, 0, sizeof sensores);
@@ -33,11 +37,17 @@ void aviso_limpar(void) {
     sistema_em_falha = 0;
     origem_sensor_ms = 0;
     havia_som_de_sensor = 0;
+    origem_sistema_ms = 0;
 }
 
 static sensor_t *achar(const char *sensor_id) {
     for (size_t i = 0; i < n_sensores; i++) {
-        if (strcmp(sensores[i].sensor_id, sensor_id) == 0) return &sensores[i];
+        /* Compara so o que cabe: o snprintf guarda AVISO_ID-1 caracteres, e um
+         * strcmp completo nunca casaria com a propria entrada truncada — cada
+         * chamada criava mais uma ate encher a tabela. Ver AVISO_ID. */
+        if (strncmp(sensores[i].sensor_id, sensor_id, AVISO_ID - 1) == 0) {
+            return &sensores[i];
+        }
     }
     return NULL;
 }
@@ -53,7 +63,11 @@ static sensor_t *achar_ou_criar(const char *sensor_id) {
     return s;
 }
 
-void aviso_sistema(int em_falha) { sistema_em_falha = em_falha ? 1 : 0; }
+void aviso_sistema(int em_falha, uint32_t agora_ms) {
+    int novo = em_falha ? 1 : 0;
+    if (novo && !sistema_em_falha) origem_sistema_ms = agora_ms;
+    sistema_em_falha = novo;
+}
 
 int aviso_sistema_activo(void) { return sistema_em_falha; }
 
@@ -63,8 +77,7 @@ void aviso_definir_politica(const char *sensor_id, aviso_politica_t politica) {
     if (s) s->politica = politica;
 }
 
-void aviso_sensor(const char *sensor_id, int em_alarme, uint32_t agora_ms) {
-    (void)agora_ms;
+void aviso_sensor(const char *sensor_id, int em_alarme) {
     if (!sensor_id || !*sensor_id) return;
     sensor_t *s = achar_ou_criar(sensor_id);
     if (!s) return;
@@ -91,11 +104,18 @@ void aviso_silenciar(uint32_t agora_ms) {
          * de ir confirmar um invariante noutra funcao para perceber que ela nao
          * silencia o que nao esta a tocar. */
         if (!s->em_alarme) continue;
+        /* So a B tem prazo. A C fica com 0 — "sem prazo" — e espera pela borda
+         * de subida seguinte, que e onde o aviso_sensor limpa isto.
+         * Um prazo que caia exactamente em 0 vira 1: o 0 e o sentinela de "sem
+         * prazo" e um B que aterrasse la comportava-se como C. */
+        if (s->politica == AVISO_SILENCIO_REARMA) {
+            uint32_t ate = agora_ms + AVISO_REARME_MS;
+            s->silencio_ate_ms = ate ? ate : 1U;
+        } else {
+            s->silencio_ate_ms = 0;
+        }
+        /* O prazo e publicado ANTES do flag, de proposito — ver o cabecalho. */
         s->silenciado = 1;
-        /* So a B tem prazo. A C fica silenciada ate a borda de subida seguinte,
-         * que e onde o aviso_sensor limpa isto. */
-        s->silencio_ate_ms =
-            (s->politica == AVISO_SILENCIO_REARMA) ? agora_ms + AVISO_REARME_MS : 0;
     }
 }
 
@@ -105,7 +125,12 @@ static int algum_sensor_a_tocar(uint32_t agora_ms) {
     for (size_t i = 0; i < n_sensores; i++) {
         sensor_t *s = &sensores[i];
         if (!s->em_alarme) continue;
+        /* O prazo 0 e "sem prazo", nao "prazo vencido ha 49 dias": um sensor
+         * silenciado sob a politica C que o T11 passe depois para B tem de
+         * continuar calado ate sair do alarme, nao voltar a tocar no tick a
+         * seguir a troca. */
         if (s->silenciado && s->politica == AVISO_SILENCIO_REARMA &&
+            s->silencio_ate_ms != 0 &&
             (int32_t)(agora_ms - s->silencio_ate_ms) >= 0) {
             /* Prazo cumprido: rearma. A subtraccao com sinal trata a volta do
              * relogio; comparar `agora >= ate` directamente falharia na volta. */
@@ -121,7 +146,7 @@ int aviso_buzzer_ligado(uint32_t agora_ms) {
         /* O sistema tem prioridade e o padrao do sensor perde a origem: quando o
          * sistema sair, o sensor recomeca do inicio do ciclo. */
         havia_som_de_sensor = 0;
-        uint32_t t = agora_ms % SIS_CICLO_MS;
+        uint32_t t = (agora_ms - origem_sistema_ms) % SIS_CICLO_MS;
         if (t >= SIS_PULSOS * 2U * SIS_PULSO_MS) return 0;
         /* Dentro do trio: liga nos pulsos pares, desliga nos impares. */
         return ((t / SIS_PULSO_MS) % 2U) == 0U;
