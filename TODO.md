@@ -80,12 +80,22 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
 - [ ] **QR e fingerprint da chave publica sao de exemplo.** `PEM_EXEMPLO` /
   `FINGERPRINT_EXEMPLO` em `ui_config.c`, marcados como exemplo no ecra e no codigo.
   Trocar pela pubkey real quando o assinador (T7) existir.
-- [ ] **Direccao da violacao tem duas fontes.** O tile deduz `ACIMA`/`ABAIXO` dos limites
-  (`ui_dashboard.c`), enquanto o cartao da coluna usa a string que o chamador passou
-  (`ui_alarme_mostrar`). Apanhado na captura `t5-esteira-1.png`, onde os dois discordam.
-  Ali era artefacto do teste (alarmes forcados com valores dentro da faixa), mas com o
-  detector real da T4 do plano do firmware passam a poder discordar a serio. Unificar
-  quando o detector existir — e ele quem sabe a direccao.
+- [x] ~~**Direccao da violacao tem duas fontes.**~~ Fechada pela T9/T4: o
+  `coleta.c` passa `s_estado[i].tipo_evento` do detector ao `ui_alarme_mostrar`,
+  com o comentario a dizer porque — "a direccao vem do detector, nunca dos
+  limites: e ele que viu a sequencia".
+- [ ] **`ui_mock.c` deixou de ser chamado, mas continua a compilar.** O
+  `main.c` chama `coleta_iniciar()` e ja nao `ui_mock_iniciar()`, portanto o
+  gerador falso — incluindo o `semear_historico()` dos 60 episodios — e codigo
+  orfao. **Nao apagar**: e o unico caminho para exercitar as telas sem barramento
+  nem cartao, e foi assim que os quatro estados do historico foram verificados.
+  Continua a ser compilado, portanto uma mudanca de assinatura parte o build em
+  vez de apodrecer em silencio — que e a parte que importa. Decidir se fica atras
+  de um flag de build ou se se assume como ferramenta de bancada.
+- [ ] **`ui_historico_reconhecer` nao tem chamador nenhum.** E o unico ponto de
+  entrada que pega a trava por quem chama; o caminho travado nunca correu. Fica
+  assim ate haver quem reconheca — o que arrasta a questao de quem assina, que o
+  design poe no tier regulado.
 
 ### Host / native (sem hardware)
 - [ ] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia
