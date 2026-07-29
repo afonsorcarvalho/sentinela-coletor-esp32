@@ -207,6 +207,28 @@ foi para a partição certa.
 
 ## Feito
 
+- 2026-07-29 — **Aviso de cartao ausente e buzzer no DO0**
+  ([spec](docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md),
+  [plano](docs/superpowers/plans/2026-07-29-aviso-sd-e-buzzer.md)).
+  Deteccao do cartao nos dois sentidos (`armazenamento_reavaliar`: CMD13 para a
+  saida, tentativa de montagem para a entrada — nao ha pino de deteccao nesta
+  placa); faixa vermelha na `lv_layer_top()`, que e o que a faz sobreviver as
+  telas cheias; a barra e o diagnostico deixam de mostrar `0 MB` para cartao
+  ausente, que se lia como cartao CHEIO — o problema oposto; buzzer no DO0 com
+  padroes distintos por ritmo, silencio por politica do sensor (B/C, default B,
+  vem do Odoo com a T11), e o alarme de sistema que nao se cala.
+  Modulo puro `aviso/padrao.c` com **77 testes de host**, todos verificados por
+  mutacao da implementacao.
+  **Confirmado no hardware pelo Afonso:** cartao fora -> mensagem aparece;
+  cartao dentro -> mensagem sai; buzzer com a polaridade corrigida.
+  **O que so a medicao apanhou:** o ciclo de coleta NAO corre a 1 Hz (com o
+  RS-485 mudo cada leitura espera o timeout), portanto a sonda de "5 ciclos"
+  dava perto de 30 s — passou a contar microssegundos; o trio ocupa 500 ms e nao
+  600, porque tres bipes tem dois intervalos; e a saida e open-drain, portanto o
+  nivel estava invertido e o buzzer fazia "tres bipes de silencio".
+  **Fora de escopo, registado:** marcar a telemetria como "sem lastro" sem
+  cartao (T10) e o `politica_silencio` vindo do Odoo (T11).
+
 - 2026-07-28 — **Botao "Zerar CRC" no diagnostico.** Pedido do Afonso: poder
   avaliar uma intervencao no barramento sem os erros de ontem por cima.
   **E uma linha de base, nao um reset.** O contador nao e da UI — chega no
