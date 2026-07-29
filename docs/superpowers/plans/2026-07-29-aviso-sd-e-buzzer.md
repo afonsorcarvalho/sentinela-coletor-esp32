@@ -716,6 +716,14 @@ git commit -m "feat(ui): banner that survives the full-screen views"
 
 **Files:** Modify `src/ui/ui_alarmes.c`
 
+**ATENCAO — contrato de tarefas.** O `aviso_silenciar` vai ser chamado da tarefa
+do LVGL, enquanto o `aviso_sensor` corre na tarefa de coleta e o
+`aviso_buzzer_ligado` na do buzzer. Sao tres tarefas em dois nucleos sem trava.
+O modulo ja ordena as escritas para que uma leitura parcial nao perca o pedido
+(ver o contrato no `padrao.h`), mas **ler esse contrato antes de mexer aqui** —
+foi escrito depois de a revisao mostrar uma interleaving concreta que engolia o
+toque em vez de o atrasar.
+
 - [ ] **Step 1: O botao**
 
 Em `src/ui/ui_alarmes.c`, acrescentar o include no topo:
@@ -981,7 +989,7 @@ E dentro do ciclo, junto ao bloco que ja usa `ciclos % 30`:
                 /* So na transicao. */
                 int sem_cartao = !armazenamento_montado();
                 ui_aviso_sem_cartao(sem_cartao);
-                aviso_sistema(sem_cartao);
+                aviso_sistema(sem_cartao, (uint32_t)(esp_timer_get_time() / 1000));
             }
         }
 ```
@@ -999,12 +1007,10 @@ acrescentar a chamada gemea ao aviso:
 ```c
             if (s_estado[i].em_alarme) {
                 /* ... o ui_alarme_mostrar que ja la esta ... */
-                aviso_sensor(s_canais[i].sensor_id, 1,
-                             (uint32_t)(esp_timer_get_time() / 1000));
+                aviso_sensor(s_canais[i].sensor_id, 1);
             } else {
                 /* ... o ui_alarme_esconder que ja la esta ... */
-                aviso_sensor(s_canais[i].sensor_id, 0,
-                             (uint32_t)(esp_timer_get_time() / 1000));
+                aviso_sensor(s_canais[i].sensor_id, 0);
             }
 ```
 
