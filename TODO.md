@@ -141,7 +141,7 @@ foi para a partição certa.
   design poe no tier regulado.
 
 ### Host / native (sem hardware)
-- [ ] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia
+- [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `c9394d5`
 - [ ] T2 — `fmt_num` + linha de leitura
 - [ ] T3 — Linha de alarme + rodapé
 - [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
@@ -206,6 +206,24 @@ foi para a partição certa.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T1 — SHA-256, base64 e cabecalho canonico** (ramo
+  `feat/contrato-arquivo-assinado`, `c9394d5`). SHA-256 vendorizado de
+  `B-Con/crypto-algorithms` (dominio publico) com `sha256_hex`; base64 escrito a
+  mao (`base64_encode`/`base64_decode`, alfabeto padrao com `=`); `formato.c`
+  produz o cabecalho canonico e a seed da cadeia (`formato_hash_seed`)
+  byte-a-byte iguais ao `contrato/formato.py` de referencia — fixtures do teste
+  geradas correndo o Python real, nao inventadas.
+  **8 testes de host** (`test_formato`), 4 do cabecalho/seed do plano + 4 de
+  base64 que o plano nao pedia (round-trip e vetores RFC 4648): um par
+  encode/decode sem teste e exactamente o que apodrece ate a T7 (assinaturas)
+  precisar dele.
+  **Verificado por mutacao:** byte alterado no cabecalho, byte alterado na
+  tabela de constantes do SHA-256, alfabeto do base64 trocado, verificacao de
+  `|` removida, e ramo "alarmes" forcado a incluir `dia_anterior_hash_final` —
+  as cinco mutacoes derrubaram o teste esperado e nenhuma outra.
+  Nao implementado (fora de escopo desta task): `fmt_num`, linha de leitura,
+  linha de alarme, rodape — ficam para T2/T3.
 
 - 2026-07-29 — **Aviso de cartao ausente e buzzer no DO0**
   ([spec](docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md),
