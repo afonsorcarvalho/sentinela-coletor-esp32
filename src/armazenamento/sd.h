@@ -18,6 +18,22 @@ int armazenamento_montar_sd(void);
 
 int armazenamento_montado(void);
 
+/*
+ * Sonda o cartao e actualiza o estado. Chamar de 5 em 5 s, nao mais: o CS vive
+ * atras do expansor I2C, portanto cada transaccao SPI carrega latencia de I2C.
+ *
+ * Devolve 1 se o estado MUDOU nesta chamada — quem chama so mexe na UI e no
+ * buzzer na transicao, nao a cada sonda.
+ *
+ * BLOQUEIA o chamador. Com cartao presente e um CMD13, microssegundos. SEM
+ * cartao percorre a escada de frequencias inteira da montagem, com dois
+ * vTaskDelay(20 ms) por degrau — da ordem da centena de milissegundos. Nao
+ * chamar do contexto do LVGL nem de qualquer callback com prazo; quer tarefa
+ * propria. E nao chamar em paralelo com armazenamento_anexar_linha: partilham o
+ * mesmo SPI e o mesmo expansor, e nada aqui serializa isso.
+ */
+int armazenamento_reavaliar(void);
+
 /* Espaco do volume. Devolve 0 em sucesso; nao mexe nas saidas em erro. */
 int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb);
 
