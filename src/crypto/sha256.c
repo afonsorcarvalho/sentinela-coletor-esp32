@@ -134,18 +134,22 @@ void sha256_final(sha256_ctx_t *ctx, sha256_byte_t hash[SHA256_BLOCK_SIZE]) {
     }
 }
 
-void sha256_hex(const char *dado, size_t n, char saida[65]) {
+void sha256_hex_ctx(sha256_ctx_t *ctx, char saida[65]) {
     static const char alfabeto[] = "0123456789abcdef";
-    sha256_ctx_t ctx;
     sha256_byte_t hash[SHA256_BLOCK_SIZE];
 
-    sha256_init(&ctx);
-    sha256_update(&ctx, (const sha256_byte_t *)dado, n);
-    sha256_final(&ctx, hash);
+    sha256_final(ctx, hash);
 
     for (size_t i = 0; i < SHA256_BLOCK_SIZE; i++) {
         saida[i * 2] = alfabeto[hash[i] >> 4];
         saida[i * 2 + 1] = alfabeto[hash[i] & 0x0f];
     }
     saida[64] = '\0';
+}
+
+void sha256_hex(const char *dado, size_t n, char saida[65]) {
+    sha256_ctx_t ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, (const sha256_byte_t *)dado, n);
+    sha256_hex_ctx(&ctx, saida);
 }

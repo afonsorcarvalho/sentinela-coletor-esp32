@@ -28,4 +28,10 @@ void sha256_final(sha256_ctx_t *ctx, sha256_byte_t hash[SHA256_BLOCK_SIZE]);
  * 64 caracteres + terminador nulo, em `saida`. */
 void sha256_hex(const char *dado, size_t n, char saida[65]);
 
+/* Como sha256_hex, mas fecha um ctx ja alimentado por varias chamadas a
+ * sha256_update — para quem hasheia pedacos nao contiguos (ex.: encadear() em
+ * contrato/formato.c, que hasheia hash_anterior + linha sem os concatenar
+ * num buffer primeiro). */
+void sha256_hex_ctx(sha256_ctx_t *ctx, char saida[65]);
+
 #endif /* CRYPTO_SHA256_H */

@@ -63,12 +63,10 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
 static void encadear(const char *hash_anterior, const char *linha_sem_hash,
                      char saida[65]) {
     sha256_ctx_t c;
-    unsigned char h[32];
     sha256_init(&c);
     sha256_update(&c, (const sha256_byte_t *)hash_anterior, strlen(hash_anterior));
     sha256_update(&c, (const sha256_byte_t *)linha_sem_hash, strlen(linha_sem_hash));
-    sha256_final(&c, h);
-    for (int i = 0; i < 32; i++) snprintf(saida + i * 2, 3, "%02x", h[i]);
+    sha256_hex_ctx(&c, saida);
 }
 
 int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,

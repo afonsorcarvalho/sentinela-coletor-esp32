@@ -77,4 +77,11 @@ CONFIG_FATFS_MAX_LFN=255
 CONFIG_PARTITION_TABLE_CUSTOM=y
 
 # %.4f e CONTRATO (src/contrato/fmt_num.c). O nano format muda os bytes emitidos.
+# So protege um CHECKOUT NOVO: uma vez que `sdkconfig.coletor` exista (e e
+# gitignored — armadilha 4, docs/ARMADILHAS-ESP32-LVGL.md#4), ele persiste e
+# ESTA LINHA E IGNORADA. Nesta maquina nao muda nada agora porque
+# `sdkconfig.coletor:1887` ja concorda ("# CONFIG_NEWLIB_NANO_FORMAT is not
+# set"); a linha so evita que uma actualizacao do IDF a troque em silencio
+# num `sdkconfig.coletor` novo. Verificar de facto exige hardware — ver
+# TODO.md.
 CONFIG_NEWLIB_NANO_FORMAT=n

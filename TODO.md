@@ -74,6 +74,21 @@ foi para a partição certa.
   traz `limite_min_vigente`/`limite_max_vigente` vindos de config do Odoo, bem
   menos limitados. Devolver `int` de `fmt_valor`/`fmt_coef` e a forma certa,
   mas muda uma assinatura dada pelo plano — decisao de escopo da T3, nao desta.
+- [ ] **Confirmar `CONFIG_NEWLIB_NANO_FORMAT=n` no `sdkconfig.coletor` GERADO,
+  no proximo acesso ao hardware.** A linha foi adicionada ao
+  `sdkconfig.defaults`, mas essa maquina ja tinha um `sdkconfig.coletor`
+  (gitignored, persiste — armadilha 4) que por acaso ja concordava. Isso prova
+  o estado actual, nao que a linha nova "pega" nalguma maquina futura. Prova
+  real: `rm sdkconfig.coletor && pio run -e coletor` e grep no
+  `.pio/build/coletor/config/sdkconfig.h` regenerado.
+- [ ] **`fmt_valor`/`fmt_coef` com `max == 0`: guarda so verificada por ASan,
+  nao pelos testes de host.** Sem o `if (max == 0) return;`, o defeito e uma
+  LEITURA fora dos limites dentro do `strchr` — nao produz um valor errado
+  para comparar, so um comportamento indefinido que o Unity nao apanha
+  (confirmado: apagar a guarda deixa a suite toda verde, 13/13). Nao
+  acrescentar um teste de fachada aqui — a prova que existe e o ASan
+  (`gcc -fsanitize=address`), relatada na revisao da T2. Nao apagar a guarda
+  achando que "nada a testa".
 
 ### Apanhado ao medir o buzzer (2026-07-29)
 - [ ] **O batimento de status MQTT conta ciclos, nao tempo.** `coleta.c` publica

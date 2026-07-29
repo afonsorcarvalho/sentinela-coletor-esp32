@@ -78,9 +78,9 @@ void test_fmt_valor_quatro_casas_significativas_nao_apara(void) {
 }
 
 /* %.4f arredonda 0.00005 para "0.0001" (o double de 0.00005 e ligeiramente
- * maior que o decimal exato — em printf("%.25f", 0.00005) aparece
- * "0.0000500000000000000023961", o excesso so surge na 22a casa; %.20f nao
- * mostra nada). 2.00004 arredonda para "2.0000" -> aparado "2.0". 1.9999 fica
+ * maior que o decimal exato — em printf("%.21f", 0.00005) ja aparece
+ * "0.000050000000000000002", o excesso surge na 21a casa; %.20f nao mostra
+ * nada). 2.00004 arredonda para "2.0000" -> aparado "2.0". 1.9999 fica
  * exato. Python str() mostraria "5e-05", "2.00004" e "1.9999" — diverge em
  * DOIS dos tres (0.00005 e 2.00004: o proprio valor emitido muda, nao so a
  * notacao — ver fmt_num.c); 1.9999 e byte-identico nas duas linguagens.
@@ -109,11 +109,19 @@ void test_fmt_valor_buffer_curto_trunca_sem_overflow(void) {
 
 /* Ramo `!ponto` de fmt_num.c: nenhum outro teste o alcanca, porque todo
  * valor finito com "%.4f" tem um ponto (ate um buffer de max=4 ainda produz
- * "19."). +infinito e o caso simples que nao tem ponto nenhum. */
+ * "19."). +infinito e o caso simples que nao tem ponto nenhum — mas
+ * "inf"/"-inf"/"nan" nao matam a mutacao de apagar o `if (!ponto) return;`,
+ * porque 'f'/'n' nao e '0' e o loop de apara sai logo na primeira iteracao.
+ * 5.9e31 e o caso que mata: em v[32] o "%.4f" desse valor nao cabe com ponto
+ * nenhum (fica truncado em digitos inteiros), e sem o guard o loop de apara
+ * trata o ultimo caracter como se estivesse a aparar zeros de sobra e come
+ * um digito real — divide o valor por 10 em silencio. */
 void test_fmt_valor_infinito_nao_tem_ponto(void) {
     char b[32];
     fmt_valor(1.0 / 0.0, b, sizeof b);
     TEST_ASSERT_EQUAL_STRING("inf", b);
+    fmt_valor(5.9e31, b, sizeof b);
+    TEST_ASSERT_EQUAL_STRING("5900000000000000370646765587660", b);
 }
 
 /* Nenhum teste acima passa sensor_id/area_id invalido por formato_linha_leitura
@@ -163,6 +171,24 @@ void test_linha_leitura_com_saida_curta_nao_escreve_hash(void) {
     TEST_ASSERT_EQUAL_CHAR('X', linha[0]);
 }
 
+/* A fronteira exacta do `+ 66`: 167 chars + NUL = 168 bytes. Um +65 no lugar
+ * do +66 passa em todo o resto da suite — o snprintf final corta um hex e o
+ * retorno mente sobre o comprimento. Sem este teste, essa constante nao esta
+ * verificada por nada. */
+void test_linha_leitura_fronteira_exacta_do_buffer(void) {
+    char justo[168], curto[167], hash[65];
+    int n = formato_linha_leitura(justo, sizeof justo, SEED, 1,
+        "2026-07-27T08:00:00-03:00", "SNR-EXP-TEMP-01", "AREA-EXPURGO",
+        "temperatura", 19.8, "C", "4-20ma", "ok", 3, 0.9650, -0.1200, hash);
+    TEST_ASSERT_EQUAL_INT(167, n);
+    TEST_ASSERT_EQUAL_size_t((size_t)n, strlen(justo));   /* nada truncado */
+    memset(hash, 'X', sizeof hash);
+    TEST_ASSERT_EQUAL_INT(-1, formato_linha_leitura(curto, sizeof curto, SEED, 1,
+        "2026-07-27T08:00:00-03:00", "SNR-EXP-TEMP-01", "AREA-EXPURGO",
+        "temperatura", 19.8, "C", "4-20ma", "ok", 3, 0.9650, -0.1200, hash));
+    TEST_ASSERT_EQUAL_CHAR('X', hash[0]);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_fmt_valor_apara_zeros_mantendo_uma_casa);
@@ -178,5 +204,6 @@ int main(void) {
     RUN_TEST(test_linha_leitura_rejeita_sensor_id_com_pipe);
     RUN_TEST(test_linha_leitura_rejeita_area_id_com_pipe);
     RUN_TEST(test_linha_leitura_com_saida_curta_nao_escreve_hash);
+    RUN_TEST(test_linha_leitura_fronteira_exacta_do_buffer);
     return UNITY_END();
 }
