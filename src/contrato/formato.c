@@ -1,0 +1,160 @@
+#include <stdio.h>
+#include <string.h>
+#include "contrato/formato.h"
+#include "contrato/fmt_num.h"
+#include "crypto/sha256.h"
+
+int formato_identificador_valido(const char *valor) {
+    for (const char *p = valor; *p; p++) {
+        if (*p == '|' || *p == '\n' || *p == '\r') return 0;
+    }
+    return 1;
+}
+
+int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
+                             const char *coletor_id, const char *hub_id,
+                             const char *fingerprint, const char *data_referencia,
+                             const char *timezone_offset, const char *firmware_version,
+                             const char *cliente_id, const char *site_id) {
+    /* So estes 4 campos sao validados. `fingerprint`, `data_referencia`,
+     * `timezone_offset`, `firmware_version` e `tipo_arquivo` entram sem
+     * verificacao — um '\n' em qualquer um deles forja uma linha extra no
+     * cabecalho (ex.: fingerprint = "9F\n# cliente_id: OUTRO" duplica o
+     * cliente_id). E a mesma assimetria do contrato/formato.py de referencia;
+     * nao alargar isto aqui sem alargar la, senao os dois lados divergem byte
+     * a byte. */
+    const char *ids[] = {coletor_id, hub_id, cliente_id, site_id};
+    for (size_t i = 0; i < 4; i++) {
+        if (!formato_identificador_valido(ids[i])) return -1;
+    }
+    int eh_leituras = strcmp(tipo_arquivo, "leituras") == 0;
+    int n = snprintf(saida, max,
+        "# schema_version: 3\n"
+        "# tipo_arquivo: %s\n"
+        "# cliente_id: %s\n"
+        "# site_id: %s\n"
+        "# coletor_id: %s\n"
+        "# hub_id: %s\n"
+        "# coletor_pubkey_fingerprint: %s\n"
+        "# data_referencia: %s\n"
+        "# timezone_offset: %s\n"
+        "# firmware_version: %s\n"
+        "# colunas: %s\n%s",
+        tipo_arquivo, cliente_id, site_id, coletor_id, hub_id, fingerprint,
+        data_referencia, timezone_offset, firmware_version,
+        eh_leituras ? COLUNAS_LEITURAS : COLUNAS_ALARMES,
+        eh_leituras ? "# dia_anterior_hash_final: N/A\n" : "");
+    if (n < 0 || (size_t)n >= max) return -1;
+    return n;
+}
+
+void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
+    sha256_hex(cabecalho_canonico, strlen(cabecalho_canonico), saida);
+}
+
+/* Encadeia o hash anterior com a linha (sem o campo hash) num unico SHA-256.
+ * Chamado so por `selar`, abaixo — formato_rodape nao encadeia nada, o
+ * hash_final que ele imprime e o novo_hash da ultima linha.
+ * Stream direto para sha256_update — sem buffer intermedio — porque um
+ * buffer fixo (ex.: 1024 bytes) so e seguro enquanto nenhuma chamada
+ * ultrapassar esse tamanho, um invariante que nao fica escrito em lado
+ * nenhum e que uma terceira chamada poderia furar em silencio: o snprintf
+ * trunca sem avisar, produzindo um hash bem formado mas sobre texto
+ * incompleto. */
+static void encadear(const char *hash_anterior, const char *linha_sem_hash,
+                     char saida[65]) {
+    sha256_ctx_t c;
+    sha256_init(&c);
+    sha256_update(&c, (const sha256_byte_t *)hash_anterior, strlen(hash_anterior));
+    sha256_update(&c, (const sha256_byte_t *)linha_sem_hash, strlen(linha_sem_hash));
+    sha256_hex_ctx(&c, saida);
+}
+
+/* Fecha a linha: confere que `saida` cabe ANTES de escrever novo_hash. Se
+ * saida for curto demais, o chamador que ignorar o -1 nao pode herdar um
+ * hash valido para uma linha que nunca foi escrita — desincronizaria a
+ * cadeia. Partilhado por formato_linha_leitura e formato_linha_alarme: os
+ * formatos de campo (que SAO o contrato) ficam em cada funcao, so o
+ * controlo de fluxo do fecho vem para aqui. Existia em duplicado ate esta
+ * revisao — o plano da Task 3 reintroduziu a ordem "encadear antes de medir
+ * saida" que a revisao da Task 2 ja tinha corrigido, e teve de ser apanhado
+ * a mao outra vez. Um `+66` so, em vez de dois. */
+static int selar(char *saida, size_t max, const char *hash_anterior,
+                 const char *sem_hash, char novo_hash[65]) {
+    size_t n = strlen(sem_hash);
+    if (n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
+    encadear(hash_anterior, sem_hash, novo_hash);
+    return snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
+}
+
+int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
+                          unsigned seq, const char *timestamp, const char *sensor_id,
+                          const char *area_id, const char *tipo_medida, double valor,
+                          const char *unidade, const char *protocolo_origem,
+                          const char *status_leitura, int cert_ver,
+                          double cal_ganho, double cal_offset, char novo_hash[65]) {
+    /* So sensor_id e area_id sao validados. `timestamp`, `tipo_medida`,
+     * `unidade`, `protocolo_origem` e `status_leitura` entram sem
+     * verificacao — um '\n' em qualquer um deles forja uma linha extra
+     * (ex.: tipo_medida = "temp\n9|FORJADA" emite um registo inteiro novo).
+     * Essa e a mesma assimetria de formato_montar_cabecalho (Task 1) e do
+     * contrato/formato.py de referencia; nao alargar isto aqui sem alargar
+     * la. Os campos nao verificados vem de config empurrada pelo Odoo, nao
+     * do ADC — mas o risco e real, nao teorico. */
+    if (!formato_identificador_valido(sensor_id) ||
+        !formato_identificador_valido(area_id)) return -1;
+    char v[32], g[32], o[32];
+    fmt_valor(valor, v, sizeof v);
+    fmt_coef(cal_ganho, g, sizeof g);
+    fmt_coef(cal_offset, o, sizeof o);
+    char sem_hash[512];
+    int n = snprintf(sem_hash, sizeof sem_hash, "%u|%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%s",
+                     seq, timestamp, sensor_id, area_id, tipo_medida, v, unidade,
+                     protocolo_origem, status_leitura, cert_ver, g, o);
+    if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
+    return selar(saida, max, hash_anterior, sem_hash, novo_hash);
+}
+
+int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
+                         unsigned seq, const char *timestamp, const char *sensor_id,
+                         const char *area_id, const char *tipo_medida,
+                         const char *tipo_evento, const char *tipo_violacao,
+                         double valor, int tem_min, double limite_min,
+                         int tem_max, double limite_max, char novo_hash[65]) {
+    /* So sensor_id e area_id sao validados — mesma assimetria de
+     * formato_linha_leitura e do contrato/formato.py: `timestamp`,
+     * `tipo_medida`, `tipo_evento` e `tipo_violacao` entram sem verificacao.
+     * Nao alargar isto aqui sem alargar la. */
+    if (!formato_identificador_valido(sensor_id) ||
+        !formato_identificador_valido(area_id)) return -1;
+    char v[32], lmin[32], lmax[32];
+    fmt_valor(valor, v, sizeof v);
+    if (tem_min) fmt_valor(limite_min, lmin, sizeof lmin);
+    else snprintf(lmin, sizeof lmin, "%s", "\xE2\x80\x94");
+    if (tem_max) fmt_valor(limite_max, lmax, sizeof lmax);
+    else snprintf(lmax, sizeof lmax, "%s", "\xE2\x80\x94");
+    char sem_hash[512];
+    int n = snprintf(sem_hash, sizeof sem_hash, "%u|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+                     seq, timestamp, sensor_id, area_id, tipo_medida, tipo_evento,
+                     tipo_violacao, v, lmin, lmax);
+    if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
+    return selar(saida, max, hash_anterior, sem_hash, novo_hash);
+}
+
+int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
+                   const char *assinatura_b64, const char *campo_total) {
+    /* Nenhum dos tres campos e validado — ao contrario das duas funcoes de
+     * linha, aqui isso e seguro porque na pratica os tres sao gerados pelo
+     * proprio firmware, nao digitados: `hash_final` vem de sha256_hex (hex
+     * puro), `assinatura_b64` vem de base64_encode (alfabeto sem '|' nem
+     * '\n') e `campo_total` e sempre um dos dois literais de formato.h
+     * ("total_linhas"/"total_eventos", na declaracao desta funcao). Confirmado
+     * ao forcar a mao: formato_rodape(..., "abc", "S", "total\n# hash_final:
+     * FORJADO") emite uma linha "# hash_final:" forjada antes da real, e uma
+     * quebra de linha na assinatura parte o rodape em dois — por isso nao
+     * alargar esta funcao para aceitar texto de fora sem validar. */
+    int n = snprintf(saida, max, "# %s: %u\n# hash_final: %s\n# assinatura: %s\n",
+                     campo_total, total, hash_final, assinatura_b64);
+    if (n < 0 || (size_t)n >= max) return -1;
+    return n;
+}

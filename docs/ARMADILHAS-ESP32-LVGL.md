@@ -29,6 +29,7 @@ Ambiente onde foram encontradas: Windows 10, PlatformIO Core 6.1.19, pioarduino
 | Teste de host não linka: função "não definida" mas o `.c` existe | [12](#12) |
 | Abrir a porta série reinicia a placa | [13](#13) |
 | Transferência binária pelo serial chega corrompida a meio | [14](#14) |
+| Novo subdiretório em `src/`; o alvo ESP-IDF deixa de compilar, mas `pio test -e native` continua verde | [15](#15) |
 
 ---
 
@@ -463,6 +464,46 @@ tempo a um log já a meio da escrita para acabar antes do cabeçalho sair.
 
 **Medido nesta placa:** 768 000 bytes em 1,10–1,19 s (~670 KB/s) em Windows 10,
 18 capturas seguidas, CRC certo nas 18.
+
+---
+
+<a id="15"></a>
+## 15. Novo `src/` de topo tapa um header do ESP-IDF, e só o alvo vê
+
+**Sintoma:** `pio test -e native` fica todo verde — 117/117, sem avisos — e três
+rondas de revisão passam por cima disto, mas `pio run -e coletor` falha a
+compilar `sae.c` do `wpa_supplicant` com `did you mean 'sha256_hex'`.
+
+**Causa:** `-Isrc` vivia em `[env]`, a secção que o PlatformIO herda para
+**todas** as environments, incluindo `[env:coletor]` (`framework = espidf`).
+Isso põe `-Isrc` na linha de comando de toda unidade de compilação do
+ESP-IDF, não só das nossas. `src/crypto/sha256.h` (novo neste lote) e
+`wpa_supplicant`'s `crypto/sha256.h` têm o mesmo caminho relativo
+(`crypto/sha256.h`) — com `-Isrc` à frente do include path do próprio
+componente, o nosso ganha, e os 23 ficheiros do `wpa_supplicant` que esperam
+a API deles (`sha256_prf`, `sha256_vector`, ...) recebem a nossa em vez
+disso.
+
+**Por que o host suite não vê isto:** `env:native` não usa o ESP-IDF — não
+há `wpa_supplicant` no host, não há colisão para ver. O contrato que os
+testes de host verificam (bytes do ficheiro assinado) é ortogonal ao
+include path do alvo. Um módulo puro novo em `src/` pode ser
+byte-perfeito contra o Python de referência e ainda assim partir o único
+build que importa gravar na placa.
+
+**Correcção:** `-Isrc` só em `[env:native]`, nunca em `[env]`. O alvo já
+recebe `src/` pelo `INCLUDE_DIRS "."` do `src/CMakeLists.txt` — não precisa
+da flag do PlatformIO.
+```ini
+[env]
+build_flags = -std=gnu11        ; sem -Isrc aqui
+
+[env:native]
+build_flags = ${env.build_flags} -Isrc -DUNITY_INCLUDE_DOUBLE
+```
+
+**Daqui para a frente:** `pio run -e coletor` é gate de merge sempre que um
+lote acrescenta um subdiretório de topo novo em `src/` — ver `TODO.md`.
 
 ---
 

@@ -58,6 +58,56 @@ foi para a partição certa.
 
 ## Pendente
 
+### Apanhado na revisao final do lote T1-T3 (2026-07-29)
+- [ ] **`pio run -e coletor` tem de ser gate de merge para qualquer lote que
+  acrescente um subdiretorio de topo em `src/`.** Tres rondas de revisao por
+  task passaram com o build do alvo PARTIDO, porque nenhuma delas alguma vez
+  construiu o alvo — so `pio test -e native`, que nao pode ver uma colisao
+  que so existe no include path do ESP-IDF. Falha concreta encontrada: o
+  `-Isrc` vivia em `[env]`, portanto ia para a linha de comando de TODAS as
+  unidades de compilacao do ESP-IDF, e `src/crypto/sha256.h` (novo na T1)
+  tapava o `crypto/sha256.h` do `wpa_supplicant`, que 23 ficheiros incluem
+  por esse caminho exacto — `sae.c` falhava com `did you mean 'sha256_hex'`
+  em vez de encontrar a funcao do `wpa_supplicant`. Corrigido movendo
+  `-Isrc` para `[env:native]` (comentario em `platformio.ini` explica
+  porque). **Daqui para a frente:** qualquer PR/lote que crie um
+  subdiretorio novo em `src/` corre `pio run -e coletor` antes de fechar,
+  nao so o `pio test -e native` — o host suite mede o contrato, nao o
+  build do firmware real. Detalhe completo em
+  [docs/ARMADILHAS-ESP32-LVGL.md#15](docs/ARMADILHAS-ESP32-LVGL.md#15).
+
+### Apanhado na revisao de qualidade da T2 (2026-07-29)
+- [ ] **`pio test -e native -f test_formato` ja nao seleciona os testes da T2.**
+  O `-f` do plano usa fnmatch e `test_formato` nao casa com `test_formato_linha`
+  — esse comando corre so os 13 casos de `test_formato`, nao os 24+ que existem
+  hoje. Usar `-f "test_formato*"` (com aspas, senao o shell expande) ou
+  `pio test -e native` sem filtro nenhum. As contagens de testes no texto do
+  plano ja estao desatualizadas por este motivo — nao confiar nelas, correr e
+  contar.
+- [ ] **`fmt_valor`/`fmt_coef` devolvem `void` e truncam em silencio**, o que
+  contradiz a regra que `src/rede/mqtt_payload.h:16-18` ja diz por escrito
+  ("Nunca truncam: meio JSON e pior do que nenhum") — aqui e meia linha de um
+  registo assinado e encadeado por hash. Exposicao hoje e pequena: `escala.c`
+  limita a leitura de 4-20 mA e so haveria risco com `|v| >= 1e30`. Mas a T3
+  traz `limite_min_vigente`/`limite_max_vigente` vindos de config do Odoo, bem
+  menos limitados. Devolver `int` de `fmt_valor`/`fmt_coef` e a forma certa,
+  mas muda uma assinatura dada pelo plano — decisao de escopo da T3, nao desta.
+- [ ] **Confirmar `CONFIG_NEWLIB_NANO_FORMAT=n` no `sdkconfig.coletor` GERADO,
+  no proximo acesso ao hardware.** A linha foi adicionada ao
+  `sdkconfig.defaults`, mas essa maquina ja tinha um `sdkconfig.coletor`
+  (gitignored, persiste — armadilha 4) que por acaso ja concordava. Isso prova
+  o estado actual, nao que a linha nova "pega" nalguma maquina futura. Prova
+  real: `rm sdkconfig.coletor && pio run -e coletor` e grep no
+  `.pio/build/coletor/config/sdkconfig.h` regenerado.
+- [ ] **`fmt_valor`/`fmt_coef` com `max == 0`: guarda so verificada por ASan,
+  nao pelos testes de host.** Sem o `if (max == 0) return;`, o defeito e uma
+  LEITURA fora dos limites dentro do `strchr` — nao produz um valor errado
+  para comparar, so um comportamento indefinido que o Unity nao apanha
+  (confirmado: apagar a guarda deixa a suite toda verde, 13/13). Nao
+  acrescentar um teste de fachada aqui — a prova que existe e o ASan
+  (`gcc -fsanitize=address`), relatada na revisao da T2. Nao apagar a guarda
+  achando que "nada a testa".
+
 ### Apanhado ao medir o buzzer (2026-07-29)
 - [ ] **O batimento de status MQTT conta ciclos, nao tempo.** `coleta.c` publica
   o status retido em `ciclos % 30`, documentado como "de 30 em 30 s". Medido na
@@ -141,16 +191,47 @@ foi para a partição certa.
   design poe no tier regulado.
 
 ### Host / native (sem hardware)
-- [ ] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia
-- [ ] T2 — `fmt_num` + linha de leitura
-- [ ] T3 — Linha de alarme + rodapé
+- [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `a24645a`
+- [x] T2 — `fmt_num` + linha de leitura — 2026-07-29, `9d99b71`
+- [x] T3 — Linha de alarme + rodapé — 2026-07-29, `90ebb3f`
 - [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
 - [x] T5 — Escala, calibração, filtro EWMA — 2026-07-28, `39da0e7`
 - [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
 
 ### Alvo (ESP32)
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
-- [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
+- [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem).
+  **Tres coisas que quem escrever a T8 vai tropecar, apanhadas na revisao da T3
+  e deliberadamente NAO resolvidas ja (sem chamador ainda, resolver com o
+  primeiro):**
+  - `encadear` (o SHA-256 do hash anterior + linha, que e a regra de
+    encadeamento congelada) e `static` em `formato.c`. O reparo de cauda le
+    uma linha de TEXTO do cartao, nao 15 campos tipados, portanto nao pode
+    passar por `formato_linha_*`. Sem exportar como `formato_encadear`, a T8
+    ou reimplementa a regra de encadeamento em `src/armazenamento/arquivo.c`
+    — o contrato duplicado num segundo ficheiro — ou copia as seis linhas.
+    Exportar quando o primeiro chamador da T8 existir, nao antes.
+  - Nao ha constantes de tamanho, e **o proprio excerto de T8 do plano esta
+    errado por causa disso**: usa `char linha[512]`, menor que o maximo que
+    uma chamada bem sucedida pode produzir (`sem_hash` 511 + `|` + 64 hex +
+    NUL = 577). Um chamador dimensionado para 512 recebe `-1` silencioso
+    numa entrada longa mas legitima. `FORMATO_LINHA_MAX 577`,
+    `FORMATO_RODAPE_MAX 256`, `FORMATO_HASH_HEX 65` entram com esse primeiro
+    chamador.
+  - Nada no lote actual (T1–T3) exercita um ficheiro inteiro de ponta a
+    ponta — cabecalho -> seed -> linhas encadeadas -> rodape onde
+    `hash_final` E o hash da ultima linha. Essa ligacao hoje so existe como
+    coincidencia de literais entre dois binarios de teste separados. E
+    trabalho da T8, e e exactamente onde uma quebra silenciosa da cadeia se
+    esconderia.
+  **Pilha medida (revisao da T3):** `formato_linha_alarme` fica em ~1,9 kB no
+  pior caso a `-Os` em xtensa, dominado pelo caminho `%f` da newlib
+  (`_svfprintf_r` sozinha sao 800 bytes, e `CONFIG_NEWLIB_NANO_FORMAT` esta
+  por ligar, portanto e essa a rotina que corre). Contra
+  `xTaskCreate(tarefa_coleta, "coleta", 4096, …)` isso e ~46% da pilha da
+  tarefa, com o FatFS ainda por entrar na mesma cadeia de chamadas. A T3 nao
+  piorou isto — a linha de alarme e 32 bytes mais rasa que a de leitura — mas
+  precisa de uma verificacao de watermark antes de a T8 aterrar.
 - [ ] **Qual das quatro correcções destravou o RS-485, por apurar.** A gravação que
   passou a ler levava tudo junto: `gpio_reset_pin` nos 43/44, re-sincronização no
   parser, `uart_wait_tx_done`, e 300 ms entre transacções. O frame chega limpo
@@ -206,6 +287,81 @@ foi para a partição certa.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
+  `feat/contrato-arquivo-assinado`, `a8f8e05` + revisao em `90ebb3f`). `formato_linha_alarme` (travessao
+  "\xE2\x80\x94" quando `tem_min`/`tem_max` a zero, mesma validacao de
+  sensor_id/area_id de `formato_linha_leitura`) e `formato_rodape`
+  (`total_linhas`/`total_eventos`, `hash_final`, `assinatura`) em `formato.c`.
+  Nenhum `.c` novo — nao mexeu no `build_src_filter`.
+  **Desvio ao plano:** teste em `test/test_formato_alarme/` (diretorio
+  proprio), nao em `test/test_formato/` — esse ja tem `main()` proprio e um
+  segundo dava erro de link. `test_formato_alarme` acrescentado ao
+  `test_ignore` do `[env:coletor]`.
+  **Repetiu o defeito da Task 2 antes de existir:** o plano escrevia
+  `novo_hash` por `encadear()` ANTES de confirmar que `saida` cabia — mesma
+  ordem que a revisao da T2 corrigiu em `formato_linha_leitura`. Aplicada a
+  mesma forma aqui: confere `(size_t)n + 66 > max` antes de chamar `encadear`.
+  **13 testes de host** (`test_formato_alarme`, o 13.º acrescentado na
+  revisao — ver abaixo), fixtures geradas correndo o `contrato/formato.py`
+  real (nao inventadas): cabecalho/seed, linha simples, limite ausente nos
+  dois sentidos (min ausente/max presente e o inverso), ambos os limites
+  ausentes, par encadeado (hash da primeira linha alimentando a segunda),
+  rodape com `total_linhas`, `total_eventos` e `total=0`. Suite completa
+  apos a revisao: **117/117** (`pio test -e native`).
+  **Verificado por mutacao, cada uma isolada e revertida:** `+66` trocado por
+  `+65` (derruba so a fronteira, retorno mente sobre o comprimento) e por `+67`
+  (derruba so a fronteira, rejeita um buffer que cabia); guard de
+  sensor_id/area_id apagado (derruba so os dois testes de rejeicao); logica do
+  travessao ignorando `tem_min`/`tem_max` (derruba so os dois testes de limite
+  ausente); `>=` trocado por `>` no `formato_rodape` (derruba so a fronteira do
+  rodape). Nenhuma mutacao derrubou testes fora do alvo.
+  **Deviation 9, nao corrigido nesta task:** `fmt_valor`/`fmt_coef` continuam a
+  devolver `void` e truncar em silencio para `lmin[32]`/`lmax[32]`. Como
+  `limite_min_vigente`/`limite_max_vigente` vem de config empurrada pelo Odoo
+  (nao do ADC), o tecto de exposicao (`|v| >= 1e30`) e mais realista aqui do
+  que na leitura — mas ainda e um cenario de configuracao errada, nao de
+  operacao normal. Avaliacao: resolver antes da T8 escrever ficheiros reais e
+  desejavel mas nao urgente — o corte certo (devolver `int`) muda uma
+  assinatura dada pelo plano em duas tasks (T2 e T3) de uma vez, portanto fica
+  como item unico de escopo em vez de duas correcoes separadas. Ver a entrada
+  ja registada acima em "Apanhado na revisao de qualidade da T2".
+  **Follow-ups da revisao de qualidade, aplicados no mesmo commit da revisao:**
+  o `+66` existia duplicado entre `formato_linha_leitura` e
+  `formato_linha_alarme` — extraido para `selar()` (`formato.c`), um so
+  guard, verificado que os mutantes `+65`/`+67` continuam a derrubar AS DUAS
+  fronteiras (leitura e alarme) a partir da constante unica; os tres testes
+  de `formato_rodape` nao tinham proveniencia do Python — ganharam o
+  comentario com a chamada exacta a `montar_rodape`; faltava o par
+  `tem_min=0`/`tem_max=1` (so o inverso estava coberto) — adicionado com
+  fixture gerada pelo Python real; `snprintf(buf, n, "\xE2\x80\x94")` passava
+  o travessao como formato — trocado por `snprintf(buf, n, "%s", "\xE2\x80\x94")`;
+  comentarios do `formato.h` reorganizados (convencao de retorno num sitio
+  so, `formato_hash_seed` documentada quanto a nao incluir `hdr_sig`,
+  `formato_rodape` documentada quanto a deixar `saida` truncado no `-1` —
+  ao contrario das duas funcoes de linha — e quanto a nao validar os tres
+  campos por serem sempre gerados pelo proprio firmware). Suite final:
+  **117/117.**
+
+- 2026-07-29 — **T1 — SHA-256, base64 e cabecalho canonico** (ramo
+  `feat/contrato-arquivo-assinado`, `c9394d5` + revisao em `a24645a`,
+  memory-safety e lacunas de validacao do base64 apanhadas em revisao).
+  SHA-256 vendorizado de
+  `B-Con/crypto-algorithms` (dominio publico) com `sha256_hex`; base64 escrito a
+  mao (`base64_encode`/`base64_decode`, alfabeto padrao com `=`); `formato.c`
+  produz o cabecalho canonico e a seed da cadeia (`formato_hash_seed`)
+  byte-a-byte iguais ao `contrato/formato.py` de referencia — fixtures do teste
+  geradas correndo o Python real, nao inventadas.
+  **8 testes de host** (`test_formato`), 4 do cabecalho/seed do plano + 4 de
+  base64 que o plano nao pedia (round-trip e vetores RFC 4648): um par
+  encode/decode sem teste e exactamente o que apodrece ate a T7 (assinaturas)
+  precisar dele.
+  **Verificado por mutacao:** byte alterado no cabecalho, byte alterado na
+  tabela de constantes do SHA-256, alfabeto do base64 trocado, verificacao de
+  `|` removida, e ramo "alarmes" forcado a incluir `dia_anterior_hash_final` —
+  as cinco mutacoes derrubaram o teste esperado e nenhuma outra.
+  Nao implementado (fora de escopo desta task): `fmt_num`, linha de leitura,
+  linha de alarme, rodape — ficam para T2/T3.
 
 - 2026-07-29 — **Aviso de cartao ausente e buzzer no DO0**
   ([spec](docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md),
