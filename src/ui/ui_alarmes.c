@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "aviso/padrao.h"
 #include "ui.h"
 #include "ui_calc.h"
 #include "ui_historico_dados.h"
@@ -17,9 +18,15 @@
 
 #define COR_COLUNA 0x20161A
 #define PASSO_CARTAO (UI_ALT_CARTAO + UI_GAP_CARTAO)
-#define ALT_TITULO 26
 #define PAD_COLUNA 6
-#define ALT_JANELA (ALTURA_CONTEUDO - 2 * PAD_COLUNA - ALT_TITULO)
+/* Faixa do topo da coluna, de cima para baixo: titulo (a fonte 16 tem
+ * line_height 18, a partir de y=0), depois o botao de silenciar. A janela
+ * comeca abaixo dos dois — se comecasse abaixo so do titulo, como comecava
+ * antes de haver botao, os primeiros 36 px de cartao ficavam por baixo dele. */
+#define Y_BOTAO 22
+#define ALT_BOTAO 30
+#define Y_JANELA (Y_BOTAO + ALT_BOTAO + 6)
+#define ALT_JANELA (ALTURA_CONTEUDO - 2 * PAD_COLUNA - Y_JANELA)
 #define ALT_VEU 20
 
 /* Quantos cartoes cabem na janela sem cortar. Com este ou menos, a esteira
@@ -37,6 +44,7 @@ static alarme_t alarmes[UI_MAX_ALARMES];
 static size_t n_alarmes;
 
 static lv_obj_t *coluna, *janela, *fita, *rot_titulo, *veus[2];
+static lv_obj_t *botao_silenciar, *rot_silenciar;
 
 /* Reconstruir a fita a cada leitura seria uma rajada de objectos LVGL vinda da
  * tarefa do mock/leitor — a mesma forma que ja disparou o interrupt watchdog
@@ -86,6 +94,31 @@ static void criar_cartao(lv_obj_t *pai, const alarme_t *a) {
     lv_obj_align(d, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 }
 
+/* Corre na tarefa do LVGL, do callback do toque — que e exactamente a tarefa
+ * que o contrato do aviso/padrao.h reserva ao aviso_silenciar. Sem trava, de
+ * proposito: e o modulo que ordena as escritas para que uma leitura apanhada a
+ * meio atrase a tecla um tick em vez de a perder. */
+static void ao_tocar_silenciar(lv_event_t *ev) {
+    (void)ev;
+    aviso_silenciar(ui_agora_ms());
+}
+
+/*
+ * Com falha de sistema activa o botao diz-se impotente em vez de fingir: o
+ * alarme de sistema nao se cala, e um botao que parece calar e nao cala destroi
+ * a confianca em todos os outros botoes do painel.
+ *
+ * "(sens.)" e nao "(sensores)" porque o rotulo tem de caber nos 134 px uteis do
+ * botao: a montserrat 16 mede "Silenciar (sensores)" a 155,6 px, e um lv_label
+ * sem largura fixa nao quebra a linha — cresce e fica cortado nas duas pontas
+ * pelo pai, que e o pior dos dois fracassos.
+ */
+static void atualizar_rotulo_silenciar(void) {
+    if (!rot_silenciar) return;
+    lv_label_set_text(rot_silenciar,
+                      aviso_sistema_activo() ? "Silenciar (sens.)" : "Silenciar");
+}
+
 static void reconstruir_fita(void) {
     lv_obj_clean(fita);
     /* Duas copias quando a lista nao cabe: com uma so, a fita acaba por sair
@@ -110,6 +143,7 @@ static void reconstruir_fita(void) {
     }
 
     lv_label_set_text_fmt(rot_titulo, "ALARMES  [%d]", (int)n_alarmes);
+    atualizar_rotulo_silenciar();
 
     int ciclo = (int)n_alarmes * PASSO_CARTAO;
     if (ciclo == 0 || deslocamento <= -ciclo) deslocamento = 0;
@@ -190,9 +224,19 @@ void ui_alarmes_criar(lv_obj_t *pai) {
     rot_titulo = ui_rotulo(coluna, "ALARMES  [0]", &lv_font_montserrat_16, COR_ALARME);
     lv_obj_align(rot_titulo, LV_ALIGN_TOP_LEFT, 0, 0);
 
+    botao_silenciar = lv_obj_create(coluna);
+    lv_obj_set_size(botao_silenciar, UI_LARGURA_COL_ALARMES - 8, ALT_BOTAO);
+    lv_obj_align(botao_silenciar, LV_ALIGN_TOP_LEFT, 0, Y_BOTAO);
+    ui_estilo_cartao(botao_silenciar);
+    lv_obj_add_flag(botao_silenciar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(botao_silenciar, ao_tocar_silenciar, LV_EVENT_CLICKED, NULL);
+    rot_silenciar = ui_rotulo(botao_silenciar, "Silenciar",
+                              &lv_font_montserrat_16, COR_TEXTO);
+    lv_obj_center(rot_silenciar);
+
     janela = lv_obj_create(coluna);
     lv_obj_set_size(janela, lv_pct(100), ALT_JANELA);
-    lv_obj_align(janela, LV_ALIGN_TOP_LEFT, 0, ALT_TITULO);
+    lv_obj_align(janela, LV_ALIGN_TOP_LEFT, 0, Y_JANELA);
     lv_obj_set_style_bg_opa(janela, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(janela, 0, 0);
     lv_obj_set_style_pad_all(janela, 0, 0);
