@@ -5,12 +5,24 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- **Base de dados do LCD** (worktree `worktree-dados-base`, placa 2 na COM3).
-  T4, T5, T6 e T9 fechadas e verificadas com sinal real. Cartão SD montado e a
-  escrever. WiFi ligado e hora por NTP (`2026-07-28T19:11:20-03:00`, o formato
-  exacto do contrato). Falta o merge para master, a coordenar com a sessão do LCD.
-  **Próximo passo natural: T1–T3** — com hora fidedigna, já é possível gravar
-  linhas com timestamp real, que era o que faltava.
+- (nada — a base de dados do coletor foi fechada e integrada em 2026-07-28)
+
+## Onde isto está
+
+A cadeia do sensor ao servidor está de pé e verificada com sinal real:
+**RS-485 → escala/calibração → detector de alarme → vidro, cartão SD e MQTT.**
+T4, T5, T6, T9 e T10 fechadas; cartão montado e a escrever; WiFi e hora por NTP
+no formato exacto do contrato.
+
+**O que falta para o coletor cumprir aquilo para que existe:** a prova. O ficheiro
+diário assinado — T1–T3 (SHA-256, cabeçalho canónico, linha), T7 (assinador
+ECDSA) e T8 (ficheiro com `.parcial`, cadeia de hash e reparo de cauda). Até lá o
+que há é telemetria, que é conveniência, não prova. T1–T3 correm no host, sem
+hardware, e são o caminho mais curto.
+
+**Dois valores ainda inventados**, que só a T11 resolve: os limiares de alarme
+(10…40 °C e −25…25 Pa em `coleta.c`) não vêm do cadastro, portanto um alarme
+deste coletor prova que a cadeia funciona, não que houve desvio real.
 
 ### Armadilha recorrente: `sdkconfig.coletor` ignora o `sdkconfig.defaults`
 O ficheiro gerado **persiste** e não reflecte alterações posteriores aos defaults.
@@ -109,6 +121,16 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
   Espia em `tools/mqtt_espia.py`.
   **Por ligar:** `mqtt_registrar_callback_config` existe e o cliente ja assina
   `sentinela/config/coletor/{coletor_id}`, mas ninguem regista callback — e a T11.
+- [ ] **"Zerar CRC" pode deixar de ser uma linha de base na UI.** Decisao do
+  Afonso (2026-07-28): os contadores de erros de CRC vivem **so em RAM** —
+  reiniciar a placa zera-os, e nao vao para NVS nem para o arquivo. Confere com o
+  resto: o CRC nao esta em nenhuma coluna do arquivo, nem de leituras nem de
+  alarmes. E uma grandeza de sessao, para diagnosticar ali e naquele momento.
+  O botao e hoje uma linha de base na UI (`base_crc` por linha em `ui_diag.c`)
+  porque quando foi escrito nao havia contador nenhum para reiniciar. **Agora ha**:
+  o `s_estat[].erros` do `leitor.c`. O caminho mais simples passa a ser o leitor
+  expor um `leitor_zerar_erros()` e a UI deixar cair a base — menos estado em dois
+  sitios, e sem o risco de a base e o contador discordarem.
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only
 - [ ] T13 step 3 — UI: dashboard de tiles (bloqueado: precisa de `leitura_t` da T9 e do estado de MQTT da T10)
@@ -131,6 +153,32 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-28 — **Botao "Zerar CRC" no diagnostico.** Pedido do Afonso: poder
+  avaliar uma intervencao no barramento sem os erros de ontem por cima.
+  **E uma linha de base, nao um reset.** O contador nao e da UI — chega no
+  `ui_diag_atualizar` e a prazo e o leitor Modbus da T9 quem o mantem. Hoje
+  simplesmente NAO HA contador para reiniciar, portanto a UI guarda quanto ja la
+  estava (`base_crc` por linha) e mostra a diferenca.
+  **Correccao ao que escrevi primeiro:** justifiquei isto com "apagar destruia
+  evidencia que o arquivo precisa", e isso e falso — o CRC nao aparece em coluna
+  nenhuma do arquivo, nem de leituras nem de alarmes, e nada o persiste. O
+  Afonso confirmou depois que estes contadores sao de RAM e morrem no reboot.
+  A decisao continua certa, mas pela razao mais simples: nao ha dono a quem
+  pedir o reset ate a T9 existir. Ver a nota na T9.
+  O botao passa a dizer `Zerado 14:32` depois de premido, porque um "0" sem a
+  sua janela le-se como "este barramento esta limpo" quando quer dizer "limpo
+  nos ultimos dois minutos" — um numero sem janela nao e uma medicao. A janela
+  ficou no botao e nao no cabecalho da coluna por medida: "Erros CRC (14:32)"
+  pede ~260 px numa coluna de 190, e o `lv_table` quebra a linha em vez de
+  truncar.
+  Se o contador cru DESCER abaixo da base, quem conta reiniciou e a base deixa
+  de valer — mostra-se o cru, em vez de um numero enorme por underflow.
+  A cor amarela passa a olhar para o valor MOSTRADO: a zeros, uma coluna amarela
+  diria que ha problema onde a janela nova ainda nao viu nenhum.
+  Verificado no vidro: `docs/capturas/diag-crc-antes-de-zerar.png` (49 erros no
+  endereco 3) e `diag-crc-a-recontar.png` (18 novos, 45 s depois de zerar) — o
+  que prova o que interessa, que a contagem recomeca em vez de congelar.
 
 - 2026-07-28 — **Tela de historico de alarmes**
   ([spec](docs/superpowers/specs/2026-07-28-ui-historico-alarmes-design.md),
