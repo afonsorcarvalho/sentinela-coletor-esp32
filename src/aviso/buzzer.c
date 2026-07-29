@@ -19,6 +19,22 @@
 #define STACK 3072
 
 /*
+ * O DO0 e uma saida OPEN-DRAIN e o buzzer esta ligado directo a ela, portanto o
+ * nivel esta invertido em relacao ao que "ligado" quer dizer no aviso/padrao:
+ * escrever 0 puxa a saida a baixo e o buzzer SOA; escrever 1 solta-a e ele CALA.
+ *
+ * Confirmado na bancada pelo Afonso, e o sintoma foi bonito de diagnosticar: com
+ * a versao nao invertida o buzzer zumbia em contínuo e fazia "tres bipes de
+ * silencio" onde devia fazer tres bipes. O padrao estava certo — estava a ser
+ * tocado ao contrario.
+ *
+ * A inversao vive AQUI e nao no ui_saida_isolada. Aquele `ligado` quer dizer
+ * "saida accionada", que e o contrato certo para o DO1 e para quem la chegar a
+ * seguir; quem sabe como o buzzer esta ligado a ela e o buzzer.
+ */
+#define BUZZER_NIVEL(soa) ((soa) ? 0 : 1)
+
+/*
  * Tarefa propria e nao um temporizador do LVGL, pela mesma razao da prioridade.
  *
  * Unica chamadora do aviso_buzzer_ligado, como o padrao.h exige: aquilo avanca
@@ -37,7 +53,7 @@ static void tarefa_buzzer(void *arg) {
          * com o touch e com o CS do cartao. A 50 ms seriam 20 por segundo sem
          * necessidade nenhuma. */
         if (ligado != anterior) {
-            ui_saida_isolada(BUZZER_DO, ligado);
+            ui_saida_isolada(BUZZER_DO, BUZZER_NIVEL(ligado));
             anterior = ligado;
         }
         vTaskDelay(pdMS_TO_TICKS(PASSO_MS));
@@ -46,7 +62,10 @@ static void tarefa_buzzer(void *arg) {
 
 void buzzer_iniciar(void) {
     /* Garantir silencio no arranque: um aparelho que apita durante o boot ensina
-     * o instalador a ignorar o buzzer no primeiro minuto de vida. */
-    ui_saida_isolada(BUZZER_DO, 0);
+     * o instalador a ignorar o buzzer no primeiro minuto de vida.
+     * Pelo BUZZER_NIVEL e nao com um 0 cru — com a saida invertida, o 0 cru fazia
+     * exactamente o contrario do que este comentario promete, e foi o que
+     * aconteceu na primeira gravacao. */
+    ui_saida_isolada(BUZZER_DO, BUZZER_NIVEL(0));
     xTaskCreate(tarefa_buzzer, "buzzer", STACK, NULL, PRIORIDADE, NULL);
 }

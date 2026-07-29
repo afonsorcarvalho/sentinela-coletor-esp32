@@ -158,6 +158,25 @@ O chip **não usa endereço de escravo + registrador**: o endereço I2C **é** o
 | `0x26` | lê estado dos IO | (leitura) |
 | `0x23` | escreve saídas OC0..OC3 | `0x01`..`0x08` |
 
+### 5.2 DO0/DO1 — o que ficou apurado na bancada (2026-07-29)
+
+Duas dúvidas que a documentação da Waveshare não resolvia, respondidas ligando
+um buzzer activo ao DO0:
+
+- **O `OD_EN` (`0x24 <- 0x04`) NÃO é preciso.** O comando `0x23` aciona as saídas
+  com o byte de modo que o bring-up já escreve (`0x24 <- 0x01`, só o `IO_OE`).
+  A existência de um bit chamado OD_EN sugeria o contrário; não sugere.
+  **Não** foi preciso mexer na sequência de arranque do painel.
+- **A saída é open-drain e a lógica fica invertida** para uma carga ligada
+  directamente a ela: escrever **0** puxa a saída a baixo e a carga **actua**;
+  escrever **1** solta-a e a carga **desliga**. O sintoma de se enganar nisto é
+  característico — o buzzer zumbe em contínuo e faz "três bipes de silêncio"
+  onde devia fazer três bipes.
+
+Quem ligar um relé ou um LED ao DO1 encontra a mesma inversão. O
+`ui_saida_isolada(indice, ligado)` mantém o sentido natural ("saída accionada");
+a inversão vive em quem conhece a carga, hoje o `src/aviso/buzzer.c`.
+
 **Armadilha:** `0x24 <- 0x01` põe **os oito** IO em saída de uma vez. Com isso o
 firmware passa a *acionar* DI0/DI1 em vez de os ler. O demo da Waveshare faz
 exatamente isso para subir o LCD. Quando a Task de IO isolado precisar ler DI0/DI1,
