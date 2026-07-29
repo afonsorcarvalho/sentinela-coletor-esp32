@@ -82,6 +82,14 @@ void aviso_sensor(const char *sensor_id, int em_alarme, uint32_t agora_ms) {
 void aviso_silenciar(uint32_t agora_ms) {
     for (size_t i = 0; i < n_sensores; i++) {
         sensor_t *s = &sensores[i];
+        /* Esta guarda e REDUNDANTE e fica de proposito. Silenciar um sensor
+         * calado nao se consegue observar de fora: o `silenciado` so e lido
+         * dentro do `if (em_alarme)` do algum_sensor_a_tocar, e a borda de
+         * subida limpa-o antes de ele chegar a contar. Nenhum teste a pode
+         * matar — nao vale a pena tentar escrever um, e ja se tentou.
+         * Fica porque torna esta funcao correcta por si so: quem a ler nao tem
+         * de ir confirmar um invariante noutra funcao para perceber que ela nao
+         * silencia o que nao esta a tocar. */
         if (!s->em_alarme) continue;
         s->silenciado = 1;
         /* So a B tem prazo. A C fica silenciada ate a borda de subida seguinte,
