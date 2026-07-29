@@ -40,4 +40,22 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                           const char *status_leitura, int cert_ver,
                           double cal_ganho, double cal_offset, char novo_hash[65]);
 
+/* Monta a linha de alarme sem o campo `sig` e encadeia o hash com o da linha
+ * anterior. `tem_min`/`tem_max` a zero escrevem o travessao "\xE2\x80\x94"
+ * (U+2014) no lugar do limite, tal como o `None` do Python. Mesmas regras de
+ * validacao e do mesmo -1 sem escrita de formato_linha_leitura — ver o
+ * comentario em formato.c. */
+int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
+                         unsigned seq, const char *timestamp, const char *sensor_id,
+                         const char *area_id, const char *tipo_medida,
+                         const char *tipo_evento, const char *tipo_violacao,
+                         double valor, int tem_min, double limite_min,
+                         int tem_max, double limite_max, char novo_hash[65]);
+
+/* Monta o rodape selado (total, hash_final, assinatura). `campo_total` e
+ * "total_linhas" ou "total_eventos", conforme o tipo de arquivo. Devolve -1
+ * se `saida` for curto demais. */
+int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
+                   const char *assinatura_b64, const char *campo_total);
+
 #endif

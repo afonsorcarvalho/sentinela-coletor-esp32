@@ -102,3 +102,43 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
     n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
     return n;
 }
+
+int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
+                         unsigned seq, const char *timestamp, const char *sensor_id,
+                         const char *area_id, const char *tipo_medida,
+                         const char *tipo_evento, const char *tipo_violacao,
+                         double valor, int tem_min, double limite_min,
+                         int tem_max, double limite_max, char novo_hash[65]) {
+    /* So sensor_id e area_id sao validados — mesma assimetria de
+     * formato_linha_leitura e do contrato/formato.py: `timestamp`,
+     * `tipo_medida`, `tipo_evento` e `tipo_violacao` entram sem verificacao.
+     * Nao alargar isto aqui sem alargar la. */
+    if (!formato_identificador_valido(sensor_id) ||
+        !formato_identificador_valido(area_id)) return -1;
+    char v[32], lmin[32], lmax[32];
+    fmt_valor(valor, v, sizeof v);
+    if (tem_min) fmt_valor(limite_min, lmin, sizeof lmin);
+    else snprintf(lmin, sizeof lmin, "\xE2\x80\x94");
+    if (tem_max) fmt_valor(limite_max, lmax, sizeof lmax);
+    else snprintf(lmax, sizeof lmax, "\xE2\x80\x94");
+    char sem_hash[512];
+    int n = snprintf(sem_hash, sizeof sem_hash, "%u|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+                     seq, timestamp, sensor_id, area_id, tipo_medida, tipo_evento,
+                     tipo_violacao, v, lmin, lmax);
+    if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
+    /* Mesma ordem de formato_linha_leitura: confere ANTES de escrever
+     * novo_hash, senao um chamador que ignore o -1 herda um hash valido
+     * para uma linha que nunca foi escrita. */
+    if ((size_t)n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
+    encadear(hash_anterior, sem_hash, novo_hash);
+    n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
+    return n;
+}
+
+int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
+                   const char *assinatura_b64, const char *campo_total) {
+    int n = snprintf(saida, max, "# %s: %u\n# hash_final: %s\n# assinatura: %s\n",
+                     campo_total, total, hash_final, assinatura_b64);
+    if (n < 0 || (size_t)n >= max) return -1;
+    return n;
+}

@@ -175,7 +175,7 @@ foi para a partição certa.
 ### Host / native (sem hardware)
 - [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `c9394d5`
 - [ ] T2 — `fmt_num` + linha de leitura
-- [ ] T3 — Linha de alarme + rodapé
+- [x] T3 — Linha de alarme + rodapé — 2026-07-29
 - [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
 - [x] T5 — Escala, calibração, filtro EWMA — 2026-07-28, `39da0e7`
 - [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
@@ -238,6 +238,43 @@ foi para a partição certa.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
+  `feat/contrato-arquivo-assinado`). `formato_linha_alarme` (travessao
+  "\xE2\x80\x94" quando `tem_min`/`tem_max` a zero, mesma validacao de
+  sensor_id/area_id de `formato_linha_leitura`) e `formato_rodape`
+  (`total_linhas`/`total_eventos`, `hash_final`, `assinatura`) em `formato.c`.
+  Nenhum `.c` novo — nao mexeu no `build_src_filter`.
+  **Desvio ao plano:** teste em `test/test_formato_alarme/` (diretorio
+  proprio), nao em `test/test_formato/` — esse ja tem `main()` proprio e um
+  segundo dava erro de link. `test_formato_alarme` acrescentado ao
+  `test_ignore` do `[env:coletor]`.
+  **Repetiu o defeito da Task 2 antes de existir:** o plano escrevia
+  `novo_hash` por `encadear()` ANTES de confirmar que `saida` cabia — mesma
+  ordem que a revisao da T2 corrigiu em `formato_linha_leitura`. Aplicada a
+  mesma forma aqui: confere `(size_t)n + 66 > max` antes de chamar `encadear`.
+  **12 testes de host** (`test_formato_alarme`), fixtures geradas correndo o
+  `contrato/formato.py` real (nao inventadas): cabecalho/seed, linha simples,
+  limite ausente (travessao), ambos os limites ausentes, par encadeado (hash
+  da primeira linha alimentando a segunda), rodape com `total_linhas`,
+  `total_eventos` e `total=0`. Suite completa: **116/116** (`pio test -e native`).
+  **Verificado por mutacao, cada uma isolada e revertida:** `+66` trocado por
+  `+65` (derruba so a fronteira, retorno mente sobre o comprimento) e por `+67`
+  (derruba so a fronteira, rejeita um buffer que cabia); guard de
+  sensor_id/area_id apagado (derruba so os dois testes de rejeicao); logica do
+  travessao ignorando `tem_min`/`tem_max` (derruba so os dois testes de limite
+  ausente); `>=` trocado por `>` no `formato_rodape` (derruba so a fronteira do
+  rodape). Nenhuma mutacao derrubou testes fora do alvo.
+  **Deviation 9, nao corrigido nesta task:** `fmt_valor`/`fmt_coef` continuam a
+  devolver `void` e truncar em silencio para `lmin[32]`/`lmax[32]`. Como
+  `limite_min_vigente`/`limite_max_vigente` vem de config empurrada pelo Odoo
+  (nao do ADC), o tecto de exposicao (`|v| >= 1e30`) e mais realista aqui do
+  que na leitura — mas ainda e um cenario de configuracao errada, nao de
+  operacao normal. Avaliacao: resolver antes da T8 escrever ficheiros reais e
+  desejavel mas nao urgente — o corte certo (devolver `int`) muda uma
+  assinatura dada pelo plano em duas tasks (T2 e T3) de uma vez, portanto fica
+  como item unico de escopo em vez de duas correcoes separadas. Ver a entrada
+  ja registada acima em "Apanhado na revisao de qualidade da T2".
 
 - 2026-07-29 — **T1 — SHA-256, base64 e cabecalho canonico** (ramo
   `feat/contrato-arquivo-assinado`, `c9394d5`). SHA-256 vendorizado de
