@@ -560,7 +560,10 @@ void ui_aviso_sem_cartao(int sem_cartao) {
     if (!faixa_aviso) {
         faixa_aviso = lv_obj_create(lv_layer_top());
         lv_obj_set_size(faixa_aviso, UI_LARGURA_PAINEL, 32);
-        lv_obj_align(faixa_aviso, LV_ALIGN_TOP_MID, 0, 0);
+        /* Abaixo da barra e nao em y=0: a barra tem ALTURA_BARRA e as duas
+         * sobrepunham-se, tapando o "sem cartao" que a barra ja escreve. E a
+         * camada, nao a posicao, que faz a faixa sobreviver as telas cheias. */
+        lv_obj_align(faixa_aviso, LV_ALIGN_TOP_MID, 0, ALTURA_BARRA);
         lv_obj_set_style_bg_color(faixa_aviso, lv_color_hex(COR_ALARME_FUNDO), 0);
         lv_obj_set_style_bg_opa(faixa_aviso, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(faixa_aviso, lv_color_hex(COR_ALARME), 0);
