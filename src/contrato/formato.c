@@ -53,12 +53,22 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
 }
 
 /* Encadeia o hash anterior com a linha (sem o campo hash) num unico SHA-256.
- * Task 3 (formato_linha_alarme, formato_rodape) reusa este helper. */
+ * Task 3 (formato_linha_alarme, formato_rodape) reusa este helper.
+ * Stream direto para sha256_update — sem buffer intermedio — porque um
+ * buffer fixo (ex.: 1024 bytes) so e seguro enquanto nenhuma chamada
+ * ultrapassar esse tamanho, um invariante que nao fica escrito em lado
+ * nenhum e que Task 3 (mais duas chamadas) poderia furar em silencio: o
+ * snprintf trunca sem avisar, produzindo um hash bem formado mas sobre
+ * texto incompleto. */
 static void encadear(const char *hash_anterior, const char *linha_sem_hash,
                      char saida[65]) {
-    char buf[1024];
-    snprintf(buf, sizeof buf, "%s%s", hash_anterior, linha_sem_hash);
-    sha256_hex(buf, strlen(buf), saida);
+    sha256_ctx_t c;
+    unsigned char h[32];
+    sha256_init(&c);
+    sha256_update(&c, (const sha256_byte_t *)hash_anterior, strlen(hash_anterior));
+    sha256_update(&c, (const sha256_byte_t *)linha_sem_hash, strlen(linha_sem_hash));
+    sha256_final(&c, h);
+    for (int i = 0; i < 32; i++) snprintf(saida + i * 2, 3, "%02x", h[i]);
 }
 
 int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
@@ -67,6 +77,14 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                           const char *unidade, const char *protocolo_origem,
                           const char *status_leitura, int cert_ver,
                           double cal_ganho, double cal_offset, char novo_hash[65]) {
+    /* So sensor_id e area_id sao validados. `timestamp`, `tipo_medida`,
+     * `unidade`, `protocolo_origem` e `status_leitura` entram sem
+     * verificacao — um '\n' em qualquer um deles forja uma linha extra
+     * (ex.: tipo_medida = "temp\n9|FORJADA" emite um registo inteiro novo).
+     * Essa e a mesma assimetria de formato_montar_cabecalho (Task 1) e do
+     * contrato/formato.py de referencia; nao alargar isto aqui sem alargar
+     * la. Os campos nao verificados vem de config empurrada pelo Odoo, nao
+     * do ADC — mas o risco e real, nao teorico. */
     if (!formato_identificador_valido(sensor_id) ||
         !formato_identificador_valido(area_id)) return -1;
     char v[32], g[32], o[32];
@@ -78,8 +96,11 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                      seq, timestamp, sensor_id, area_id, tipo_medida, v, unidade,
                      protocolo_origem, status_leitura, cert_ver, g, o);
     if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
+    /* Confere ANTES de escrever novo_hash: se saida for curto demais, o
+     * chamador que ignorar o -1 nao pode herdar um hash valido para uma
+     * linha que nunca foi escrita — desincronizaria a cadeia. */
+    if ((size_t)n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
     encadear(hash_anterior, sem_hash, novo_hash);
     n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
-    if (n < 0 || (size_t)n >= max) return -1;
     return n;
 }

@@ -75,3 +75,6 @@ CONFIG_FATFS_MAX_LFN=255
 # ficheiro e gitignored — por isso a correccao desaparecia a cada maquina nova e
 # a armadilha "mordeu tres vezes". Aqui fica versionada.
 CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# %.4f e CONTRATO (src/contrato/fmt_num.c). O nano format muda os bytes emitidos.
+CONFIG_NEWLIB_NANO_FORMAT=n

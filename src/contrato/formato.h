@@ -31,7 +31,8 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]);
 /* Monta a linha de leitura sem o campo `sig` (assinatura fica para outra
  * task) e encadeia o hash com o da linha anterior. Devolve o comprimento
  * escrito, ou -1 se sensor_id/area_id forem invalidos (ver
- * formato_identificador_valido). */
+ * formato_identificador_valido) OU se `saida` for curto demais — ver o
+ * comentario em formato.c sobre so estes dois campos serem verificados. */
 int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                           unsigned seq, const char *timestamp, const char *sensor_id,
                           const char *area_id, const char *tipo_medida, double valor,

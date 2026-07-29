@@ -58,6 +58,23 @@ foi para a partição certa.
 
 ## Pendente
 
+### Apanhado na revisao de qualidade da T2 (2026-07-29)
+- [ ] **`pio test -e native -f test_formato` ja nao seleciona os testes da T2.**
+  O `-f` do plano usa fnmatch e `test_formato` nao casa com `test_formato_linha`
+  — esse comando corre so os 13 casos de `test_formato`, nao os 24+ que existem
+  hoje. Usar `-f "test_formato*"` (com aspas, senao o shell expande) ou
+  `pio test -e native` sem filtro nenhum. As contagens de testes no texto do
+  plano ja estao desatualizadas por este motivo — nao confiar nelas, correr e
+  contar.
+- [ ] **`fmt_valor`/`fmt_coef` devolvem `void` e truncam em silencio**, o que
+  contradiz a regra que `src/rede/mqtt_payload.h:16-18` ja diz por escrito
+  ("Nunca truncam: meio JSON e pior do que nenhum") — aqui e meia linha de um
+  registo assinado e encadeado por hash. Exposicao hoje e pequena: `escala.c`
+  limita a leitura de 4-20 mA e so haveria risco com `|v| >= 1e30`. Mas a T3
+  traz `limite_min_vigente`/`limite_max_vigente` vindos de config do Odoo, bem
+  menos limitados. Devolver `int` de `fmt_valor`/`fmt_coef` e a forma certa,
+  mas muda uma assinatura dada pelo plano — decisao de escopo da T3, nao desta.
+
 ### Apanhado ao medir o buzzer (2026-07-29)
 - [ ] **O batimento de status MQTT conta ciclos, nao tempo.** `coleta.c` publica
   o status retido em `ciclos % 30`, documentado como "de 30 em 30 s". Medido na

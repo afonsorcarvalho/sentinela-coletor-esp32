@@ -4,9 +4,11 @@
 #include <stddef.h>
 
 /*
- * Formatacao numerica que casa byte a byte com o lado Python do contrato
- * (contrato/formato.py). Ver src/contrato/fmt_num.c para os limites conhecidos
- * de divergencia com Python str().
+ * Formatacao numerica do lado C do contrato. NAO reproduz o str(valor) do
+ * Python — e uma regra propria (%.4f aparado), deterministica e estavel.
+ * O hash e calculado sobre o texto que este ficheiro escreve, entao o que
+ * importa e essa estabilidade, nao igualdade com o repr() do Python. Ver
+ * src/contrato/fmt_num.c para os limites conhecidos de divergencia.
  */
 
 /* Sempre "%.4f" — usado nos coeficientes de calibracao (cal_ganho/cal_offset),
