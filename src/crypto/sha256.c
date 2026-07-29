@@ -1,6 +1,8 @@
 /* SHA-256 vendorizado de B-Con/crypto-algorithms (dominio publico). Algoritmo
- * inalterado; so os nomes dos tipos foram prefixados com sha256_ para nao
- * poluir o namespace global com WORD/BYTE. Especificacao: FIPS 180-2. */
+ * inalterado; os nomes dos tipos foram prefixados com sha256_ para nao poluir
+ * o namespace global com WORD/BYTE, e o indice de sha256_update passou de WORD
+ * (32 bits, o upstream dá a volta e trata mensagens >4 GiB como mais curtas)
+ * para size_t. Especificacao: FIPS 180-2. */
 #include <string.h>
 #include "crypto/sha256.h"
 

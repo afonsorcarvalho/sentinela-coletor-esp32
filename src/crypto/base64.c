@@ -5,7 +5,12 @@ static const char ALFABETO[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 
 size_t base64_encode(const uint8_t *dado, size_t n, char *saida, size_t saida_max) {
     size_t necessario = ((n + 2) / 3) * 4;
-    if (necessario + 1 > saida_max) return 0;
+    if (necessario + 1 > saida_max) {
+        /* Sem isto, um chamador que confia no header (0 = invalido, mas ainda
+         * le `saida`) apanha lixo da pilha em vez de string vazia. */
+        if (saida_max) saida[0] = '\0';
+        return 0;
+    }
 
     size_t o = 0;
     size_t i = 0;
@@ -63,6 +68,8 @@ size_t base64_decode(const char *texto, uint8_t *saida, size_t saida_max) {
         /* So o ultimo grupo pode ter '=', e so nas duas ultimas posicoes. */
         if (v0 < 0 || v0 == 64 || v1 < 0 || v1 == 64 || v2 < 0 || v3 < 0) return 0;
         if (v2 == 64 && v3 != 64) return 0;
+        int ultimo = (i + 4 == len);
+        if (!ultimo && (v2 == 64 || v3 == 64)) return 0;
 
         uint32_t tripla = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) |
                           ((uint32_t)(v2 == 64 ? 0 : v2) << 6) | (uint32_t)(v3 == 64 ? 0 : v3);

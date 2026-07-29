@@ -15,6 +15,13 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                              const char *fingerprint, const char *data_referencia,
                              const char *timezone_offset, const char *firmware_version,
                              const char *cliente_id, const char *site_id) {
+    /* So estes 4 campos sao validados. `fingerprint`, `data_referencia`,
+     * `timezone_offset`, `firmware_version` e `tipo_arquivo` entram sem
+     * verificacao — um '\n' em qualquer um deles forja uma linha extra no
+     * cabecalho (ex.: fingerprint = "9F\n# cliente_id: OUTRO" duplica o
+     * cliente_id). E a mesma assimetria do contrato/formato.py de referencia;
+     * nao alargar isto aqui sem alargar la, senao os dois lados divergem byte
+     * a byte. */
     const char *ids[] = {coletor_id, hub_id, cliente_id, site_id};
     for (size_t i = 0; i < 4; i++) {
         if (!formato_identificador_valido(ids[i])) return -1;

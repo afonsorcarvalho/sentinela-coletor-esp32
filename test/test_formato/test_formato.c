@@ -22,6 +22,21 @@ static const char *CABECALHO_ESPERADO =
     "protocolo_origem|status_leitura|cert_ver|cal_ganho|cal_offset|hash|sig\n"
     "# dia_anterior_hash_final: N/A\n";
 
+/* Gerado hoje correndo o contrato/formato.py real — verbatim, nao escrito a mao. */
+static const char *CABECALHO_ALARMES_ESPERADO =
+    "# schema_version: 3\n"
+    "# tipo_arquivo: alarmes\n"
+    "# cliente_id: CLI-000123\n"
+    "# site_id: SITE-0001\n"
+    "# coletor_id: COL-TEST-01\n"
+    "# hub_id: HUB-TEST-01\n"
+    "# coletor_pubkey_fingerprint: 9F:3A:7E:B1\n"
+    "# data_referencia: 2026-07-27\n"
+    "# timezone_offset: -03:00\n"
+    "# firmware_version: 0.1.0\n"
+    "# colunas: seq|timestamp|sensor_id|area_id|tipo_medida|tipo_evento|"
+    "tipo_violacao|valor|limite_min_vigente|limite_max_vigente|hash|sig\n";
+
 void test_cabecalho_leituras_bate_com_o_python(void) {
     char buf[1024];
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL-TEST-01",
@@ -43,14 +58,40 @@ void test_cabecalho_alarmes_nao_tem_dia_anterior(void) {
     formato_montar_cabecalho(buf, sizeof buf, "alarmes", "COL-TEST-01", "HUB-TEST-01",
                              "9F:3A:7E:B1", "2026-07-27", "-03:00", "0.1.0",
                              "CLI-000123", "SITE-0001");
+    /* Comparacao byte a byte — o strstr sozinho passa com um espaco a mais
+     * depois de "# colunas:", uma linha trocada ou um schema_version errado. */
+    TEST_ASSERT_EQUAL_STRING(CABECALHO_ALARMES_ESPERADO, buf);
+    /* Marcador de intencao: a ausencia do campo, e nao so o byte a byte. */
     TEST_ASSERT_NULL(strstr(buf, "dia_anterior_hash_final"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "# tipo_arquivo: alarmes\n"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "|tipo_evento|tipo_violacao|"));
 }
 
 void test_identificador_com_pipe_e_rejeitado(void) {
     char buf[1024];
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL|MAU",
+                                     "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* O loop de validacao percorre 4 ids (coletor, hub, cliente, site); um loop
+ * cortado para so o indice 0 passaria nos dois testes acima sem ser notado.
+ * site_id e o ULTIMO da lista em formato.c — o caso que prova que o loop
+ * corre ate ao fim, nao so a primeira iteracao. */
+void test_identificador_invalido_no_ultimo_indice_e_rejeitado(void) {
+    char buf[1024];
+    int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL-TEST-01",
+                                     "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE|MAU");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* O ramo que importa de verdade: um '\n' num identificador forja uma linha
+ * inteira do cabecalho (o '|' so quebra a tabela de colunas). Nenhum teste
+ * anterior passava por \n/\r em formato_identificador_valido. */
+void test_identificador_com_quebra_de_linha_e_rejeitado(void) {
+    char buf[1024];
+    int n = formato_montar_cabecalho(buf, sizeof buf, "leituras",
+                                     "COL-TEST-01\n# cliente_id: OUTRO",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
                                      "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
     TEST_ASSERT_EQUAL_INT(-1, n);
@@ -88,6 +129,15 @@ void test_base64_decode_vetores_conhecidos(void) {
     TEST_ASSERT_EQUAL_MEMORY("M", buf, 1);
 }
 
+/* Buffer curto demais: nao pode devolver 0 e deixar `saida` por escrever — um
+ * chamador que trata 0 como "vazio" e le mesmo assim apanha lixo da pilha. */
+void test_base64_encode_buffer_curto_deixa_saida_terminada(void) {
+    char buf[4] = {'X', 'X', 'X', 'X'};
+    size_t n = base64_encode((const uint8_t *)"Man", 3, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_UINT(0, n);
+    TEST_ASSERT_EQUAL_STRING("", buf);
+}
+
 void test_base64_round_trip(void) {
     const uint8_t original[] = {0x00, 0x01, 0x02, 0xFF, 0xAB, 0x7E, 0x10, 0x9D};
     char codificado[32];
@@ -111,15 +161,51 @@ void test_base64_decode_entrada_invalida(void) {
     TEST_ASSERT_EQUAL_UINT(0, base64_decode("", buf, sizeof buf));
 }
 
+/* '=' so pode aparecer no ULTIMO grupo de 4. Um '=' num grupo do meio e uma
+ * entrada corrompida ou concatenada por engano — nao um valor de 0 valido. */
+void test_base64_decode_padding_no_meio_e_rejeitado(void) {
+    uint8_t buf[16];
+
+    TEST_ASSERT_EQUAL_UINT(0, base64_decode("TQ==TQ==", buf, sizeof buf));
+    TEST_ASSERT_EQUAL_UINT(0, base64_decode("TW==TWFu", buf, sizeof buf));
+}
+
+/* Vetores oficiais do FIPS 180-2. A entrada unica ate agora era o cabecalho de
+ * 434 bytes: 434 % 64 = 50, sempre < 56, entao o ramo de dois blocos de
+ * sha256_final (datalen >= 56, quando o padding nao cabe no bloco corrente)
+ * nunca corria. "" e "abc" cobrem mensagens curtas; a de 56 bytes cai bem em
+ * cima do limite e forca esse segundo ramo. */
+void test_sha256_vetores_fips(void) {
+    char hash[65];
+
+    sha256_hex("", 0, hash);
+    TEST_ASSERT_EQUAL_STRING(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hash);
+
+    sha256_hex("abc", 3, hash);
+    TEST_ASSERT_EQUAL_STRING(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hash);
+
+    static const char *msg56 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    sha256_hex(msg56, strlen(msg56), hash);
+    TEST_ASSERT_EQUAL_STRING(
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", hash);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_cabecalho_leituras_bate_com_o_python);
     RUN_TEST(test_seed_da_cadeia_bate_com_o_python);
     RUN_TEST(test_cabecalho_alarmes_nao_tem_dia_anterior);
     RUN_TEST(test_identificador_com_pipe_e_rejeitado);
+    RUN_TEST(test_identificador_invalido_no_ultimo_indice_e_rejeitado);
+    RUN_TEST(test_identificador_com_quebra_de_linha_e_rejeitado);
     RUN_TEST(test_base64_encode_vetores_conhecidos);
+    RUN_TEST(test_base64_encode_buffer_curto_deixa_saida_terminada);
     RUN_TEST(test_base64_decode_vetores_conhecidos);
+    RUN_TEST(test_base64_decode_padding_no_meio_e_rejeitado);
     RUN_TEST(test_base64_round_trip);
     RUN_TEST(test_base64_decode_entrada_invalida);
+    RUN_TEST(test_sha256_vetores_fips);
     return UNITY_END();
 }

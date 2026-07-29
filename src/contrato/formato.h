@@ -3,6 +3,18 @@
 
 #include <stddef.h>
 
+/*
+ * Lado C do contrato/formato.py no repositorio odoo_sentinela.
+ *
+ * As strings que estas funcoes emitem SAO o contrato: e sobre os bytes exatos
+ * do cabecalho e das linhas que a cadeia de hash SHA-256 e assinada, e e
+ * contra esses mesmos bytes que o servidor valida. Reformatar uma linha,
+ * mudar um espaco ou trocar a ordem de um campo nao da erro de compilacao —
+ * da um ficheiro que o servidor rejeita em silencio, ou pior, que passa e
+ * quebra a cadeia de outro dia. Qualquer mudanca aqui tem de vir acompanhada
+ * da mudanca equivalente no formato.py, nunca so de um lado.
+ */
+
 #define COLUNAS_LEITURAS "seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|" \
                          "protocolo_origem|status_leitura|cert_ver|cal_ganho|cal_offset|hash|sig"
 #define COLUNAS_ALARMES  "seq|timestamp|sensor_id|area_id|tipo_medida|tipo_evento|" \
