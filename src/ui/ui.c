@@ -505,14 +505,21 @@ static char relogio_hora[UI_HIST_HORA] = "--:--:--";
 const char *ui_relogio_dia(void) { return relogio_dia; }
 const char *ui_relogio_hora(void) { return relogio_hora; }
 
-void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
+void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
+                         unsigned long sd_livre_kb,
                          const char *dia, const char *hora) {
     ui_lock();
     lv_label_set_text_fmt(rot_wifi, LV_SYMBOL_WIFI " %s", wifi_ok ? "OK" : "--");
     lv_obj_set_style_text_color(rot_wifi, lv_color_hex(wifi_ok ? COR_OK : COR_OFFLINE), 0);
     lv_label_set_text_fmt(rot_mqtt, LV_SYMBOL_UPLOAD " %s", mqtt_ok ? "OK" : "--");
     lv_obj_set_style_text_color(rot_mqtt, lv_color_hex(mqtt_ok ? COR_OK : COR_OFFLINE), 0);
-    lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
+    if (sd_ok) {
+        lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
+        lv_obj_set_style_text_color(rot_sd, lv_color_hex(COR_TEXTO_FRACO), 0);
+    } else {
+        lv_label_set_text(rot_sd, LV_SYMBOL_SD_CARD " sem cartao");
+        lv_obj_set_style_text_color(rot_sd, lv_color_hex(COR_ALARME), 0);
+    }
     lv_label_set_text(rot_hora, hora ? hora : "--:--:--");
     if (dia && *dia) snprintf(relogio_dia, sizeof relogio_dia, "%s", dia);
     if (hora && *hora) snprintf(relogio_hora, sizeof relogio_hora, "%s", hora);

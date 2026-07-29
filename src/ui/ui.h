@@ -22,8 +22,13 @@ void ui_destravar_para_captura(void *ctx);
 
 /* `dia` no formato "DD/MM" e `hora` em "HH:MM:SS". A barra superior mostra so a
  * hora; o `dia` existe porque o historico de alarmes carimba episodios que
- * atravessam a meia-noite, e "14:03" sozinho nao distingue ontem de hoje. */
-void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
+ * atravessam a meia-noite, e "14:03" sozinho nao distingue ontem de hoje.
+ *
+ * `sd_ok` a falso escreve "sem cartao" a vermelho em vez do espaco livre: sem
+ * isto o `sd_livre_kb` fica a zero na falha e a barra mostra "0 MB", o que se le
+ * como cartao CHEIO — o problema oposto. */
+void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
+                         unsigned long sd_livre_kb,
                          const char *dia, const char *hora);
 
 void ui_registrar_sensor(const char *sensor_id, const char *area_id,

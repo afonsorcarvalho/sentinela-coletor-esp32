@@ -231,7 +231,8 @@ static void tarefa_coleta(void *arg) {
         char dia[8], hora[16];
         relogio_dia_curto(dia, sizeof dia);
         relogio_hora_curta(hora, sizeof hora);
-        ui_atualizar_status(wifi_ligado(), mqtt_ligado(), sd_livre, dia, hora);
+        ui_atualizar_status(wifi_ligado(), mqtt_ligado(), armazenamento_montado(),
+                            sd_livre, dia, hora);
 
         ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), mqtt_ligado(),
                                mqtt_motivo_falha(), sd_livre, "", 0, relogio_fonte());
