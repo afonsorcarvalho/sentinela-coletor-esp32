@@ -34,7 +34,7 @@ de vez em quando. Dai o buzzer.
 | D3 | Aviso em **faixa no topo + barra de estado**, na `lv_layer_top()` | As telas cheias sao opacas de 800x480 e tapam a barra. Uma faixa na camada de conteudo ficava escondida exactamente quando o tecnico esta a investigar |
 | D4 | A coleta **continua** sem cartao | O design manda: *"Continua publicando leitura por MQTT, marcada como sem lastro"*. Parar de medir por nao haver onde guardar perde duas coisas em vez de uma |
 | D5 | Buzzer no **DO0 = OD0 do CH422G** (comando `0x23`, bit `0x01`) | E o que a placa tem. Saida digital isolada, sem PWM — **exige buzzer activo**, confirmado pelo Afonso |
-| D6 | Padroes **distintos por ritmo**, nao so por duracao | Sensor: `200 on / 1800 off`. Sistema: `100/100 x3 + 2600 off`. Um trio nunca se confunde com um bipe unico, mesmo sem se contar |
+| D6 | Padroes **distintos por ritmo**, nao so por duracao | Sensor: `200 on / 1800 off`. Sistema: `100/100 x3 + 2400 off`. Um trio nunca se confunde com um bipe unico, mesmo sem se contar |
 | D7 | **Sistema ganha** quando as duas fontes tocam | Um sensor fora dos limites com o cartao fora significa que o desvio nao esta a ser gravado. Dois padroes sobrepostos nao se distinguem |
 | D8 | Alarme de sistema **nao se cala**; alarme de sensor cala por politica **do sensor** | Decisao do Afonso. A politica vem do Odoo por sensor: B (rearma em 10 min) ou C (ate a condicao sair e voltar). **Default B** |
 | D9 | Buzzer em **tarefa propria de 50 ms**, nao num temporizador do LVGL | Tem de tocar com a UI encravada — e nessa altura e quando mais importa. 50 ms e a resolucao que o trio de 100 ms exige |
@@ -108,7 +108,7 @@ testa-se no host, nao com o ouvido.
 | fonte | padrao | ciclo |
 |---|---|---|
 | Sensor em alarme | `200 ms on / 1800 ms off` | 2 s |
-| Sistema (sem cartao) | `100 on / 100 off`, tres vezes, depois `2600 off` | 3 s |
+| Sistema (sem cartao) | `100 on / 100 off`, tres vezes, depois `2400 off` | 3 s |
 
 O bipe do sensor e insistente mas suportavel durante horas: e uma condicao de
 processo, alguem tem de ir ver, nao e emergencia.
