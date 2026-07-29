@@ -99,7 +99,16 @@ e confirmar o valor no ficheiro gerado — nunca no defaults.
   sozinho no CH1 (`ACIMA`, com tempo decorrido na coluna), o que fecha também a
   dívida da "direcção da violação com duas fontes".
   Captura: `docs/capturas/t9-leitura-real-n4aib16.png`.
-- [ ] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT)
+- [x] T10 — Cliente MQTT (telemetria, alarme, status retido + LWT) — 2026-07-28.
+  Verificado contra o Mosquitto do hub (`192.168.0.211:1883`), do lado do broker e
+  nao do coletor: telemetria em
+  `sentinela/telemetria/HUB-0001A2F3/COL-ESP32-01/SNR-ESP32-0{1,2}`; alarme com as
+  **duas bordas** (`entrada_alarme` a 21,59 °C e `saida_alarme` a 19,65 °C, com o
+  limite temporariamente a 20 °C); status retido com batimento de 30 s; e LWT
+  `{"estado":"offline"}` a substituir o retido com a placa presa no bootloader.
+  Espia em `tools/mqtt_espia.py`.
+  **Por ligar:** `mqtt_registrar_callback_config` existe e o cliente ja assina
+  `sentinela/config/coletor/{coletor_id}`, mas ninguem regista callback — e a T11.
 - [ ] T11 — Agente de configuração (config retida → NVS)
 - [ ] T12 — Servidor FTP read-only
 - [ ] T13 step 3 — UI: dashboard de tiles (bloqueado: precisa de `leitura_t` da T9 e do estado de MQTT da T10)
