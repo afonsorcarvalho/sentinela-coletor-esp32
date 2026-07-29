@@ -101,6 +101,15 @@ int mqtt_iniciar(void) {
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = uri,
         /*
+         * Keepalive de 30 s em vez dos 120 s de omissao. E ele que decide quanto
+         * tempo um coletor morto continua a aparecer como vivo: o broker so
+         * publica o LWT quando o keepalive expira, e uma placa que perde energia
+         * nao envia FIN nenhum. Num sistema que existe para provar monitorizacao
+         * continua, dois minutos de mentira sao muitos; o custo e um PINGREQ de
+         * 2 bytes de meio em meio minuto.
+         */
+        .session.keepalive = 30,
+        /*
          * O LWT tem de estar configurado ANTES de ligar — e o broker que o
          * publica quando nos calamos sem nos despedir, e um coletor que morre
          * sem isto fica "online" na SPA para sempre. Retido pela mesma razao:

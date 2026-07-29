@@ -38,9 +38,17 @@ static const char *TAG = "coleta";
 
 /*
  * ponytail: tabela fixa ate a T11 (agente de config) existir. Descreve a
- * bancada real — um N4AIB16 no endereco 1 com dois transdutores — e NAO vem do
- * Odoo, por isso nao serve para gravar ficheiro assinado: os sensor_id tem de
- * casar com o cadastro, senao a ingestao rejeita.
+ * bancada real — um N4AIB16 no endereco 1 com dois transdutores.
+ *
+ * Os sensor_id e a area vem agora do cadastro do Odoo (coletor id 884,
+ * COL-ESP32-01, area "Bancada RS-485", site Hospital Demonstracao), portanto ja
+ * casam com a ingestao. O que continua inventado sao os LIMIARES DE ALARME
+ * (10..40 C e -25..25 Pa): esses descem pela config, e ate ela chegar um alarme
+ * daqui nao significa nada em termos regulatorios.
+ *
+ * `tipo_medida` do canal 2 esta como "pressao_diferencial", que e como o cadastro
+ * lhe chama. Se a ingestao esperar outro token, e uma linha.
+ *
  * Substituir pela config descarregada, nao acrescentar mais linhas aqui.
  *
  * ATENCAO ao 0-20 mA: ao contrario do 4-20, nao tem zero vivo. Fio partido le
@@ -62,9 +70,9 @@ static const struct {
     double fisica_min, fisica_max; /* fora disto -> "suspeito" */
     double lmin, lmax;           /* limiar de alarme */
 } PADRAO[N_CANAIS] = {
-    {"TEMP-01", "Bancada", "temperatura", "C",  1,
+    {"SNR-ESP32-01", "Bancada RS-485", "temperatura", "C",  1,
      0.0, 20.0,   0.0, 100.0,   -1.0, 101.0,   10.0,  40.0},
-    {"PRES-01", "Bancada", "pressao",     "Pa", 2,
+    {"SNR-ESP32-02", "Bancada RS-485", "pressao_diferencial", "Pa", 2,
      0.0, 20.0, -50.0,  50.0,  -51.0,  51.0,  -25.0,  25.0},
 };
 

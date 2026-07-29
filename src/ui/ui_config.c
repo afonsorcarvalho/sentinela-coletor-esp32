@@ -491,39 +491,6 @@ static void montar_fase_campos(void) {
 
     ta_ssid = celula(campos, "SSID do WiFi", "rede-tecnica", 0);
     ta_senha_wifi = celula(campos, "Senha do WiFi", "", 1);
-    /* Mostrar o SSID ja gravado: sem isto o tecnico nao distingue "nunca foi
-     * configurado" de "esta configurado e a rede e que caiu". A senha nao volta
-     * a aparecer, nem mascarada — quem a quiser trocar escreve-a de novo. */
-    {
-        nvs_garantir();
-        nvs_handle_t h;
-        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-            char lido[64];
-            size_t n = sizeof lido;
-            if (nvs_get_str(h, NVS_CHAVE_SSID, lido, &n) == ESP_OK && lido[0]) {
-                lv_textarea_set_text(ta_ssid, lido);
-            }
-            n = sizeof lido;
-            if (nvs_get_str(h, NVS_CHAVE_BROKER, lido, &n) == ESP_OK && lido[0]) {
-                lv_textarea_set_text(ta_broker, lido);
-            }
-            n = sizeof lido;
-            if (nvs_get_str(h, NVS_CHAVE_COLETOR, lido, &n) == ESP_OK && lido[0]) {
-                lv_textarea_set_text(ta_coletor_id, lido);
-            }
-            n = sizeof lido;
-            if (nvs_get_str(h, NVS_CHAVE_HUB, lido, &n) == ESP_OK && lido[0]) {
-                lv_textarea_set_text(ta_hub_id, lido);
-            }
-            uint16_t porta = 0;
-            if (nvs_get_u16(h, NVS_CHAVE_PORTA, &porta) == ESP_OK && porta) {
-                char p[8];
-                snprintf(p, sizeof p, "%u", porta);
-                lv_textarea_set_text(ta_porta, p);
-            }
-            nvs_close(h);
-        }
-    }
     ta_broker = celula(campos, "Broker MQTT (host)", "192.168.1.10", 0);
     ta_porta = celula(campos, "Broker MQTT (porta)", "1883", 0);
     ta_coletor_id = celula(campos, "coletor_id", "COL-TEST-01", 0);
@@ -538,6 +505,46 @@ static void montar_fase_campos(void) {
     /* Ao contrario das senhas de WiFi/FTP, este nao pisca o digito: e o
      * segredo que trava esta propria tela. */
     lv_textarea_set_password_show_time(ta_pin_novo, 0);
+
+    /*
+     * Pre-preencher com o que ja esta gravado. TEM de ser depois de TODOS os
+     * campos existirem: quando isto estava logo a seguir ao ta_ssid, os campos
+     * criados mais abaixo ainda eram NULL, e o lv_textarea_set_text com NULL
+     * pendurava a tarefa main no arranque — ecra azul e task watchdog, sem
+     * chegar ao MQTT. Nao se via enquanto o NVS estava vazio, porque o `if`
+     * nunca entrava; apareceu no primeiro arranque depois de gravar o broker.
+     *
+     * A senha do WiFi nao volta a aparecer, nem mascarada. Quem a quiser trocar
+     * escreve-a de novo.
+     */
+    nvs_garantir();
+    nvs_handle_t h_pre;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h_pre) == ESP_OK) {
+        static const struct {
+            const char *chave;
+            lv_obj_t **campo;
+        } TEXTOS[] = {
+            {NVS_CHAVE_SSID, &ta_ssid},
+            {NVS_CHAVE_BROKER, &ta_broker},
+            {NVS_CHAVE_COLETOR, &ta_coletor_id},
+            {NVS_CHAVE_HUB, &ta_hub_id},
+        };
+        for (size_t i = 0; i < sizeof TEXTOS / sizeof TEXTOS[0]; i++) {
+            char lido[64];
+            size_t n = sizeof lido;
+            if (*TEXTOS[i].campo &&
+                nvs_get_str(h_pre, TEXTOS[i].chave, lido, &n) == ESP_OK && lido[0]) {
+                lv_textarea_set_text(*TEXTOS[i].campo, lido);
+            }
+        }
+        uint16_t porta = 0;
+        if (ta_porta && nvs_get_u16(h_pre, NVS_CHAVE_PORTA, &porta) == ESP_OK && porta) {
+            char p[8];
+            snprintf(p, sizeof p, "%u", porta);
+            lv_textarea_set_text(ta_porta, p);
+        }
+        nvs_close(h_pre);
+    }
 
     lv_obj_t *linha = lv_obj_create(campos);
     lv_obj_set_size(linha, LARG_CELULA, 58);
