@@ -985,12 +985,19 @@ E dentro do ciclo, junto ao bloco que ja usa `ciclos % 30`:
 
 ```c
         if (ciclos % SD_VERIFICA_CICLOS == 0) {
-            if (armazenamento_reavaliar()) {
-                /* So na transicao. */
-                int sem_cartao = !armazenamento_montado();
-                ui_aviso_sem_cartao(sem_cartao);
-                aviso_sistema(sem_cartao, (uint32_t)(esp_timer_get_time() / 1000));
-            }
+            (void)armazenamento_reavaliar();
+        }
+        /* A faixa e o buzzer alimentam-se TODOS OS CICLOS, e nao so na transicao
+         * que o reavaliar devolve. A barra de estado ja se actualiza a cada
+         * segundo a partir do armazenamento_montado(); se a faixa so mudasse na
+         * transicao, as duas passavam a poder discordar — e a que discorda e a
+         * que ninguem esta a olhar. Uma fonte, um ritmo.
+         * As duas chamadas sao baratas e idempotentes: escrever a mesma flag no
+         * LVGL nao redesenha nada. */
+        {
+            int sem_cartao = !armazenamento_montado();
+            ui_aviso_sem_cartao(sem_cartao);
+            aviso_sistema(sem_cartao, (uint32_t)(esp_timer_get_time() / 1000));
         }
 ```
 
@@ -1091,6 +1098,33 @@ desaparecer aqui, a decisao D3 nao foi implementada.
 
 Meter o cartao. Esperar 6 s.
 Expected: faixa some, barra volta a mostrar os MB, buzzer cala.
+
+- [ ] **Step 4b: Se o DO0 nao fizer nada — o OD_EN**
+
+**Fazer este passo PRIMEIRO se o buzzer estiver mudo**, antes de procurar o
+defeito no software.
+
+O `HARDWARE.md` §5.1 documenta o byte de modo do CH422G (`0x24`) com um bit
+`0x04` chamado **OD_EN**, e o arranque actual escreve `0x24 <- 0x01` (so o
+IO_OE), portanto o OD_EN esta **desligado**. A documentacao nao diz se o comando
+`0x23` depende dele, e o `CH422G.h` da Waveshare que ela cita nao esta no repo.
+
+Nao foi adivinhado de proposito: ligar o bit as cegas mexe na sequencia de
+arranque do painel, e trocar um buzzer mudo por um painel morto e um mau
+negocio.
+
+O teste, em `src/ui/ui.c`, na funcao `resetar_painel_e_toque`:
+
+```c
+    ch422g_escrever(ch422g_modo, CH422G_MODO_IO_OE | 0x04); /* + OD_EN */
+```
+
+Gravar e confirmar **as duas coisas**: que o buzzer passa a soar E que o painel
+continua a subir com a imagem certa. Se o painel morrer, reverter — e ai a
+saida isolada precisa de outra abordagem, e vale a pena ler o esquematico.
+
+Registar o resultado no `HARDWARE.md` §5.1 de qualquer maneira: a duvida ficou
+documentada, a resposta tambem tem de ficar.
 
 - [ ] **Step 5: O padrao, medido**
 
