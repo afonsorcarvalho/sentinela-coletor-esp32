@@ -53,13 +53,14 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
 }
 
 /* Encadeia o hash anterior com a linha (sem o campo hash) num unico SHA-256.
- * Task 3 (formato_linha_alarme, formato_rodape) reusa este helper.
+ * Chamado so por `selar`, abaixo — formato_rodape nao encadeia nada, o
+ * hash_final que ele imprime e o novo_hash da ultima linha.
  * Stream direto para sha256_update — sem buffer intermedio — porque um
  * buffer fixo (ex.: 1024 bytes) so e seguro enquanto nenhuma chamada
  * ultrapassar esse tamanho, um invariante que nao fica escrito em lado
- * nenhum e que Task 3 (mais duas chamadas) poderia furar em silencio: o
- * snprintf trunca sem avisar, produzindo um hash bem formado mas sobre
- * texto incompleto. */
+ * nenhum e que uma terceira chamada poderia furar em silencio: o snprintf
+ * trunca sem avisar, produzindo um hash bem formado mas sobre texto
+ * incompleto. */
 static void encadear(const char *hash_anterior, const char *linha_sem_hash,
                      char saida[65]) {
     sha256_ctx_t c;
@@ -67,6 +68,23 @@ static void encadear(const char *hash_anterior, const char *linha_sem_hash,
     sha256_update(&c, (const sha256_byte_t *)hash_anterior, strlen(hash_anterior));
     sha256_update(&c, (const sha256_byte_t *)linha_sem_hash, strlen(linha_sem_hash));
     sha256_hex_ctx(&c, saida);
+}
+
+/* Fecha a linha: confere que `saida` cabe ANTES de escrever novo_hash. Se
+ * saida for curto demais, o chamador que ignorar o -1 nao pode herdar um
+ * hash valido para uma linha que nunca foi escrita — desincronizaria a
+ * cadeia. Partilhado por formato_linha_leitura e formato_linha_alarme: os
+ * formatos de campo (que SAO o contrato) ficam em cada funcao, so o
+ * controlo de fluxo do fecho vem para aqui. Existia em duplicado ate esta
+ * revisao — o plano da Task 3 reintroduziu a ordem "encadear antes de medir
+ * saida" que a revisao da Task 2 ja tinha corrigido, e teve de ser apanhado
+ * a mao outra vez. Um `+66` so, em vez de dois. */
+static int selar(char *saida, size_t max, const char *hash_anterior,
+                 const char *sem_hash, char novo_hash[65]) {
+    size_t n = strlen(sem_hash);
+    if (n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
+    encadear(hash_anterior, sem_hash, novo_hash);
+    return snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
 }
 
 int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
@@ -94,13 +112,7 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                      seq, timestamp, sensor_id, area_id, tipo_medida, v, unidade,
                      protocolo_origem, status_leitura, cert_ver, g, o);
     if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
-    /* Confere ANTES de escrever novo_hash: se saida for curto demais, o
-     * chamador que ignorar o -1 nao pode herdar um hash valido para uma
-     * linha que nunca foi escrita — desincronizaria a cadeia. */
-    if ((size_t)n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
-    encadear(hash_anterior, sem_hash, novo_hash);
-    n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
-    return n;
+    return selar(saida, max, hash_anterior, sem_hash, novo_hash);
 }
 
 int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
@@ -118,25 +130,28 @@ int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
     char v[32], lmin[32], lmax[32];
     fmt_valor(valor, v, sizeof v);
     if (tem_min) fmt_valor(limite_min, lmin, sizeof lmin);
-    else snprintf(lmin, sizeof lmin, "\xE2\x80\x94");
+    else snprintf(lmin, sizeof lmin, "%s", "\xE2\x80\x94");
     if (tem_max) fmt_valor(limite_max, lmax, sizeof lmax);
-    else snprintf(lmax, sizeof lmax, "\xE2\x80\x94");
+    else snprintf(lmax, sizeof lmax, "%s", "\xE2\x80\x94");
     char sem_hash[512];
     int n = snprintf(sem_hash, sizeof sem_hash, "%u|%s|%s|%s|%s|%s|%s|%s|%s|%s",
                      seq, timestamp, sensor_id, area_id, tipo_medida, tipo_evento,
                      tipo_violacao, v, lmin, lmax);
     if (n < 0 || (size_t)n >= sizeof sem_hash) return -1;
-    /* Mesma ordem de formato_linha_leitura: confere ANTES de escrever
-     * novo_hash, senao um chamador que ignore o -1 herda um hash valido
-     * para uma linha que nunca foi escrita. */
-    if ((size_t)n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
-    encadear(hash_anterior, sem_hash, novo_hash);
-    n = snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
-    return n;
+    return selar(saida, max, hash_anterior, sem_hash, novo_hash);
 }
 
 int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
                    const char *assinatura_b64, const char *campo_total) {
+    /* Nenhum dos tres campos e validado — ao contrario das duas funcoes de
+     * linha, aqui isso e seguro porque na pratica os tres sao gerados pelo
+     * proprio firmware, nao digitados: `hash_final` vem de sha256_hex (hex
+     * puro), `assinatura_b64` vem de base64_encode (alfabeto sem '|' nem
+     * '\n') e `campo_total` e sempre um dos dois literais acima. Confirmado
+     * ao forcar a mao: formato_rodape(..., "abc", "S", "total\n# hash_final:
+     * FORJADO") emite uma linha "# hash_final:" forjada antes da real, e uma
+     * quebra de linha na assinatura parte o rodape em dois — por isso nao
+     * alargar esta funcao para aceitar texto de fora sem validar. */
     int n = snprintf(saida, max, "# %s: %u\n# hash_final: %s\n# assinatura: %s\n",
                      campo_total, total, hash_final, assinatura_b64);
     if (n < 0 || (size_t)n >= max) return -1;

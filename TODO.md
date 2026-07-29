@@ -174,15 +174,46 @@ foi para a partição certa.
 
 ### Host / native (sem hardware)
 - [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `c9394d5`
-- [ ] T2 — `fmt_num` + linha de leitura
-- [x] T3 — Linha de alarme + rodapé — 2026-07-29
+- [x] T2 — `fmt_num` + linha de leitura — 2026-07-29, `9d99b71`
+- [x] T3 — Linha de alarme + rodapé — 2026-07-29, `a8f8e05`
 - [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
 - [x] T5 — Escala, calibração, filtro EWMA — 2026-07-28, `39da0e7`
 - [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
 
 ### Alvo (ESP32)
 - [ ] T7 — Assinador ECDSA P-256, chave em NVS
-- [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem)
+- [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem).
+  **Tres coisas que quem escrever a T8 vai tropecar, apanhadas na revisao da T3
+  e deliberadamente NAO resolvidas ja (sem chamador ainda, resolver com o
+  primeiro):**
+  - `encadear` (o SHA-256 do hash anterior + linha, que e a regra de
+    encadeamento congelada) e `static` em `formato.c`. O reparo de cauda le
+    uma linha de TEXTO do cartao, nao 15 campos tipados, portanto nao pode
+    passar por `formato_linha_*`. Sem exportar como `formato_encadear`, a T8
+    ou reimplementa a regra de encadeamento em `src/armazenamento/arquivo.c`
+    — o contrato duplicado num segundo ficheiro — ou copia as seis linhas.
+    Exportar quando o primeiro chamador da T8 existir, nao antes.
+  - Nao ha constantes de tamanho, e **o proprio excerto de T8 do plano esta
+    errado por causa disso**: usa `char linha[512]`, menor que o maximo que
+    uma chamada bem sucedida pode produzir (`sem_hash` 511 + `|` + 64 hex +
+    NUL = 577). Um chamador dimensionado para 512 recebe `-1` silencioso
+    numa entrada longa mas legitima. `FORMATO_LINHA_MAX 577`,
+    `FORMATO_RODAPE_MAX 256`, `FORMATO_HASH_HEX 65` entram com esse primeiro
+    chamador.
+  - Nada no lote actual (T1–T3) exercita um ficheiro inteiro de ponta a
+    ponta — cabecalho -> seed -> linhas encadeadas -> rodape onde
+    `hash_final` E o hash da ultima linha. Essa ligacao hoje so existe como
+    coincidencia de literais entre dois binarios de teste separados. E
+    trabalho da T8, e e exactamente onde uma quebra silenciosa da cadeia se
+    esconderia.
+  **Pilha medida (revisao da T3):** `formato_linha_alarme` fica em ~1,9 kB no
+  pior caso a `-Os` em xtensa, dominado pelo caminho `%f` da newlib
+  (`_svfprintf_r` sozinha sao 800 bytes, e `CONFIG_NEWLIB_NANO_FORMAT` esta
+  por ligar, portanto e essa a rotina que corre). Contra
+  `xTaskCreate(tarefa_coleta, "coleta", 4096, …)` isso e ~46% da pilha da
+  tarefa, com o FatFS ainda por entrar na mesma cadeia de chamadas. A T3 nao
+  piorou isto — a linha de alarme e 32 bytes mais rasa que a de leitura — mas
+  precisa de uma verificacao de watermark antes de a T8 aterrar.
 - [ ] **Qual das quatro correcções destravou o RS-485, por apurar.** A gravação que
   passou a ler levava tudo junto: `gpio_reset_pin` nos 43/44, re-sincronização no
   parser, `uart_wait_tx_done`, e 300 ms entre transacções. O frame chega limpo
@@ -240,7 +271,7 @@ foi para a partição certa.
 ## Feito
 
 - 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
-  `feat/contrato-arquivo-assinado`). `formato_linha_alarme` (travessao
+  `feat/contrato-arquivo-assinado`, `a8f8e05`). `formato_linha_alarme` (travessao
   "\xE2\x80\x94" quando `tem_min`/`tem_max` a zero, mesma validacao de
   sensor_id/area_id de `formato_linha_leitura`) e `formato_rodape`
   (`total_linhas`/`total_eventos`, `hash_final`, `assinatura`) em `formato.c`.
@@ -253,11 +284,13 @@ foi para a partição certa.
   `novo_hash` por `encadear()` ANTES de confirmar que `saida` cabia — mesma
   ordem que a revisao da T2 corrigiu em `formato_linha_leitura`. Aplicada a
   mesma forma aqui: confere `(size_t)n + 66 > max` antes de chamar `encadear`.
-  **12 testes de host** (`test_formato_alarme`), fixtures geradas correndo o
-  `contrato/formato.py` real (nao inventadas): cabecalho/seed, linha simples,
-  limite ausente (travessao), ambos os limites ausentes, par encadeado (hash
-  da primeira linha alimentando a segunda), rodape com `total_linhas`,
-  `total_eventos` e `total=0`. Suite completa: **116/116** (`pio test -e native`).
+  **13 testes de host** (`test_formato_alarme`, o 13.º acrescentado na
+  revisao — ver abaixo), fixtures geradas correndo o `contrato/formato.py`
+  real (nao inventadas): cabecalho/seed, linha simples, limite ausente nos
+  dois sentidos (min ausente/max presente e o inverso), ambos os limites
+  ausentes, par encadeado (hash da primeira linha alimentando a segunda),
+  rodape com `total_linhas`, `total_eventos` e `total=0`. Suite completa
+  apos a revisao: **117/117** (`pio test -e native`).
   **Verificado por mutacao, cada uma isolada e revertida:** `+66` trocado por
   `+65` (derruba so a fronteira, retorno mente sobre o comprimento) e por `+67`
   (derruba so a fronteira, rejeita um buffer que cabia); guard de
@@ -275,6 +308,22 @@ foi para a partição certa.
   assinatura dada pelo plano em duas tasks (T2 e T3) de uma vez, portanto fica
   como item unico de escopo em vez de duas correcoes separadas. Ver a entrada
   ja registada acima em "Apanhado na revisao de qualidade da T2".
+  **Follow-ups da revisao de qualidade, aplicados no mesmo commit da revisao:**
+  o `+66` existia duplicado entre `formato_linha_leitura` e
+  `formato_linha_alarme` — extraido para `selar()` (`formato.c`), um so
+  guard, verificado que os mutantes `+65`/`+67` continuam a derrubar AS DUAS
+  fronteiras (leitura e alarme) a partir da constante unica; os tres testes
+  de `formato_rodape` nao tinham proveniencia do Python — ganharam o
+  comentario com a chamada exacta a `montar_rodape`; faltava o par
+  `tem_min=0`/`tem_max=1` (so o inverso estava coberto) — adicionado com
+  fixture gerada pelo Python real; `snprintf(buf, n, "\xE2\x80\x94")` passava
+  o travessao como formato — trocado por `snprintf(buf, n, "%s", "\xE2\x80\x94")`;
+  comentarios do `formato.h` reorganizados (convencao de retorno num sitio
+  so, `formato_hash_seed` documentada quanto a nao incluir `hdr_sig`,
+  `formato_rodape` documentada quanto a deixar `saida` truncado no `-1` —
+  ao contrario das duas funcoes de linha — e quanto a nao validar os tres
+  campos por serem sempre gerados pelo proprio firmware). Suite final:
+  **117/117.**
 
 - 2026-07-29 — **T1 — SHA-256, base64 e cabecalho canonico** (ramo
   `feat/contrato-arquivo-assinado`, `c9394d5`). SHA-256 vendorizado de

@@ -13,6 +13,22 @@
  * da um ficheiro que o servidor rejeita em silencio, ou pior, que passa e
  * quebra a cadeia de outro dia. Qualquer mudanca aqui tem de vir acompanhada
  * da mudanca equivalente no formato.py, nunca so de um lado.
+ *
+ * Convencao de retorno (formato_montar_cabecalho, formato_linha_leitura,
+ * formato_linha_alarme, formato_rodape): devolvem o numero de bytes escritos
+ * em `saida` (sem contar o NUL) em sucesso, ou -1 se os identificadores
+ * validados forem invalidos OU se `saida` for curto demais para o conteudo —
+ * ver o comentario de cada funcao em formato.c para saber que campos sao
+ * validados. `formato_identificador_valido` foge a regra: devolve 1/0
+ * (valido/invalido), nao um comprimento. `formato_hash_seed` nao devolve
+ * nada — escreve sempre exatamente 64 hex + NUL.
+ *
+ * Os -1 de "saida curto demais" NAO tem o mesmo contrato de estado nas duas
+ * familias: formato_linha_leitura e formato_linha_alarme deixam `saida` E
+ * `novo_hash` intocados (o comprimento final so se sabe depois de montar
+ * `sem_hash`, e o guard corre antes de qualquer escrita); formato_rodape
+ * pode deixar `saida` com o rodape TRUNCADO — ver a nota na sua declaracao
+ * abaixo.
  */
 
 #define COLUNAS_LEITURAS "seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|" \
@@ -21,18 +37,26 @@
                          "tipo_violacao|valor|limite_min_vigente|limite_max_vigente|hash|sig"
 
 int  formato_identificador_valido(const char *valor);
+
+/* Monta o cabecalho canonico (schema_version, tipo_arquivo, ids, colunas...).
+ * So coletor_id/hub_id/cliente_id/site_id sao validados — ver o comentario
+ * em formato.c. */
 int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                               const char *coletor_id, const char *hub_id,
                               const char *fingerprint, const char *data_referencia,
                               const char *timezone_offset, const char *firmware_version,
                               const char *cliente_id, const char *site_id);
+
+/* Semeia a cadeia de hash: SHA-256 do cabecalho canonico. Alimentar com o
+ * cabecalho ANTES de acrescentar hdr_sig — o seed e sobre o cabecalho
+ * canonico, nao sobre o ficheiro (Task 8 acrescenta uma linha
+ * "# hdr_sig: ..." depois do cabecalho, e essa linha fica de fora deste
+ * hash). */
 void formato_hash_seed(const char *cabecalho_canonico, char saida[65]);
 
 /* Monta a linha de leitura sem o campo `sig` (assinatura fica para outra
- * task) e encadeia o hash com o da linha anterior. Devolve o comprimento
- * escrito, ou -1 se sensor_id/area_id forem invalidos (ver
- * formato_identificador_valido) OU se `saida` for curto demais — ver o
- * comentario em formato.c sobre so estes dois campos serem verificados. */
+ * task) e encadeia o hash com o da linha anterior. So sensor_id/area_id sao
+ * validados — ver o comentario em formato.c. */
 int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
                           unsigned seq, const char *timestamp, const char *sensor_id,
                           const char *area_id, const char *tipo_medida, double valor,
@@ -42,9 +66,8 @@ int formato_linha_leitura(char *saida, size_t max, const char *hash_anterior,
 
 /* Monta a linha de alarme sem o campo `sig` e encadeia o hash com o da linha
  * anterior. `tem_min`/`tem_max` a zero escrevem o travessao "\xE2\x80\x94"
- * (U+2014) no lugar do limite, tal como o `None` do Python. Mesmas regras de
- * validacao e do mesmo -1 sem escrita de formato_linha_leitura — ver o
- * comentario em formato.c. */
+ * (U+2014) no lugar do limite, tal como o `None` do Python. So
+ * sensor_id/area_id sao validados — ver o comentario em formato.c. */
 int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
                          unsigned seq, const char *timestamp, const char *sensor_id,
                          const char *area_id, const char *tipo_medida,
@@ -53,8 +76,12 @@ int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
                          int tem_max, double limite_max, char novo_hash[65]);
 
 /* Monta o rodape selado (total, hash_final, assinatura). `campo_total` e
- * "total_linhas" ou "total_eventos", conforme o tipo de arquivo. Devolve -1
- * se `saida` for curto demais. */
+ * "total_linhas" ou "total_eventos", conforme o tipo de arquivo. Nenhum dos
+ * tres e validado — ver o comentario em formato.c sobre porque isso e
+ * seguro aqui e nao seria num campo vindo de fora.
+ * Se `saida` for curto demais, devolve -1 mas `saida` fica com o rodape
+ * TRUNCADO (nao com o buffer intocado como nas duas funcoes de linha) —
+ * nao gravar `saida` nesse caminho. */
 int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
                    const char *assinatura_b64, const char *campo_total);
 

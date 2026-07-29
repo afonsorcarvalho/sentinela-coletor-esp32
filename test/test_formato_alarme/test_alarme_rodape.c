@@ -47,6 +47,21 @@ void test_limite_ausente_vira_travessao(void) {
     TEST_ASSERT_NOT_NULL(strstr(linha, "|2.5|\xE2\x80\x94|"));
 }
 
+/* Follow-up de revisao (item 7): o par natural de test_limite_ausente_vira_travessao
+ * em falta — la e o MIN que falta, aqui e o MAX. Fixture gerada correndo
+ * gerar_linha_alarme("00", 1, "2026-07-27T08:05:00-03:00", "S1", "A1",
+ * "temperatura", "entrada_alarme", "acima_limite", 23.0, None, 22.0). */
+void test_limite_min_ausente_max_presente(void) {
+    char linha[512], hash[65];
+    formato_linha_alarme(linha, sizeof linha, "00", 1, "2026-07-27T08:05:00-03:00",
+        "S1", "A1", "temperatura", "entrada_alarme", "acima_limite",
+        23.0, 0, 0.0, 1, 22.0, hash);
+    TEST_ASSERT_EQUAL_STRING(
+        "1|2026-07-27T08:05:00-03:00|S1|A1|temperatura|entrada_alarme|acima_limite|"
+        "23.0|\xE2\x80\x94|22.0|"
+        "cb65652534f856171b83897290f91c3d55f0d6fc2bae8f5dc8be27510a5a1c13", linha);
+}
+
 /* Deviation 6: os dois limites ausentes ao mesmo tempo — o plano so testava
  * um. Fixture gerada correndo gerar_linha_alarme("00", 1, ..., 5.0, None, None). */
 void test_ambos_limites_ausentes(void) {
@@ -126,6 +141,11 @@ void test_linha_alarme_fronteira_exacta_do_buffer(void) {
     TEST_ASSERT_EQUAL_CHAR('X', hash[0]);
 }
 
+/* Follow-up de revisao (item 1): ate aqui os literais de rodape nao tinham
+ * proveniencia — liam-se como transcricao do proprio "%s: %u\n..." de
+ * formato.c em vez de conferencia cruzada. Fixture gerada correndo
+ * montar_rodape(2, "3278eac8...0014cef", "ASSIN==", "total_linhas"), saida
+ * conferida caracter a caracter contra a de baixo. */
 void test_rodape_de_leituras(void) {
     char buf[256];
     formato_rodape(buf, sizeof buf, 2,
@@ -138,7 +158,8 @@ void test_rodape_de_leituras(void) {
 }
 
 /* Deviation 6: campo_total = "total_eventos", o outro valor que a interface
- * nomeia e o plano nao exercita. */
+ * nomeia e o plano nao exercita. Fixture gerada correndo
+ * montar_rodape(5, "3278eac8...0014cef", "ASSIN==", "total_eventos"). */
 void test_rodape_de_eventos(void) {
     char buf[256];
     formato_rodape(buf, sizeof buf, 5,
@@ -150,7 +171,9 @@ void test_rodape_de_eventos(void) {
         "# assinatura: ASSIN==\n", buf);
 }
 
-/* Deviation 6: total == 0 — um dia sem alarmes tambem sela um ficheiro. */
+/* Deviation 6: total == 0 — um dia sem alarmes tambem sela um ficheiro.
+ * Fixture gerada correndo montar_rodape(0, "3278eac8...0014cef", "ASSIN==",
+ * "total_linhas"). */
 void test_rodape_com_total_zero(void) {
     char buf[256];
     formato_rodape(buf, sizeof buf, 0,
@@ -194,6 +217,7 @@ int main(void) {
     RUN_TEST(test_cabecalho_de_alarmes_semeia_a_cadeia);
     RUN_TEST(test_linha_de_alarme_bate_com_o_python);
     RUN_TEST(test_limite_ausente_vira_travessao);
+    RUN_TEST(test_limite_min_ausente_max_presente);
     RUN_TEST(test_ambos_limites_ausentes);
     RUN_TEST(test_segunda_linha_de_alarme_encadeia_no_hash_da_primeira);
     RUN_TEST(test_linha_alarme_rejeita_sensor_id_com_pipe);
