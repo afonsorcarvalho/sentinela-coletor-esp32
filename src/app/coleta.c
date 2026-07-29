@@ -32,8 +32,14 @@ static const char *TAG = "coleta";
 #define PERIODO_MS 1000
 /* 5 s: quem acaba de meter o cartao fica a olhar para o ecra, e 30 s le-se como
  * avariado. Menos do que isto paga latencia de I2C sem necessidade — o CS do
- * cartao vive no expansor. */
-#define SD_VERIFICA_CICLOS 5
+ * cartao vive no expansor.
+ *
+ * TEMPO e nao ciclos, e isto foi medido: este ciclo NAO corre a 1 Hz. Com o
+ * RS-485 sem dispositivo cada leitura espera o timeout, e uma volta chega a
+ * levar varios segundos — contar "5 ciclos" dava perto de 30 s, exactamente o
+ * valor que o spec diz que se le como avariado. Contar ciclos so funciona se o
+ * ciclo tiver duracao fixa, e este nao tem. */
+#define SD_VERIFICA_US (5 * 1000 * 1000)
 #define HISTERESE_N   3
 #define MARGEM_SAIDA  0.0
 /* Andaime de bring-up: custa ~43 s de arranque, por isso fica desligado. Mantido
@@ -165,6 +171,9 @@ static void tarefa_coleta(void *arg) {
 
     leitura_t leituras[N_CANAIS];
     unsigned ciclos = 0;
+    /* Zero: a primeira volta sonda logo, em vez de esperar cinco segundos por
+     * uma resposta que o main.c ja deu no arranque. */
+    int64_t proxima_sonda_sd_us = 0;
     while (1) {
         leitor_ler_dispositivo(ENDERECO, s_canais, N_CANAIS, leituras);
 
@@ -257,7 +266,8 @@ static void tarefa_coleta(void *arg) {
                                  sd_livre, wifi_rssi());
         }
 
-        if (ciclos % SD_VERIFICA_CICLOS == 0) {
+        if (esp_timer_get_time() >= proxima_sonda_sd_us) {
+            proxima_sonda_sd_us = esp_timer_get_time() + SD_VERIFICA_US;
             (void)armazenamento_reavaliar();
         }
         /* A faixa e o buzzer alimentam-se TODOS OS CICLOS, e nao so na transicao
