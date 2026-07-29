@@ -15,6 +15,7 @@
 #include "alarme/detector.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "aviso/padrao.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
@@ -29,6 +30,16 @@ static const char *TAG = "coleta";
 #define BAUD       9600
 #define ENDERECO      1
 #define PERIODO_MS 1000
+/* 5 s: quem acaba de meter o cartao fica a olhar para o ecra, e 30 s le-se como
+ * avariado. Menos do que isto paga latencia de I2C sem necessidade — o CS do
+ * cartao vive no expansor.
+ *
+ * TEMPO e nao ciclos, e isto foi medido: este ciclo NAO corre a 1 Hz. Com o
+ * RS-485 sem dispositivo cada leitura espera o timeout, e uma volta chega a
+ * levar varios segundos — contar "5 ciclos" dava perto de 30 s, exactamente o
+ * valor que o spec diz que se le como avariado. Contar ciclos so funciona se o
+ * ciclo tiver duracao fixa, e este nao tem. */
+#define SD_VERIFICA_US (5 * 1000 * 1000)
 #define HISTERESE_N   3
 #define MARGEM_SAIDA  0.0
 /* Andaime de bring-up: custa ~43 s de arranque, por isso fica desligado. Mantido
@@ -160,6 +171,9 @@ static void tarefa_coleta(void *arg) {
 
     leitura_t leituras[N_CANAIS];
     unsigned ciclos = 0;
+    /* Zero: a primeira volta sonda logo, em vez de esperar cinco segundos por
+     * uma resposta que o main.c ja deu no arranque. */
+    int64_t proxima_sonda_sd_us = 0;
     while (1) {
         leitor_ler_dispositivo(ENDERECO, s_canais, N_CANAIS, leituras);
 
@@ -213,8 +227,10 @@ static void tarefa_coleta(void *arg) {
                  * cartao de alarme que a UI ja tinha. */
                 ui_alarme_mostrar(s_canais[i].sensor_id, leituras[i].valor,
                                   s_estado[i].tipo_violacao == 1 ? "acima" : "abaixo", seg);
+                aviso_sensor(s_canais[i].sensor_id, 1);
             } else {
                 ui_alarme_esconder(s_canais[i].sensor_id);
+                aviso_sensor(s_canais[i].sensor_id, 0);
             }
         }
 
@@ -231,17 +247,39 @@ static void tarefa_coleta(void *arg) {
         char dia[8], hora[16];
         relogio_dia_curto(dia, sizeof dia);
         relogio_hora_curta(hora, sizeof hora);
-        ui_atualizar_status(wifi_ligado(), mqtt_ligado(), sd_livre, dia, hora);
+        ui_atualizar_status(wifi_ligado(), mqtt_ligado(), armazenamento_montado(),
+                            sd_livre, dia, hora);
 
         ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), mqtt_ligado(),
-                               mqtt_motivo_falha(), sd_livre, "", 0, relogio_fonte());
+                               mqtt_motivo_falha(), armazenamento_montado(),
+                               sd_livre, "", 0, relogio_fonte());
 
         /* Status retido de 30 em 30 s. E o batimento que diz a SPA que o coletor
          * existe; sem ele so o LWT falaria, e um coletor calado seria
          * indistinguivel de um coletor que nunca existiu. */
-        if (++ciclos % 30 == 0) {
+        /* Incremento fora da condicao: com dois `% n` a ler o mesmo contador, o
+         * `++ciclos` escondido dentro de um deles era duas contagens por ciclo a
+         * espera de acontecer. */
+        ciclos++;
+        if (ciclos % 30 == 0) {
             mqtt_publicar_status(0, (unsigned long)(esp_timer_get_time() / 1000000),
                                  sd_livre, wifi_rssi());
+        }
+
+        if (esp_timer_get_time() >= proxima_sonda_sd_us) {
+            proxima_sonda_sd_us = esp_timer_get_time() + SD_VERIFICA_US;
+            (void)armazenamento_reavaliar();
+        }
+        /* A faixa e o buzzer alimentam-se TODOS OS CICLOS, e nao so na transicao
+         * que o reavaliar devolve. A barra de estado ja se actualiza a cada
+         * segundo a partir do armazenamento_montado(); se a faixa so mudasse na
+         * transicao, as duas passavam a poder discordar — e a que discorda e a
+         * que ninguem esta a olhar. Uma fonte, um ritmo.
+         * As duas chamadas sao baratas e idempotentes. */
+        {
+            int sem_cartao = !armazenamento_montado();
+            ui_aviso_sem_cartao(sem_cartao);
+            aviso_sistema(sem_cartao, (uint32_t)(esp_timer_get_time() / 1000));
         }
 
         vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));

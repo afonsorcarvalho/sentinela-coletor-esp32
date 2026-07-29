@@ -2,8 +2,11 @@
 #include "freertos/task.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
+#include "aviso/buzzer.h"
+#include "aviso/padrao.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
@@ -44,6 +47,12 @@ void app_main(void) {
          * espera pelo WiFi de proposito, para nao atrasar o arranque da coleta. */
         mqtt_iniciar();
     }
+
+    /* Estado inicial do aviso, antes de a primeira sonda correr: sem isto o
+     * ecra so diria a verdade cinco segundos depois do arranque. */
+    ui_aviso_sem_cartao(!armazenamento_montado());
+    aviso_sistema(!armazenamento_montado(), (uint32_t)(esp_timer_get_time() / 1000));
+    buzzer_iniciar();
 
     coleta_iniciar();
 

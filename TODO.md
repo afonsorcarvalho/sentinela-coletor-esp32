@@ -58,6 +58,23 @@ foi para a partição certa.
 
 ## Pendente
 
+### Apanhado ao medir o buzzer (2026-07-29)
+- [ ] **O batimento de status MQTT conta ciclos, nao tempo.** `coleta.c` publica
+  o status retido em `ciclos % 30`, documentado como "de 30 em 30 s". Medido na
+  bancada: **o ciclo de coleta nao corre a 1 Hz** — com o RS-485 sem dispositivo
+  cada leitura espera o timeout e uma volta leva varios segundos, portanto o
+  batimento sai a cada ~3 minutos. A sonda do cartao tinha o mesmo defeito e ja
+  passou a contar microssegundos (`SD_VERIFICA_US`); esta ficou por corrigir
+  porque nao e deste ramo. **Importa:** o design usa este batimento como prova de
+  vida do coletor para a SPA, e um sinal de vida tres minutos atrasado e um sinal
+  de vida que mente.
+- [ ] **A coluna de alarmes reconstroi todos os cartoes LVGL a cada segundo**
+  enquanto houver algum alarme activo. O `ui_alarme_mostrar` marca `fita_suja` em
+  TODAS as chamadas e nao so na borda, e o `coleta.c` re-reporta cada alarme
+  activo por ciclo. Predatava este trabalho e nada foi mudado; fica registado
+  porque e o tipo de rotatividade de objectos por segundo de que a armadilha 11
+  fala.
+
 ### Divida conhecida da UI
 - [ ] **Flush nao espera pelo VSYNC antes do `lv_display_flush_ready`.**
   `descarregar()` em `ui.c` chama `esp_lcd_panel_draw_bitmap` e logo a seguir
@@ -189,6 +206,28 @@ foi para a partição certa.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **Aviso de cartao ausente e buzzer no DO0**
+  ([spec](docs/superpowers/specs/2026-07-29-aviso-sd-e-buzzer-design.md),
+  [plano](docs/superpowers/plans/2026-07-29-aviso-sd-e-buzzer.md)).
+  Deteccao do cartao nos dois sentidos (`armazenamento_reavaliar`: CMD13 para a
+  saida, tentativa de montagem para a entrada — nao ha pino de deteccao nesta
+  placa); faixa vermelha na `lv_layer_top()`, que e o que a faz sobreviver as
+  telas cheias; a barra e o diagnostico deixam de mostrar `0 MB` para cartao
+  ausente, que se lia como cartao CHEIO — o problema oposto; buzzer no DO0 com
+  padroes distintos por ritmo, silencio por politica do sensor (B/C, default B,
+  vem do Odoo com a T11), e o alarme de sistema que nao se cala.
+  Modulo puro `aviso/padrao.c` com **77 testes de host**, todos verificados por
+  mutacao da implementacao.
+  **Confirmado no hardware pelo Afonso:** cartao fora -> mensagem aparece;
+  cartao dentro -> mensagem sai; buzzer com a polaridade corrigida.
+  **O que so a medicao apanhou:** o ciclo de coleta NAO corre a 1 Hz (com o
+  RS-485 mudo cada leitura espera o timeout), portanto a sonda de "5 ciclos"
+  dava perto de 30 s — passou a contar microssegundos; o trio ocupa 500 ms e nao
+  600, porque tres bipes tem dois intervalos; e a saida e open-drain, portanto o
+  nivel estava invertido e o buzzer fazia "tres bipes de silencio".
+  **Fora de escopo, registado:** marcar a telemetria como "sem lastro" sem
+  cartao (T10) e o `politica_silencio` vindo do Odoo (T11).
 
 - 2026-07-28 — **Botao "Zerar CRC" no diagnostico.** Pedido do Afonso: poder
   avaliar uma intervencao no barramento sem os erros de ontem por cima.

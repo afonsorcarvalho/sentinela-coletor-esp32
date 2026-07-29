@@ -167,3 +167,60 @@ int armazenamento_anexar_linha(const char *caminho, const char *linha) {
     fclose(f);
     return falhou ? -1 : 0;
 }
+
+/*
+ * Duas perguntas diferentes, com custos diferentes:
+ *
+ * - Saiu? O CMD13 do sdmmc_get_status devolve erro se ninguem responde. Nao
+ *   monta nada nem abre ficheiros — e a pergunta barata, e a que se faz no caso
+ *   comum (cartao presente).
+ * - Entrou? So tentando montar. Nao ha pino de deteccao nesta placa (ver
+ *   HARDWARE.md §6: so MOSI/SCK/MISO e o CS), portanto nao ha alternativa.
+ *
+ * Quando a T8 escrever a cada leitura, a remocao passa a ser detectada de graca
+ * pela escrita a falhar, que e o instante que interessa. Esta sonda fica so para
+ * a insercao.
+ */
+int armazenamento_reavaliar(void) {
+    int antes = montado;
+
+    if (montado) {
+        if (sdmmc_get_status(cartao) != ESP_OK) {
+            ESP_LOGW(TAG, "cartao deixou de responder — desmontado");
+            /* Desmontar de verdade: deixar o VFS montado sobre um cartao que ja
+             * la nao esta faz a escrita seguinte bloquear em vez de falhar.
+             *
+             * Nao bloqueia aqui, apesar de o cartao ja nao responder: por dentro
+             * isto e f_mount(0), que descarta o objecto de filesystem sem tocar
+             * no disco, mais a libertacao do dispositivo SPI. Zero comandos SD.
+             * O preco e a janela suja do FatFs ser deitada fora em vez de
+             * escrita — que e exactamente o que se quer com o cartao ausente, e
+             * que nao custa nada porque anexar_linha ja faz fsync por linha. */
+            esp_vfs_fat_sdcard_unmount(SD_PONTO_MONTAGEM, cartao);
+            cartao = NULL;
+            montado = 0;
+        }
+    } else {
+        /* Silenciar a tentativa falhada: sem cartao isto corre de 5 em 5
+         * segundos para sempre, e encheria a consola de ruido que nao e novidade
+         * nenhuma. O aviso ja esta no ecra.
+         *
+         * Calar so o TAG deste ficheiro nao chegava: quem grita mais alto e o
+         * "vfs_fat_sdmmc" do IDF, com um ESP_LOGE por degrau da escada de
+         * frequencias. O que ha por baixo desse (sdmmc_init, sdspi_host) so fala
+         * em DEBUG, portanto nao precisa de mordaca. */
+        static const char *const CALADOS[] = {"sd", "vfs_fat_sdmmc"};
+        esp_log_level_t niveis[sizeof CALADOS / sizeof CALADOS[0]];
+        for (size_t i = 0; i < sizeof CALADOS / sizeof CALADOS[0]; i++) {
+            niveis[i] = esp_log_level_get(CALADOS[i]);
+            esp_log_level_set(CALADOS[i], ESP_LOG_NONE);
+        }
+        (void)armazenamento_montar_sd();
+        for (size_t i = 0; i < sizeof CALADOS / sizeof CALADOS[0]; i++) {
+            esp_log_level_set(CALADOS[i], niveis[i]);
+        }
+        if (montado) ESP_LOGI(TAG, "cartao inserido");
+    }
+
+    return montado != antes;
+}

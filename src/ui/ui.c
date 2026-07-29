@@ -46,6 +46,7 @@ static const char *TAG = "ui";
 #define CH422G_MODO 0x24
 #define CH422G_MODO_IO_OE 0x01 /* IO0..IO7 em modo saída */
 #define CH422G_SAIDA_IO 0x38
+#define CH422G_SAIDA_OD 0x23
 
 #define EXIO1_TP_RST 0x02
 #define EXIO2_LCD_BL 0x04
@@ -56,7 +57,8 @@ static const char *TAG = "ui";
 static uint8_t estado_exio = EXIO4_SD_CS;
 
 static i2c_master_bus_handle_t barramento;
-static i2c_master_dev_handle_t ch422g_modo, ch422g_io;
+static i2c_master_dev_handle_t ch422g_modo, ch422g_io, ch422g_od;
+static uint8_t estado_od;
 static esp_lcd_panel_handle_t painel;
 static esp_lcd_touch_handle_t toque;
 
@@ -99,6 +101,19 @@ void ui_exio_sd_cs(int baixo) {
     if (exio_mutex) xSemaphoreGive(exio_mutex);
 }
 
+void ui_saida_isolada(int indice, int ligado) {
+    if (!ch422g_od || indice < 0 || indice > 1) return;
+    uint8_t bit = (uint8_t)(1u << indice);
+    if (ligado) {
+        estado_od |= bit;
+    } else {
+        estado_od &= (uint8_t)~bit;
+    }
+    /* Sem ESP_ERROR_CHECK: uma falha de I2C aqui nao pode derrubar o aparelho.
+     * Um buzzer mudo e mau; um coletor em panico por causa do buzzer e pior. */
+    (void)i2c_master_transmit(ch422g_od, &estado_od, 1, 100);
+}
+
 static void adicionar_dispositivo(uint8_t endereco, i2c_master_dev_handle_t *saida) {
     i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -121,6 +136,7 @@ static void i2c_iniciar(void) {
     ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &barramento));
     adicionar_dispositivo(CH422G_MODO, &ch422g_modo);
     adicionar_dispositivo(CH422G_SAIDA_IO, &ch422g_io);
+    adicionar_dispositivo(CH422G_SAIDA_OD, &ch422g_od);
 }
 
 /* Reset do painel e do touch pelo expansor. O GT911 lê o pino INT durante a
@@ -334,6 +350,7 @@ size_t ui_n_sensores;
 static SemaphoreHandle_t trava;
 static lv_obj_t *conteudo;
 static lv_obj_t *rot_wifi, *rot_mqtt, *rot_sd, *rot_hora, *rot_pagina;
+static lv_obj_t *faixa_aviso;
 static uint32_t ultimo_toque_ms;
 
 void ui_lock(void) { xSemaphoreTakeRecursive(trava, portMAX_DELAY); }
@@ -505,17 +522,69 @@ static char relogio_hora[UI_HIST_HORA] = "--:--:--";
 const char *ui_relogio_dia(void) { return relogio_dia; }
 const char *ui_relogio_hora(void) { return relogio_hora; }
 
-void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
+void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
+                         unsigned long sd_livre_kb,
                          const char *dia, const char *hora) {
     ui_lock();
     lv_label_set_text_fmt(rot_wifi, LV_SYMBOL_WIFI " %s", wifi_ok ? "OK" : "--");
     lv_obj_set_style_text_color(rot_wifi, lv_color_hex(wifi_ok ? COR_OK : COR_OFFLINE), 0);
     lv_label_set_text_fmt(rot_mqtt, LV_SYMBOL_UPLOAD " %s", mqtt_ok ? "OK" : "--");
     lv_obj_set_style_text_color(rot_mqtt, lv_color_hex(mqtt_ok ? COR_OK : COR_OFFLINE), 0);
-    lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
+    if (sd_ok) {
+        lv_label_set_text_fmt(rot_sd, LV_SYMBOL_SD_CARD " %lu MB", sd_livre_kb / 1024UL);
+        lv_obj_set_style_text_color(rot_sd, lv_color_hex(COR_TEXTO_FRACO), 0);
+    } else {
+        lv_label_set_text(rot_sd, LV_SYMBOL_SD_CARD " sem cartao");
+        lv_obj_set_style_text_color(rot_sd, lv_color_hex(COR_ALARME), 0);
+    }
     lv_label_set_text(rot_hora, hora ? hora : "--:--:--");
     if (dia && *dia) snprintf(relogio_dia, sizeof relogio_dia, "%s", dia);
     if (hora && *hora) snprintf(relogio_hora, sizeof relogio_hora, "%s", hora);
+    ui_unlock();
+}
+
+/*
+ * Na lv_layer_top() e nao na tela: as telas cheias (diagnostico, historico,
+ * configuracao) sao objectos opacos de 800x480 que tapam TUDO, barra incluida.
+ * Uma faixa na camada de conteudo ficava escondida exactamente quando o tecnico
+ * esta a investigar porque e que nao ha dados.
+ *
+ * O texto diz a CONSEQUENCIA e nao o facto. O facto — "sem cartao" — ja esta na
+ * barra; o que faz alguem agir e saber que as leituras nao estao a ser gravadas.
+ *
+ * Sem botao para dispensar, de proposito: um aviso que se pode calar e um aviso
+ * que se cala, e este marca perda de prova.
+ */
+void ui_aviso_sem_cartao(int sem_cartao) {
+    ui_lock();
+    if (!faixa_aviso) {
+        faixa_aviso = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(faixa_aviso, UI_LARGURA_PAINEL, 32);
+        /* Abaixo da barra e nao em y=0: a barra tem ALTURA_BARRA e as duas
+         * sobrepunham-se, tapando o "sem cartao" que a barra ja escreve. E a
+         * camada, nao a posicao, que faz a faixa sobreviver as telas cheias. */
+        lv_obj_align(faixa_aviso, LV_ALIGN_TOP_MID, 0, ALTURA_BARRA);
+        lv_obj_set_style_bg_color(faixa_aviso, lv_color_hex(COR_ALARME_FUNDO), 0);
+        lv_obj_set_style_bg_opa(faixa_aviso, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(faixa_aviso, lv_color_hex(COR_ALARME), 0);
+        lv_obj_set_style_border_width(faixa_aviso, 1, 0);
+        lv_obj_set_style_radius(faixa_aviso, 0, 0);
+        lv_obj_set_style_pad_all(faixa_aviso, 0, 0);
+        /* Sem CLICKABLE: a faixa nao rouba o toque ao que estiver por baixo. */
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *r = ui_rotulo(faixa_aviso,
+                                LV_SYMBOL_WARNING
+                                "  SEM CARTAO SD - as leituras NAO estao a ser gravadas",
+                                &lv_font_montserrat_16, COR_ALARME);
+        lv_obj_center(r);
+        lv_obj_add_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (sem_cartao) {
+        lv_obj_remove_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(faixa_aviso, LV_OBJ_FLAG_HIDDEN);
+    }
     ui_unlock();
 }
 

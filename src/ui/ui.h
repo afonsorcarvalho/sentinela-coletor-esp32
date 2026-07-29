@@ -22,9 +22,18 @@ void ui_destravar_para_captura(void *ctx);
 
 /* `dia` no formato "DD/MM" e `hora` em "HH:MM:SS". A barra superior mostra so a
  * hora; o `dia` existe porque o historico de alarmes carimba episodios que
- * atravessam a meia-noite, e "14:03" sozinho nao distingue ontem de hoje. */
-void ui_atualizar_status(int wifi_ok, int mqtt_ok, unsigned long sd_livre_kb,
+ * atravessam a meia-noite, e "14:03" sozinho nao distingue ontem de hoje.
+ *
+ * `sd_ok` a falso escreve "sem cartao" a vermelho em vez do espaco livre: sem
+ * isto o `sd_livre_kb` fica a zero na falha e a barra mostra "0 MB", o que se le
+ * como cartao CHEIO — o problema oposto. */
+void ui_atualizar_status(int wifi_ok, int mqtt_ok, int sd_ok,
+                         unsigned long sd_livre_kb,
                          const char *dia, const char *hora);
+
+/* Faixa vermelha no topo, por cima de tudo. Idempotente: chamar com o mesmo
+ * estado repetidamente nao faz nada. */
+void ui_aviso_sem_cartao(int sem_cartao);
 
 void ui_registrar_sensor(const char *sensor_id, const char *area_id,
                          const char *unidade, int tem_min, double limite_min,
@@ -62,8 +71,11 @@ void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
 /* `motivo_mqtt` so e lido quando `mqtt_ok` e falso, e tem de distinguir "sem
  * rede" de "auth recusada" (design §5.2): o primeiro e erro de campo, o segundo
  * e erro de cadastro no Odoo. Um "erro" generico manda o tecnico ao sitio errado. */
+/* `sd_ok` pela mesma razao que no ui_atualizar_status: sem cartao o
+ * `sd_livre_kb` chega a zero e "SD livre: 0 MB" le-se como cartao CHEIO. */
 void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
-                            const char *motivo_mqtt, unsigned long sd_livre_kb,
+                            const char *motivo_mqtt, int sd_ok,
+                            unsigned long sd_livre_kb,
                             const char *ultimo_selado, int config_versao,
                             const char *fonte_hora);
 
@@ -75,5 +87,16 @@ void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
  * expansor, em vez de falar com ele por fora. `baixo` selecciona o cartao.
  */
 void ui_exio_sd_cs(int baixo);
+
+/*
+ * Saidas digitais isoladas DO0/DO1 (OC0/OC1 do CH422G, comando 0x23).
+ * `indice` 0 ou 1.
+ *
+ * Vive aqui pela mesma razao que o ui_exio_sd_cs: a UI e dona do CH422G porque
+ * e ela que o inicializa no arranque do painel, e o expansor tem de estar de pe
+ * antes de qualquer outra coisa. Esta e a porta estreita para quem so precisa de
+ * uma saida.
+ */
+void ui_saida_isolada(int indice, int ligado);
 
 void ui_mock_iniciar(void);

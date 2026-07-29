@@ -120,7 +120,7 @@ static void tarefa_mock(void *arg) {
          * estrear ("--/--", "--:--:--") e ficava para sempre com a entrada
          * desconhecida ao lado de uma saida conhecida. No alvo e pior — o relogio
          * so chega com o NTP, portanto era toda a janela ate a rede subir. */
-        ui_atualizar_status(1, 1, 7 * 1024 * 1024, "28/07", "14:32:07");
+        ui_atualizar_status(1, 1, 1, 7 * 1024 * 1024, "28/07", "14:32:07");
 
         for (size_t i = 0; i < N_MOCK; i++) {
             const mock_sensor_t *m = &SENSORES[i];
@@ -175,7 +175,7 @@ static void tarefa_mock(void *arg) {
             case 2: mqtt_ok = 0; motivo = "auth recusada - cadastro no Odoo"; break;
             default: break;
         }
-        ui_diag_atualizar_rede("REDE-TESTE", -62, mqtt_ok, motivo,
+        ui_diag_atualizar_rede("REDE-TESTE", -62, mqtt_ok, motivo, 1,
                                7 * 1024 * 1024,
                                "2026-07-27_HUB-A-COL-A_leituras.txt", 12, "NTP");
         t++;
