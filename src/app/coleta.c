@@ -235,7 +235,8 @@ static void tarefa_coleta(void *arg) {
                             sd_livre, dia, hora);
 
         ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), mqtt_ligado(),
-                               mqtt_motivo_falha(), sd_livre, "", 0, relogio_fonte());
+                               mqtt_motivo_falha(), armazenamento_montado(),
+                               sd_livre, "", 0, relogio_fonte());
 
         /* Status retido de 30 em 30 s. E o batimento que diz a SPA que o coletor
          * existe; sem ele so o LWT falaria, e um coletor calado seria

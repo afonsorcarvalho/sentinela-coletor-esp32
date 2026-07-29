@@ -237,7 +237,8 @@ static void pintar_mqtt(int ok, const char *motivo) {
 }
 
 void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
-                            const char *motivo_mqtt, unsigned long sd_livre_kb,
+                            const char *motivo_mqtt, int sd_ok,
+                            unsigned long sd_livre_kb,
                             const char *ultimo_selado, int config_versao,
                             const char *fonte_hora) {
     ui_lock();
@@ -247,7 +248,13 @@ void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
         lv_obj_set_style_text_color(
             rot_wifi_d, lv_color_hex(ssid && *ssid ? COR_TEXTO : COR_OFFLINE), 0);
         pintar_mqtt(mqtt_ok, motivo_mqtt);
-        lv_label_set_text_fmt(rot_sd_d, "SD livre: %lu MB", sd_livre_kb / 1024UL);
+        if (sd_ok) {
+            lv_label_set_text_fmt(rot_sd_d, "SD livre: %lu MB", sd_livre_kb / 1024UL);
+            lv_obj_set_style_text_color(rot_sd_d, lv_color_hex(COR_TEXTO), 0);
+        } else {
+            lv_label_set_text(rot_sd_d, "SD livre: sem cartao");
+            lv_obj_set_style_text_color(rot_sd_d, lv_color_hex(COR_ALARME), 0);
+        }
         lv_label_set_text_fmt(rot_selado, "Ultimo selado: %s",
                               ultimo_selado && *ultimo_selado ? ultimo_selado
                                                               : "(nenhum)");

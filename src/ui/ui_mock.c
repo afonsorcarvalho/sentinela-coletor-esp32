@@ -175,7 +175,7 @@ static void tarefa_mock(void *arg) {
             case 2: mqtt_ok = 0; motivo = "auth recusada - cadastro no Odoo"; break;
             default: break;
         }
-        ui_diag_atualizar_rede("REDE-TESTE", -62, mqtt_ok, motivo,
+        ui_diag_atualizar_rede("REDE-TESTE", -62, mqtt_ok, motivo, 1,
                                7 * 1024 * 1024,
                                "2026-07-27_HUB-A-COL-A_leituras.txt", 12, "NTP");
         t++;

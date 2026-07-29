@@ -71,8 +71,11 @@ void ui_diag_atualizar(uint8_t endereco, int respondendo, unsigned erros_crc,
 /* `motivo_mqtt` so e lido quando `mqtt_ok` e falso, e tem de distinguir "sem
  * rede" de "auth recusada" (design §5.2): o primeiro e erro de campo, o segundo
  * e erro de cadastro no Odoo. Um "erro" generico manda o tecnico ao sitio errado. */
+/* `sd_ok` pela mesma razao que no ui_atualizar_status: sem cartao o
+ * `sd_livre_kb` chega a zero e "SD livre: 0 MB" le-se como cartao CHEIO. */
 void ui_diag_atualizar_rede(const char *ssid, int rssi, int mqtt_ok,
-                            const char *motivo_mqtt, unsigned long sd_livre_kb,
+                            const char *motivo_mqtt, int sd_ok,
+                            unsigned long sd_livre_kb,
                             const char *ultimo_selado, int config_versao,
                             const char *fonte_hora);
 
