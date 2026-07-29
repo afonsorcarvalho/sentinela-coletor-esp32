@@ -147,7 +147,8 @@ int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_fin
      * linha, aqui isso e seguro porque na pratica os tres sao gerados pelo
      * proprio firmware, nao digitados: `hash_final` vem de sha256_hex (hex
      * puro), `assinatura_b64` vem de base64_encode (alfabeto sem '|' nem
-     * '\n') e `campo_total` e sempre um dos dois literais acima. Confirmado
+     * '\n') e `campo_total` e sempre um dos dois literais de formato.h
+     * ("total_linhas"/"total_eventos", na declaracao desta funcao). Confirmado
      * ao forcar a mao: formato_rodape(..., "abc", "S", "total\n# hash_final:
      * FORJADO") emite uma linha "# hash_final:" forjada antes da real, e uma
      * quebra de linha na assinatura parte o rodape em dois — por isso nao

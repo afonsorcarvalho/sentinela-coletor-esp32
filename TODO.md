@@ -58,6 +58,24 @@ foi para a partição certa.
 
 ## Pendente
 
+### Apanhado na revisao final do lote T1-T3 (2026-07-29)
+- [ ] **`pio run -e coletor` tem de ser gate de merge para qualquer lote que
+  acrescente um subdiretorio de topo em `src/`.** Tres rondas de revisao por
+  task passaram com o build do alvo PARTIDO, porque nenhuma delas alguma vez
+  construiu o alvo — so `pio test -e native`, que nao pode ver uma colisao
+  que so existe no include path do ESP-IDF. Falha concreta encontrada: o
+  `-Isrc` vivia em `[env]`, portanto ia para a linha de comando de TODAS as
+  unidades de compilacao do ESP-IDF, e `src/crypto/sha256.h` (novo na T1)
+  tapava o `crypto/sha256.h` do `wpa_supplicant`, que 23 ficheiros incluem
+  por esse caminho exacto — `sae.c` falhava com `did you mean 'sha256_hex'`
+  em vez de encontrar a funcao do `wpa_supplicant`. Corrigido movendo
+  `-Isrc` para `[env:native]` (comentario em `platformio.ini` explica
+  porque). **Daqui para a frente:** qualquer PR/lote que crie um
+  subdiretorio novo em `src/` corre `pio run -e coletor` antes de fechar,
+  nao so o `pio test -e native` — o host suite mede o contrato, nao o
+  build do firmware real. Detalhe completo em
+  [docs/ARMADILHAS-ESP32-LVGL.md#15](docs/ARMADILHAS-ESP32-LVGL.md#15).
+
 ### Apanhado na revisao de qualidade da T2 (2026-07-29)
 - [ ] **`pio test -e native -f test_formato` ja nao seleciona os testes da T2.**
   O `-f` do plano usa fnmatch e `test_formato` nao casa com `test_formato_linha`
@@ -173,9 +191,9 @@ foi para a partição certa.
   design poe no tier regulado.
 
 ### Host / native (sem hardware)
-- [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `c9394d5`
+- [x] T1 — SHA-256, base64, cabeçalho canônico + seed da cadeia — 2026-07-29, `a24645a`
 - [x] T2 — `fmt_num` + linha de leitura — 2026-07-29, `9d99b71`
-- [x] T3 — Linha de alarme + rodapé — 2026-07-29, `a8f8e05`
+- [x] T3 — Linha de alarme + rodapé — 2026-07-29, `90ebb3f`
 - [x] T4 — Detector de alarme (histerese N=3) — 2026-07-28, `858dea5`
 - [x] T5 — Escala, calibração, filtro EWMA — 2026-07-28, `39da0e7`
 - [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
@@ -271,7 +289,7 @@ foi para a partição certa.
 ## Feito
 
 - 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
-  `feat/contrato-arquivo-assinado`, `a8f8e05`). `formato_linha_alarme` (travessao
+  `feat/contrato-arquivo-assinado`, `a8f8e05` + revisao em `90ebb3f`). `formato_linha_alarme` (travessao
   "\xE2\x80\x94" quando `tem_min`/`tem_max` a zero, mesma validacao de
   sensor_id/area_id de `formato_linha_leitura`) e `formato_rodape`
   (`total_linhas`/`total_eventos`, `hash_final`, `assinatura`) em `formato.c`.
@@ -326,7 +344,9 @@ foi para a partição certa.
   **117/117.**
 
 - 2026-07-29 — **T1 — SHA-256, base64 e cabecalho canonico** (ramo
-  `feat/contrato-arquivo-assinado`, `c9394d5`). SHA-256 vendorizado de
+  `feat/contrato-arquivo-assinado`, `c9394d5` + revisao em `a24645a`,
+  memory-safety e lacunas de validacao do base64 apanhadas em revisao).
+  SHA-256 vendorizado de
   `B-Con/crypto-algorithms` (dominio publico) com `sha256_hex`; base64 escrito a
   mao (`base64_encode`/`base64_decode`, alfabeto padrao com `=`); `formato.c`
   produz o cabecalho canonico e a seed da cadeia (`formato_hash_seed`)

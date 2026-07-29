@@ -23,12 +23,13 @@
  * (valido/invalido), nao um comprimento. `formato_hash_seed` nao devolve
  * nada — escreve sempre exatamente 64 hex + NUL.
  *
- * Os -1 de "saida curto demais" NAO tem o mesmo contrato de estado nas duas
- * familias: formato_linha_leitura e formato_linha_alarme deixam `saida` E
- * `novo_hash` intocados (o comprimento final so se sabe depois de montar
- * `sem_hash`, e o guard corre antes de qualquer escrita); formato_rodape
- * pode deixar `saida` com o rodape TRUNCADO — ver a nota na sua declaracao
- * abaixo.
+ * Os -1 de "saida curto demais" NAO tem o mesmo contrato de estado em todas:
+ * formato_linha_leitura e formato_linha_alarme deixam `saida` E `novo_hash`
+ * intocados (o comprimento final so se sabe depois de montar `sem_hash`, e o
+ * guard corre antes de qualquer escrita); formato_montar_cabecalho e
+ * formato_rodape usam um unico snprintf direto para `saida` e por isso podem
+ * deixar `saida` com o conteudo TRUNCADO no -1 — ver a nota em cada
+ * declaracao abaixo.
  */
 
 #define COLUNAS_LEITURAS "seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|" \
@@ -40,7 +41,11 @@ int  formato_identificador_valido(const char *valor);
 
 /* Monta o cabecalho canonico (schema_version, tipo_arquivo, ids, colunas...).
  * So coletor_id/hub_id/cliente_id/site_id sao validados — ver o comentario
- * em formato.c. */
+ * em formato.c.
+ * Se `saida` for curto demais, devolve -1 mas `saida` fica com o cabecalho
+ * TRUNCADO (mesmo caminho de formato_rodape, nao o de intocado das duas
+ * funcoes de linha) — quem alimentar formato_hash_seed com isto sem checar
+ * o -1 semeia a cadeia com um cabecalho incompleto. */
 int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                               const char *coletor_id, const char *hub_id,
                               const char *fingerprint, const char *data_referencia,

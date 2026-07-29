@@ -97,6 +97,42 @@ void test_identificador_com_quebra_de_linha_e_rejeitado(void) {
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
+/* Follow-up de revisao do lote: '\r' nunca foi exercitado nos 117 casos do
+ * lote inteiro — so '|' e '\n' — entao um mutante que apague `*p == '\r'` de
+ * formato_identificador_valido sobrevivia a suite toda. Nao e academico: um
+ * sensor_id terminado em CRLF chega exactamente assim na config retida do
+ * MQTT que o Odoo publica (T11). */
+void test_identificador_com_retorno_de_carro_e_rejeitado(void) {
+    char buf[1024];
+    int n = formato_montar_cabecalho(buf, sizeof buf, "leituras",
+                                     "COL-TEST-01\r", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* Follow-up de revisao do lote: as tres chamadas acima usam char buf[1024]
+ * contra um cabecalho de 434 bytes, entao o `if (n < 0 || (size_t)n >= max)
+ * return -1;` de formato.c nunca dispara — apagar o guard deixa a suite
+ * inteira verde. Mesmo padrao de test_rodape_fronteira_exacta_do_buffer:
+ * exact-fit (435, com o NUL) devolve 434; um byte a menos (434) trunca e
+ * devolve -1. CABECALHO_ESPERADO tem 434 bytes (confirmado por strlen). */
+void test_cabecalho_fronteira_exacta_do_buffer(void) {
+    char justo[435];
+    int n = formato_montar_cabecalho(justo, sizeof justo, "leituras", "COL-TEST-01",
+                                     "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+    TEST_ASSERT_EQUAL_INT(434, n);
+    TEST_ASSERT_EQUAL_size_t((size_t)n, strlen(justo));
+    TEST_ASSERT_EQUAL_STRING(CABECALHO_ESPERADO, justo);
+
+    char curto[434];
+    n = formato_montar_cabecalho(curto, sizeof curto, "leituras", "COL-TEST-01",
+                                 "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
+                                 "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
 /* Vetores classicos do RFC 4648 (secao 10): cobrem os tres restos possiveis do
  * ultimo grupo de 3 bytes (0, 1, 2 bytes sobrando -> 0, 2 ou 1 '=' de padding). */
 void test_base64_encode_vetores_conhecidos(void) {
@@ -200,6 +236,8 @@ int main(void) {
     RUN_TEST(test_identificador_com_pipe_e_rejeitado);
     RUN_TEST(test_identificador_invalido_no_ultimo_indice_e_rejeitado);
     RUN_TEST(test_identificador_com_quebra_de_linha_e_rejeitado);
+    RUN_TEST(test_identificador_com_retorno_de_carro_e_rejeitado);
+    RUN_TEST(test_cabecalho_fronteira_exacta_do_buffer);
     RUN_TEST(test_base64_encode_vetores_conhecidos);
     RUN_TEST(test_base64_encode_buffer_curto_deixa_saida_terminada);
     RUN_TEST(test_base64_decode_vetores_conhecidos);

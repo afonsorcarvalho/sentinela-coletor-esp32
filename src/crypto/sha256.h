@@ -2,7 +2,8 @@
  * https://github.com/B-Con/crypto-algorithms). C puro, sem dependencias — usa-se
  * tal e qual no host (env:native) e no ESP32.
  *
- * sha256_hex() e o unico ponto de entrada que o resto do firmware deve usar. */
+ * sha256_hex() e sha256_hex_ctx() sao os pontos de entrada; o trio
+ * init/update/final e para quem precisa do ctx cru. */
 #ifndef CRYPTO_SHA256_H
 #define CRYPTO_SHA256_H
 
