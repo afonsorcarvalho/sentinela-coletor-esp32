@@ -26,11 +26,12 @@ int armazenamento_montado(void);
  * buzzer na transicao, nao a cada sonda.
  *
  * BLOQUEIA o chamador. Com cartao presente e um CMD13, microssegundos. SEM
- * cartao percorre a escada de frequencias inteira da montagem, com dois
- * vTaskDelay(20 ms) por degrau — da ordem da centena de milissegundos. Nao
- * chamar do contexto do LVGL nem de qualquer callback com prazo; quer tarefa
- * propria. E nao chamar em paralelo com armazenamento_anexar_linha: partilham o
- * mesmo SPI e o mesmo expansor, e nada aqui serializa isso.
+ * cartao percorre a escada de frequencias inteira da montagem, e cada degrau
+ * paga um vTaskDelay(20 ms) entre os dois CMD0 que a entrada em modo SPI exige
+ * — da ordem da centena de milissegundos por sonda. Nao chamar do contexto do
+ * LVGL nem de qualquer callback com prazo; quer tarefa propria. E nao chamar em
+ * paralelo com armazenamento_anexar_linha: partilham o mesmo SPI e o mesmo
+ * expansor, e nada aqui serializa isso.
  */
 int armazenamento_reavaliar(void);
 
