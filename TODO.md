@@ -116,25 +116,61 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   `config_t` na pilha dela seriam 5 kB que nao controlamos. Se algum dia houver
   um segundo chamador noutra tarefa, esse `static` precisa de trava.
 
-- [ ] **A metade NVS/MQTT do agente NUNCA CORREU.** O parse, a validacao, a
-  regra de versao e o fallback tem 43 testes de host e 30 mutacoes; o
-  `config_salvar_nvs`, o `config_carregar_nvs` e o `ao_config` tem **zero** —
-  estao atras de `#ifdef ESP_PLATFORM` e nao ha teste de alvo para eles. O que
-  esta provado e que compilam e que estao no ELF. O que NAO esta provado, e que
-  so uma placa (ou um `test_target_config` a la `test_target_cripto`) prova:
-  que o blob volta do NVS igual ao que entrou, que um NVS cheio falha sem
-  destruir nada, e que a config retida chega mesmo ao callback depois do
-  `subscribe`. Fazer isto na bancada com o `tools/mqtt_espia.py` e um payload
-  real do lado do broker, que foi como a T10 se validou — nao do lado do
-  coletor.
+- [ ] **A metade NVS/MQTT do agente NUNCA CORREU — e ha um caso que o host nao
+  consegue ver.** O parse, a validacao, a regra de versao e o fallback tem 55
+  testes de host e 43 mutacoes; o `config_salvar_nvs`, o `config_carregar_nvs`,
+  o `ao_config` e a guarda de fragmentacao do `mqtt_cliente.c` tem **zero** —
+  estao atras de `#ifdef ESP_PLATFORM` (ou dependem do esp-mqtt) e nao ha teste
+  de alvo. Provado: compilam e estao no ELF. Por provar, **receita de bancada**:
+  1. **Um payload de 16 canais (~5,6 kB) publicado retido, e a ver aplicar.**
+     E o caso que so a placa ve. O buffer de entrada foi subido para
+     `CONFIG_JSON_MAX + 512` exactamente por causa disto; se estiver errado, o
+     log diz `config partida em pedacos (N de M, offset X): DESCARTADA` — que e
+     a guarda a funcionar. **Antes da correccao o sintoma era MUDO:** dois
+     `config recusada` e o coletor na config velha para sempre. Uma config de
+     1-2 canais cabe num pedaco e funciona lindamente, portanto testar com duas
+     nao prova nada.
+  2. Reiniciar e confirmar que a v aplicada volta do NVS igual (log
+     `config vN do NVS`), e que o status retido leva a versao certa.
+  3. Publicar uma versao MENOR e confirmar `config ignorada`.
+  4. Publicar 200 bytes de `[` e confirmar que o coletor **recusa e continua
+     vivo** — sem a guarda de profundidade isto era reinicio em ciclo, porque a
+     mensagem e retida e o broker reentrega-a a cada reconexao.
+  Do lado do broker com o `tools/mqtt_espia.py`, que foi como a T10 se validou —
+  nao do lado do coletor.
 
 - [ ] **A tela de configuracao continua sem broker/porta/`coletor_id`/FTP.**
   Fora do escopo da T11, que trata da config que desce do Odoo; o que o painel
   grava sao os campos de bootstrap (o `mqtt_cliente` le `mqtt_host`,
-  `mqtt_porta`, `coletor_id` e `hub_id` do NVS). Nota que fica: **o `coletor_id`
-  do painel e o `coletor_id` da config podem discordar** — o primeiro decide o
-  topico que se assina, o segundo o que vai no cabecalho assinado. Hoje ninguem
-  os confronta.
+  `mqtt_porta`, `coletor_id` e `hub_id` do NVS).
+
+- [ ] **OS DOIS `coletor_id`, e a recomendacao para os reconciliar.** O
+  `s_coletor` do `mqtt_cliente.c` (NVS, com `"COL-TEST-01"` por omissao) decide
+  TODOS os topicos; o `coletor_id` da config decide o nome do ficheiro e o
+  cabecalho assinado. Nada os compara, e uma discordancia nao tem sintoma
+  nenhum ate um auditor por o ficheiro ao lado do broker.
+  **Recomendacao da revisao, que subscrevo: o `config_aplicar` deve RECUSAR uma
+  config cujo `coletor_id` nao seja o do topico subscrito** — uma config
+  destinada a outro coletor a chegar ao nosso topico e erro de cadastro, nao um
+  pedido de mudanca de nome. E uma comparacao. Nao esta feito porque o
+  `config_aplicar` e a metade pura (nao conhece o topico) e a decisao de onde
+  passar o id de referencia pertence a task de ligacao, que ja vai mexer nesta
+  fronteira.
+
+- [ ] **Config a mudar a meio do dia com um `.parcial` aberto.** O cabecalho
+  canonico e hasheado UMA VEZ na criacao: mudar um id ou o `timezone_offset` a
+  meio deixa o resto do dia debaixo de um cabecalho que ja nao o descreve, e
+  mudar um `sensor_id` emite linhas para um sensor que o cadastro do cabecalho
+  nao contem. **Forma preferida:** aplicar mudancas de identidade e de fuso so
+  na viragem do dia, mantendo o instantaneo tirado quando o ficheiro abriu. Isto
+  ja tem o apoio no sitio — o `config_copiar_vigente()` existe precisamente para
+  o arquivo guardar uma COPIA em vez de aliasar a vigente, que e tambem o que
+  fecha a corrida da troca de config a meio de um ciclo.
+
+- [ ] **Quando o `intervalo_leitura_s` entrar em vigor, o batimento de 30
+  ciclos passa a ser um periodo de relogio que varia com o cadastro.** Ja esta
+  registado abaixo que ele conta ciclos e nao tempo; com a config a mandar no
+  ritmo do ciclo, o erro deixa de ser constante e passa a depender do cliente.
 
 ### Apanhado na revisao da T8 — arquivo diario (2026-07-30)
 
@@ -472,7 +508,7 @@ so a task de ligacao a coleta pode fechar:
 ## Feito
 
 - 2026-07-30 — **T11: agente de configuracao** (ramo `feat/agente-config`).
-  `src/rede/config_agente.{c,h}` + `test/test_config/` (42 testes de host) +
+  `src/rede/config_agente.{c,h}` + `test/test_config/` (55 testes de host) +
   cJSON 1.7.18 vendorizado em `src/vendor/cjson/` (copiado do proprio pacote do
   ESP-IDF, para o host e o alvo nao divergirem de versao; excluido do glob do
   `src/CMakeLists.txt`, que passou a pedir o componente `json`).
@@ -502,7 +538,7 @@ so a task de ligacao a coleta pode fechar:
   estatico. Cru tambem tem uma propriedade que a struct nao tinha: no arranque
   seguinte volta a passar pela MESMA validacao.
 
-  **42 testes, 30 mutacoes, cada uma isolada e revertida** (script no
+  **42 testes e 30 mutacoes na primeira volta, cada uma isolada e revertida** (script no
   scratchpad da sessao). Todas derrubaram exactamente os testes previstos e
   nenhum outro. **Tres coisas so a mutacao apanhou**, todas corrigidas:
   (1) `test_payload_acima_do_tecto` passava por o payload gigante ser invalido
@@ -526,6 +562,41 @@ so a task de ligacao a coleta pode fechar:
   `--gc-sections` continua a deitar fora por nao terem chamador.
   Custo: **9 936 B de BSS** (dois `config_t` estaticos) e ~2,5 kB de texto.
   182/182 no host, `pio run -e coletor` SUCCESS (RAM 51,7%, Flash 20,4%).
+
+  **Revisao (2026-07-30): DOIS defeitos criticos, ambos corrigidos, e os dois
+  eram do que esta a VOLTA do parse e nao do parse.** A validacao em si passou
+  sem furos (as dez strings alcancaveis passam todas pelo
+  `formato_identificador_valido`, e a verificacao corre sobre a string
+  DESCODIFICADA, portanto uma quebra de linha ESCAPADA em JSON (`\n` dentro das
+  aspas) tambem e apanhada; os quatro
+  ids de caminho foram conferidos contra o `validar_segmento_path` real do
+  servidor e batem certo).
+  (1) **200 bytes de `[` num topico retido reiniciavam a placa em ciclo.** O
+  cJSON recursa uma moldura por nivel e nao precisa de fechar nada; a moldura
+  sao ~64 B no xtensa e o handler corre na tarefa do esp-mqtt, que tem 6144 —
+  panico, reinicio, e como a mensagem e RETIDA o broker reentrega-a a cada
+  reconexao. Ou seja: um interruptor de desligar o coletor, ao alcance de quem
+  publique no topico, com a recolha de prova parada. Fechado com uma varredura
+  de profundidade (maximo 8; o esquema mais fundo tem 5) ANTES do cJSON.
+  (2) **Qualquer config acima de ~980 bytes nunca chegava a aplicar-se, em
+  silencio.** O buffer de entrada do esp-mqtt sao 1024 B e o
+  `MQTT_EVENT_DATA` chega PARTIDO acima disso; o handler tratava cada pedaco
+  como payload inteiro. Quatro canais bastavam. O `CONFIG_JSON_MAX` de 8 kB era
+  inalcancavel — o tecto real eram dois canais, e uma config de bancada de dois
+  canais funciona lindamente, que e porque isto ia ate ao cliente. Fechado com
+  `buffer.size = CONFIG_JSON_MAX + 512` (e `out_size` explicito, senao segue o
+  `size`) mais uma guarda que DESCARTA E GRITA em vez de recusar em silencio.
+  Cinco correccoes menores no mesmo lote: gama no `cert_ver` (o cast de 1e30
+  era UB e dava -2147483648 numa coluna assinada), forma `[+-]HH:MM` no
+  `timezone_offset` (o validador do servidor nao confere formato nenhum no
+  cabecalho, portanto "BANANAS" selava um dia sem ancora de tempo),
+  `isfinite()` em todos os numeros, `ch` repetido recusado, e a leitura do SD
+  tirada de dentro do handler de eventos do MQTT.
+  Mais 12 testes e 13 mutacoes (**55 testes, 43 mutacoes**), e duas fronteiras
+  que so a mutacao expos: `>= max` trocado por `> max` sobrevivia ao teste de
+  campo comprido (79 caracteres nao chegam a fronteira — agora ha 47 aceite e
+  48 recusado, e 48 sob o mutante entornava 49 bytes para dentro do `hub_id`,
+  onde o ASan nao ve), e o contrato do memset nao tinha teste nenhum.
 
   **O que NAO faz, de proposito:** a coleta continua com a tabela fixa e os
   limiares inventados — ver "Deixado em aberto pela T11" em Pendente.
@@ -560,8 +631,11 @@ so a task de ligacao a coleta pode fechar:
   rasgado a meio da criacao era retomado como saudavel, ou semeando sobre um
   cabecalho que nao existia ou engolindo a primeira linha; (3) um `.parcial` de
   zero bytes bloqueava o dia inteiro para sempre. O quarto nasceu da correccao
-  do proprio ``: a rejeicao corria ANTES do ramo do cabecalho, e la o `` e
-  inofensivo (fica dentro da regiao hasheada dos dois lados) — um `` num
+  do proprio `
+`: a rejeicao corria ANTES do ramo do cabecalho, e la o `
+` e
+  inofensivo (fica dentro da regiao hasheada dos dois lados) — um `
+` num
   campo de config que ninguem valida apagava um dia inteiro de leituras
   assinadas, a cada reabertura, com o `arquivo_abrir` a devolver 0. Daqui saiu
   a regra que o modulo passou a seguir: **nunca apagar um ficheiro que nao se

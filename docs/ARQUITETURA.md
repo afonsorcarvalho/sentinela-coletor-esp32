@@ -381,8 +381,9 @@ configuração por causa dela.
 publicador por coletor tem de fazer o join. Até lá um coletor só tem limiares
 se vierem do fallback regulatório.
 
-**Regras que o agente aplica** (`config_agente.c`, 42 testes de host em
-`test/test_config`, todos verificados por mutação):
+**Regras que o agente aplica** (`config_agente.c`, 55 testes de host em
+`test/test_config`; 43 mutações, cada uma derrubando exatamente o teste
+pretendido):
 
 - Config com `config_version` **menor ou igual** à aplicada é ignorada.
 - Config que **não valida não substitui a vigente** — a vigente só cai depois de
@@ -394,11 +395,45 @@ se vierem do fallback regulatório.
   `contrato/formato.py`. Alargar um lado exige alargar o outro.
 - Nada é truncado: campo que não cabe recusa a configuração inteira. Mais de
   16 canais recusa também — canal cortado em silêncio é sensor que deixa de ser
-  registrado sem sinal nenhum.
-- Persistência: o **JSON cru** vai para NVS (`"coletor"`/`"config"`) com a
-  versão em `"config_ver"`. Cru e não a struct, porque no arranque seguinte ele
-  volta a passar pela **mesma** validação; uma struct gravada seria relida sem
-  crítica e mudaria de forma com o firmware. Teto de 8 KB
+  registrado sem sinal nenhum. `ch` repetido recusa (seria uma transação Modbus
+  e uma linha a mais por ciclo para a mesma entrada física).
+- **Profundidade de aninhamento no máximo 8**, verificada numa varredura de
+  bytes *antes* do cJSON. O esquema mais fundo tem 5 níveis. Sem isto, 200 bytes
+  de `[` num tópico **retido** eram um interruptor remoto: o cJSON recursa uma
+  moldura por nível, o handler roda na tarefa do esp-mqtt (6144 B de pilha, ~64
+  B por moldura no xtensa), e o pânico leva a reinício → o broker reentrega a
+  mensagem retida → laço até alguém limpar o tópico. O `CJSON_NESTING_LIMIT` do
+  próprio cJSON é 1000, cerca de 15× tarde demais.
+- `timezone_offset` tem de ter a forma `[+-]HH:MM` (ausente ou vazio mantém o
+  default). Ele entra no cabeçalho canônico e o `ingestao/validador.py` **não
+  confere formato nenhum** nos valores do cabeçalho — um `"BANANAS"` produzia um
+  dia inteiro selado, e aceito, sem âncora de tempo.
+- Todo número tem de ser finito (`1e999` é `inf`, e o cJSON aceita-o) e
+  `cert_ver` tem gama: converter um double fora da gama do `int` é
+  comportamento indefinido, e o valor vai para uma coluna da linha assinada.
+- **O cliente MQTT tem de conseguir receber a configuração inteira num pedaço.**
+  O buffer de entrada de omissão do esp-mqtt são 1024 B, e o primeiro pedaço
+  carrega ~980 B de payload depois do tópico e dos cabeçalhos: quatro canais já
+  chegam partidos em dois `MQTT_EVENT_DATA`, e nenhum pedaço é JSON válido. Daí
+  `buffer.size = CONFIG_JSON_MAX + 512` (com `buffer.out_size` explícito, senão
+  ele acompanha o `size`) **e** a guarda em `mqtt_cliente.c` que descarta com
+  `ESP_LOGE` qualquer evento com `current_data_offset != 0` ou
+  `data_len != total_data_len`. Sem a guarda o modo de falha é mudo: o coletor
+  fica na configuração antiga para sempre, e uma config de bancada de 1–2 canais
+  cabe num pedaço e funciona perfeitamente.
+- **Nenhum getter devolve ponteiro para a configuração em vigor.** Ela é
+  substituída por uma cópia de 4 968 B feita na tarefa do esp-mqtt; quem lesse
+  por ponteiro apanharia, uma vez por muitas, meia tabela de canais velha e meia
+  nova — leituras atribuídas ao sensor errado. `config_versao_aplicada()` e
+  `config_copiar_vigente()` tomam um mutex. Quem precisa dos canais trabalha
+  sobre um **instantâneo**, que é também o que o arquivo diário exige: o
+  cabeçalho canônico é hasheado uma vez na criação e tem de continuar
+  descrevendo o resto do dia.
+- Persistência: o **JSON cru** vai para NVS (`"coletor"`/`"config"`). Cru e não
+  a struct, porque no arranque seguinte ele volta a passar pela **mesma**
+  validação; uma struct gravada seria relida sem crítica e mudaria de forma com
+  o firmware. A versão não vai numa chave à parte: já está dentro do JSON, e um
+  segundo lugar com o mesmo número é um lugar que pode discordar. Teto de 8 KB
   (`CONFIG_JSON_MAX`), medido contra o pior caso legítimo de 16 canais com
   todos os campos no comprimento máximo (~7,2 KB).
 - Sem nada no NVS: `config_padrao_rdc15()` — expurgo 18–22 °C, preparo e

@@ -451,6 +451,191 @@ void test_alpha_fora_da_gama_e_rejeitado(void) {
     TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
 }
 
+/*
+ * INTERRUPTOR REMOTO. 200 bytes de '[' num topico retido: passa o tecto de
+ * comprimento, chega inteiro, e o cJSON desce um nivel de recursao por cada um
+ * sem precisar de fechar nenhum. Medido no host: 28 976 bytes de pilha, 145
+ * B/nivel. No xtensa a moldura do `parse_value` sao 64 bytes e o handler corre
+ * na tarefa do esp-mqtt, que tem 6144 — ou seja ~60-80 niveis ate ao panico.
+ * Panico -> reinicio -> o broker reentrega a mensagem RETIDA -> ciclo, ate
+ * alguem limpar o topico. O CJSON_NESTING_LIMIT do proprio cJSON e 1000, cerca
+ * de 15x tarde de mais para servir de alguma coisa.
+ */
+/*
+ * O payload e uma config PERFEITAMENTE VALIDA com 200 niveis de aninhamento
+ * numa chave que o parser nem le. Escrito assim de proposito: 200 '[' soltos
+ * tambem rebentam a pilha, mas o cJSON recusa-os por desequilibrio e o teste
+ * passaria com guarda ou sem ela — nao provava nada. Aqui, sem a guarda, o
+ * parse desce os 200 niveis e devolve 0.
+ */
+void test_aninhamento_absurdo_e_rejeitado(void) {
+    static char j[1024];
+    size_t n = (size_t)snprintf(j, sizeof j,
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\",\"chave_futura\":");
+    for (int i = 0; i < 200; i++) j[n++] = '[';
+    j[n++] = '1';
+    for (int i = 0; i < 200; i++) j[n++] = ']';
+    n += (size_t)snprintf(j + n, sizeof j - n, ",\"canais\":[]}");
+
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, config_parse(j, n, &c));
+}
+
+/* A fronteira, dos dois lados. O esquema mais fundo que existe tem 5 niveis
+ * (raiz -> canais -> canal -> map -> in), portanto 8 e folga e nao um limite
+ * apertado a fingir de guarda. */
+void test_aninhamento_no_limite_e_aceite(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"chave_futura\":[[[[[[[1]]]]]]],\"canais\":[]}"; /* raiz + 7 = 8 */
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(0, parse(j, &c));
+}
+
+void test_aninhamento_um_acima_do_limite_e_rejeitado(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"chave_futura\":[[[[[[[[1]]]]]]]],\"canais\":[]}"; /* raiz + 8 = 9 */
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
+/*
+ * `cert_ver` era a unica conversao de double para int sem gama no ficheiro, e
+ * vai para uma COLUNA DA LINHA ASSINADA. Com 1e30 o UBSan acusa
+ * "outside the range of representable values of type 'int'" e o resultado e
+ * -2147483648 — um numero de certificado de calibracao que ninguem emitiu.
+ */
+void test_cert_ver_fora_da_gama_e_rejeitado(void) {
+    static const char *j = ENVELOPE("7",
+        "{\"ch\":1,\"sensor_id\":\"S1\",\"area_id\":\"A\","
+        "\"tipo_medida\":\"temperatura\",\"unidade\":\"C\",\"protocolo_origem\":\"4-20ma\","
+        "\"calibracao\":{\"cert_ver\":1e30,\"ganho\":1.0,\"offset\":0.0}}");
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
+/*
+ * O `timezone_offset` entra no cabecalho canonico e o validador do servidor NAO
+ * verifica formato nenhum: um "BANANAS" ali passa, e o dia inteiro fica selado
+ * sem ancora de tempo. Para uma trilha de auditoria e o campo todo.
+ */
+void test_timezone_sem_forma_valida_e_rejeitado(void) {
+    /*
+     * Os modos de errar a forma, e nao so um. "-03:000" e o que faltava e o
+     * unico que prova a verificacao de COMPRIMENTO: tem os seis primeiros
+     * caracteres certos, portanto passa por todas as outras e so o
+     * `strlen != 6` o apanha. Sem ele no conjunto, apagar essa linha deixava a
+     * suite inteira verde.
+     */
+    static const char *MAUS[] = {"BANANAS", "-0X:00", "-03x00", "003:00", "-03:000"};
+    for (size_t i = 0; i < sizeof MAUS / sizeof *MAUS; i++) {
+        char j[256];
+        snprintf(j, sizeof j,
+                 "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\","
+                 "\"hub_id\":\"HUB-TEST-01\",\"cliente_id\":\"CLI-000123\","
+                 "\"site_id\":\"SITE-0001\",\"timezone_offset\":\"%s\",\"canais\":[]}",
+                 MAUS[i]);
+        config_t c;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(-1, config_parse(j, strlen(j), &c), MAUS[i]);
+    }
+}
+
+void test_timezone_vazio_fica_no_default(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"timezone_offset\":\"\",\"canais\":[]}";
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(0, parse(j, &c));
+    TEST_ASSERT_EQUAL_STRING("-03:00", c.tz_offset);
+}
+
+void test_timezone_positivo_e_aceite(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"timezone_offset\":\"+05:30\",\"canais\":[]}";
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(0, parse(j, &c));
+    TEST_ASSERT_EQUAL_STRING("+05:30", c.tz_offset);
+}
+
+/*
+ * A FRONTEIRA do campo, e nao um valor absurdo. Com 79 caracteres o teste
+ * passava mesmo com `>= max` trocado por `> max` — e sob esse mutante um id de
+ * 48 e aceite e a copia escreve 49 bytes num char[48], entornando para dentro
+ * do `hub_id`. O ASan nao ve isso: e dentro da mesma struct.
+ */
+static void id_de(char *dest, size_t n) {
+    memset(dest, 'X', n);
+    dest[n] = '\0';
+}
+
+void test_id_de_47_cabe_inteiro(void) {
+    char longo[64], j[512];
+    id_de(longo, 47);
+    snprintf(j, sizeof j,
+             "{\"config_version\":7,\"coletor_id\":\"%s\",\"hub_id\":\"HUB-TEST-01\","
+             "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\",\"canais\":[]}", longo);
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(0, config_parse(j, strlen(j), &c));
+    TEST_ASSERT_EQUAL_UINT(47, strlen(c.coletor_id));
+    TEST_ASSERT_EQUAL_STRING("HUB-TEST-01", c.hub_id); /* nada entornou para aqui */
+}
+
+void test_id_de_48_e_rejeitado(void) {
+    char longo[64], j[512];
+    id_de(longo, 48);
+    snprintf(j, sizeof j,
+             "{\"config_version\":7,\"coletor_id\":\"%s\",\"hub_id\":\"HUB-TEST-01\","
+             "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\",\"canais\":[]}", longo);
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, config_parse(j, strlen(j), &c));
+}
+
+/* O contrato do header e do ARQUITETURA.md §5.1 por escrito: em erro, `saida`
+ * fica ZERADO. Sem este teste, apagar o memset deixava a suite toda verde. */
+void test_parse_falhado_zera_a_saida(void) {
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(0, parse(J_CHEIO, &c));
+    TEST_ASSERT_EQUAL_STRING("COL-TEST-01", c.coletor_id);
+
+    TEST_ASSERT_EQUAL_INT(-1, config_parse("{", 1, &c));
+    TEST_ASSERT_EQUAL_STRING("", c.coletor_id);
+    TEST_ASSERT_EQUAL_STRING("", c.hub_id);
+    TEST_ASSERT_EQUAL_STRING("", c.cliente_id);
+    TEST_ASSERT_EQUAL_STRING("", c.site_id);
+    TEST_ASSERT_EQUAL_UINT(0, c.n_canais);
+    TEST_ASSERT_EQUAL_UINT(0, c.config_version);
+}
+
+/* 1e999 e infinito, nao um numero grande. Sela-se um coeficiente sem
+ * significado e o ficheiro valida na mesma. */
+void test_ganho_infinito_e_rejeitado(void) {
+    static const char *j = ENVELOPE("7",
+        "{\"ch\":1,\"sensor_id\":\"S1\",\"area_id\":\"A\","
+        "\"tipo_medida\":\"temperatura\",\"unidade\":\"C\",\"protocolo_origem\":\"4-20ma\","
+        "\"calibracao\":{\"cert_ver\":1,\"ganho\":1e999,\"offset\":0.0}}");
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
+/* Dois canais no mesmo `ch` sao duas leituras Modbus e duas linhas por ciclo
+ * para uma so entrada fisica. */
+void test_canal_repetido_e_rejeitado(void) {
+    static const char *j = ENVELOPE("7",
+        "{\"ch\":1,\"sensor_id\":\"S1\",\"area_id\":\"A\",\"tipo_medida\":\"temperatura\","
+        "\"unidade\":\"C\",\"protocolo_origem\":\"4-20ma\"},"
+        "{\"ch\":1,\"sensor_id\":\"S2\",\"area_id\":\"A\",\"tipo_medida\":\"temperatura\","
+        "\"unidade\":\"C\",\"protocolo_origem\":\"4-20ma\"}");
+    config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
 /* Os quatro ids formam o NOME DO FICHEIRO no cartao e o caminho no servidor —
  * as mesmas regras do validar_segmento_path do contrato/formato.py. */
 void test_coletor_id_ponto_ponto_e_rejeitado(void) {
@@ -625,6 +810,18 @@ int main(void) {
     RUN_TEST(test_canal_zero_e_rejeitado);
     RUN_TEST(test_map_com_tres_valores_e_rejeitado);
     RUN_TEST(test_alpha_fora_da_gama_e_rejeitado);
+    RUN_TEST(test_aninhamento_absurdo_e_rejeitado);
+    RUN_TEST(test_aninhamento_no_limite_e_aceite);
+    RUN_TEST(test_aninhamento_um_acima_do_limite_e_rejeitado);
+    RUN_TEST(test_cert_ver_fora_da_gama_e_rejeitado);
+    RUN_TEST(test_timezone_sem_forma_valida_e_rejeitado);
+    RUN_TEST(test_timezone_vazio_fica_no_default);
+    RUN_TEST(test_timezone_positivo_e_aceite);
+    RUN_TEST(test_id_de_47_cabe_inteiro);
+    RUN_TEST(test_id_de_48_e_rejeitado);
+    RUN_TEST(test_parse_falhado_zera_a_saida);
+    RUN_TEST(test_ganho_infinito_e_rejeitado);
+    RUN_TEST(test_canal_repetido_e_rejeitado);
     RUN_TEST(test_coletor_id_ponto_ponto_e_rejeitado);
     RUN_TEST(test_hub_id_com_barra_e_rejeitado);
     RUN_TEST(test_site_id_vazio_e_rejeitado);

@@ -143,14 +143,26 @@ void config_padrao_rdc15(config_t *c);
  * nomear e selar um arquivo. O fallback devolve 0. */
 int config_identidade_completa(const config_t *c);
 
-/* A config em vigor. Nunca NULL — antes do config_agente_iniciar() e o
- * fallback regulatorio. */
-const config_t *config_vigente(void);
-
 #ifdef ESP_PLATFORM
 /*
- * Grava o JSON CRU no NVS ("coletor"/"config") mais a versao em
- * ("coletor"/"config_ver"). Cru e nao a struct: a struct muda de forma com o
+ * NAO ha getter que devolva ponteiro para a config em vigor, e e de proposito.
+ * Ela e substituida por uma copia de 4 968 bytes feita na tarefa do esp-mqtt;
+ * um leitor com ponteiro apanharia, uma vez por muitas, meia tabela de canais
+ * velha e meia nova — e uma tabela de canais meio trocada e leituras atribuidas
+ * ao sensor errado. Estas duas levam a trava por dentro.
+ *
+ * Quem precisar dos canais (a task de ligacao ao arquivo) tira um INSTANTANEO
+ * com config_copiar_vigente e trabalha sobre ele: o arquivo diario tem de ficar
+ * preso a config com que o ficheiro foi aberto, senao o cabecalho canonico,
+ * hasheado uma vez na criacao, deixa de descrever o resto do dia.
+ */
+unsigned config_versao_aplicada(void);
+void config_copiar_vigente(config_t *destino);
+
+/*
+ * Grava o JSON CRU no NVS ("coletor"/"config"). So o blob: a versao ja vai
+ * dentro do JSON e um segundo sitio com o mesmo numero e um sitio a poder
+ * discordar. Cru e nao a struct: a struct muda de forma com o
  * firmware e um blob antigo relido como struct nova e lixo silencioso; o JSON
  * volta a passar pela MESMA validacao no arranque seguinte.
  *

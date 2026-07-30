@@ -265,7 +265,7 @@ static void tarefa_coleta(void *arg) {
         if (ciclos % 30 == 0) {
             /* A versao aplicada deixou de ser zero fixo: e por ela que o Odoo ve
              * o drift entre a config desejada e a que este coletor tem mesmo. */
-            mqtt_publicar_status(config_vigente()->config_version,
+            mqtt_publicar_status(config_versao_aplicada(),
                                  (unsigned long)(esp_timer_get_time() / 1000000),
                                  sd_livre, wifi_rssi());
         }
