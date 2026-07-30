@@ -6,6 +6,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
+#include "rede/config_agente.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/mqtt_payload.h"
 
@@ -23,6 +24,7 @@ static char motivo[64];
 static char s_coletor[48] = "COL-TEST-01";
 static char s_hub[48] = "HUB-A";
 static char topico_status[128];
+static char topico_config[128];
 static void (*cb_config)(const char *payload, int len);
 
 static void ao_evento(void *arg, esp_event_base_t base, int32_t id, void *dados) {
@@ -31,22 +33,43 @@ static void ao_evento(void *arg, esp_event_base_t base, int32_t id, void *dados)
     esp_mqtt_event_handle_t ev = dados;
 
     switch ((esp_mqtt_event_id_t)id) {
-        case MQTT_EVENT_CONNECTED: {
+        case MQTT_EVENT_CONNECTED:
             ligado = 1;
             motivo[0] = '\0';
-            char t[128];
-            snprintf(t, sizeof t, "sentinela/config/coletor/%s", s_coletor);
-            esp_mqtt_client_subscribe(cliente, t, 1);
-            ESP_LOGI(TAG, "ligado; a assinar %s", t);
+            esp_mqtt_client_subscribe(cliente, topico_config, 1);
+            ESP_LOGI(TAG, "ligado; a assinar %s", topico_config);
             break;
-        }
         case MQTT_EVENT_DISCONNECTED:
             ligado = 0;
             if (!motivo[0]) snprintf(motivo, sizeof motivo, "sem rede");
             ESP_LOGW(TAG, "desligado: %s", motivo);
             break;
         case MQTT_EVENT_DATA:
-            if (cb_config && ev->data_len > 0) cb_config(ev->data, ev->data_len);
+            if (!cb_config || ev->data_len <= 0) break;
+            /*
+             * Um payload maior do que o buffer de entrada chega PARTIDO: o
+             * esp-mqtt volta ao post_data_event com o offset avancado e cada
+             * pedaco vem como um MQTT_EVENT_DATA seu. Tratar cada pedaco como um
+             * payload inteiro — que era o que isto fazia — da dois JSON
+             * invalidos, duas recusas, e o coletor preso na config anterior PARA
+             * SEMPRE sem nada partido a vista. O buffer de entrada foi aumentado
+             * para CONFIG_JSON_MAX + 512, mas a guarda fica: e ela que
+             * transforma "cala-se e fica na config velha" em algo que se ve.
+             */
+            if (ev->current_data_offset != 0 || ev->data_len != ev->total_data_len) {
+                ESP_LOGE(TAG, "config partida em pedacos (%d de %d, offset %d): "
+                              "DESCARTADA — aumentar buffer.size",
+                         ev->data_len, ev->total_data_len, ev->current_data_offset);
+                break;
+            }
+            /* O topico so vem no primeiro pedaco (nos seguintes e NULL). Hoje ha
+             * uma so subscricao, mas este callback e de CONFIG e nao de "dados
+             * quaisquer" — a segunda subscricao nao vai avisar ninguem. */
+            if (!ev->topic || (size_t)ev->topic_len != strlen(topico_config) ||
+                strncmp(ev->topic, topico_config, (size_t)ev->topic_len) != 0) {
+                break;
+            }
+            cb_config(ev->data, ev->data_len);
             break;
         case MQTT_EVENT_ERROR:
             /* A distincao que o design §5.2 exige. Recusa de ligacao com um
@@ -97,6 +120,7 @@ int mqtt_iniciar(void) {
     char uri[96];
     snprintf(uri, sizeof uri, "mqtt://%s:%u", host, porta);
     snprintf(topico_status, sizeof topico_status, "sentinela/status/coletor/%s", s_coletor);
+    snprintf(topico_config, sizeof topico_config, "sentinela/config/coletor/%s", s_coletor);
 
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = uri,
@@ -109,6 +133,21 @@ int mqtt_iniciar(void) {
          * 2 bytes de meio em meio minuto.
          */
         .session.keepalive = 30,
+        /*
+         * O buffer de ENTRADA de omissao sao 1024 bytes e a config nao cabe la:
+         * depois do topico e dos cabecalhos o primeiro pedaco leva ~980 bytes de
+         * payload, portanto quatro canais (~1,5 kB) ja chegam partidos e
+         * dezasseis (5,6 kB) chegam em seis. Sem isto o CONFIG_JSON_MAX de 8 kB
+         * era inalcancavel e o tecto real eram dois canais — e uma config de
+         * bancada de 1-2 canais cabe num pedaco e funciona lindamente, que e
+         * exactamente porque isto passaria daqui ate ao cliente.
+         *
+         * `out_size` explicito porque assume o valor de `size` quando fica a
+         * zero: sem esta linha o buffer de SAIDA subia tambem para 8,7 kB, e
+         * ninguem publica payloads desse tamanho.
+         */
+        .buffer.size = CONFIG_JSON_MAX + 512,
+        .buffer.out_size = 1024,
         /*
          * O LWT tem de estar configurado ANTES de ligar — e o broker que o
          * publica quando nos calamos sem nos despedir, e um coletor que morre

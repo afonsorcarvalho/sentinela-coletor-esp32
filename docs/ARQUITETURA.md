@@ -109,6 +109,7 @@ câmara.
 | Relógio | `rede/relogio.{c,h}` | Hora via SNTP; `relogio_valido()` faz teste de sanidade (data < 2025 = não sincronizado). |
 | Cliente MQTT | `rede/mqtt_cliente.{c,h}` | Telemetria, alarme, status retido (heartbeat) com LWT. MQTT é conveniência, não prova — falha nunca propaga para o ciclo de leitura. |
 | Payload MQTT | `rede/mqtt_payload.{c,h}` | Montagem pura dos JSONs, testável no host, nunca trunca em silêncio. |
+| Agente de config | `rede/config_agente.{c,h}` | Config retida do Odoo → validação → NVS. Metade pura (parse, regra de versão, fallback RDC 15) testada no host; metade atrás de `#ifdef ESP_PLATFORM` (NVS, MQTT). É a **fronteira de confiança** do firmware: toda string que chega ao cabeçalho assinado é validada aqui. Esquema em §5.1. |
 
 ### 3.4 Armazenamento e avisos
 
@@ -147,17 +148,21 @@ mantido como ferramenta de bancada), `ui_tema.h`, `fonte_valor_96.c`.
 2. `armazenamento_montar_sd()` — se ok, grava uma linha em `arranques.txt`
    (prova de que o append chega ao cartão); se falhar, só loga aviso (nunca
    formata).
-3. `wifi_iniciar()` — se há SSID em NVS, encadeia `relogio_iniciar()` (SNTP) e
+3. `config_agente_iniciar()` — carrega a configuração do NVS (ou o fallback
+   RDC 15) e **registra o callback de config antes do `mqtt_iniciar()`**: a
+   config é retida, o broker entrega-a no instante da subscrição, e registrar
+   depois seria perder a única entrega até o Odoo republicar.
+4. `wifi_iniciar()` — se há SSID em NVS, encadeia `relogio_iniciar()` (SNTP) e
    `mqtt_iniciar()`. Tudo não bloqueante: o coletor tem de arrancar e medir
    mesmo sem rede.
-4. Estado inicial do aviso de "sem cartão" (UI + buzzer), antes do primeiro
+5. Estado inicial do aviso de "sem cartão" (UI + buzzer), antes do primeiro
    ciclo de coleta.
-5. `buzzer_iniciar()`.
-6. `coleta_iniciar()` — cria a tarefa FreeRTOS principal.
-7. Inicia `screen_dump` (framebuffer bruto via USB Serial/JTAG, ferramenta de
+6. `buzzer_iniciar()`.
+7. `coleta_iniciar()` — cria a tarefa FreeRTOS principal.
+8. Inicia `screen_dump` (framebuffer bruto via USB Serial/JTAG, ferramenta de
    captura) e `touch_inject` (injeção sintética de toque para testes
    automatizados, via um segundo `lv_indev_t`).
-8. Loop infinito: `ESP_LOGI(TAG, "vivo")` a cada 1 s. Usa `ESP_LOGI`, não
+9. Loop infinito: `ESP_LOGI(TAG, "vivo")` a cada 1 s. Usa `ESP_LOGI`, não
    `printf`, porque `screen_dump` filtra logs durante a transmissão binária.
 
 `coleta_iniciar()` cria a tarefa `tarefa_coleta` (stack 4096, prioridade 3),
@@ -166,8 +171,9 @@ ciclo real quando o barramento está mudo). Cada volta:
 
 1. `montar_canais()` monta a tabela fixa de `N_CANAIS=2` (`SNR-ESP32-01`
    temperatura, `SNR-ESP32-02` pressão diferencial) — sensor_id, área e
-   limiares de alarme hoje **hardcoded**, marcados no código como shortcut
-   até a T11 (agente de configuração vindo do Odoo) existir.
+   limiares de alarme ainda **hardcoded**. A T11 já entrega a configuração
+   validada (`config_vigente()`), mas **o loop de coleta ainda não a lê**: essa
+   troca é a tarefa de ligação, junto com arquivo e assinador (ver TODO.md).
 2. `leitor_iniciar()` sobe o UART do Modbus (UART1, TX=44/RX=43, 9600 8N1).
 3. Loop de coleta por ciclo:
    - `leitor_ler_dispositivo()` lê os canais.
@@ -178,7 +184,9 @@ ciclo real quando o barramento está mudo). Cada volta:
    - Aciona `aviso_sensor()` (buzzer) conforme o estado de alarme.
 4. Atualiza diagnóstico (`ui_diag_atualizar`, `ui_diag_atualizar_rede`) e a
    barra de status a cada ciclo.
-5. Publica status MQTT retido a cada 30 ciclos (heartbeat) — defeito
+5. Publica status MQTT retido a cada 30 ciclos (heartbeat), agora com a
+   `config_version` realmente aplicada (`config_vigente()->config_version`) —
+   é por esse número que o Odoo vê o drift entre desejada e aplicada. Defeito
    conhecido: conta ciclos, não tempo real (ver §6).
 6. Sonda presença do SD a cada `SD_VERIFICA_US` (5 s reais, medidos em
    microssegundos) via `armazenamento_reavaliar()`.
@@ -318,6 +326,127 @@ arquivo é truncado a partir da primeira divergente. No FatFs uma queda de
 energia entre gravar o setor e atualizar a FAT deixa cauda truncada ou lixo,
 e semear a cadeia com isso produz um arquivo que o servidor recusa
 **inteiro** — não só a linha ruim — sem sintoma nenhum do lado do coletor.
+
+### 5.1 Contrato de configuração (MQTT retido) — de onde vêm os ids do cabeçalho
+
+Os quatro identificadores do cabeçalho canônico (`coletor_id`, `hub_id`,
+`cliente_id`, `site_id`) e os limiares de alarme **não são do firmware**: descem
+do cadastro do Odoo. É por isso que este esquema é parte do contrato e não
+configuração local.
+
+- **Tópico:** `sentinela/config/coletor/{coletor_id}`, retido, QoS 1.
+- **Contraparte que tem de produzir exatamente isto:**
+  **`api/config_publisher.py`** do repositório `odoo_sentinela`. Hoje esse
+  módulo publica **YAML por SFTP para o hub Raspberry Pi** e *exclui* identidade
+  e credenciais; o publicador **por coletor** ainda não existe. O esquema abaixo
+  espelha o dict que o serializador do Odoo já monta por canal, para que
+  escrevê-lo seja uma transformação pequena e não um segundo esquema.
+- **Lado do firmware:** `src/rede/config_agente.{c,h}` (a versão canônica e
+  comentada do esquema está no `.h`).
+
+```json
+{ "config_version": 7, "coletor_id": "COL-ESP32-01", "hub_id": "HUB-0001A2F3",
+  "cliente_id": "CLI-000123", "site_id": "SITE-0001",
+  "timezone_offset": "-03:00", "intervalo_leitura_s": 60,
+  "alarme_n": 3, "alarme_margem": 0.0,
+  "canais": [ {
+    "ch": 1, "sensor_id": "SNR-EXP-TEMP-01", "area_id": "AREA-EXPURGO",
+    "tipo_medida": "temperatura", "unidade": "C", "protocolo_origem": "4-20ma",
+    "map": {"in": [4,20], "out": [-50,150]},
+    "faixa_min": -40.0, "faixa_max": 140.0,
+    "filtro": {"tipo": "ewma", "alpha": 0.3},
+    "calibracao": {"cert_ver": 3, "ganho": 0.965, "offset": -0.12},
+    "limite_min": 18.0, "limite_max": 22.0
+  } ] }
+```
+
+**A ausência de uma chave significa alguma coisa, e não é zero** — o
+serializador do Odoo omite conforme os flags do cadastro:
+
+| Chave ausente | Significado |
+|---|---|
+| `map` | sem escala (`tem_map = 0`) — não é escala 0..0 |
+| `faixa_min` / `faixa_max` | sem gate de plausibilidade **desse lado** |
+| `filtro` | `alpha = 0`, que o código já trata como EWMA desligado |
+| `calibracao` | `cert_ver 0`, `ganho 1.0`, `offset 0.0` |
+| `limite_min` / `limite_max` | sem limiar de alarme desse lado |
+
+`area_id` e `tipo_medida` podem vir **`null`** (relação vazia no Odoo) e viram
+string vazia — nunca `"(null)"` dentro de uma linha assinada. `registro` só
+existe para o driver `generico`; esta placa **ignora a chave**, não recusa a
+configuração por causa dela.
+
+**Lacuna conhecida, do lado do Odoo:** o serializador de canais **não emite**
+`limite_min`/`limite_max` — os limiares vivem no modelo `alarm_threshold`. O
+publicador por coletor tem de fazer o join. Até lá um coletor só tem limiares
+se vierem do fallback regulatório.
+
+**Regras que o agente aplica** (`config_agente.c`, 55 testes de host em
+`test/test_config`; 43 mutações, cada uma derrubando exatamente o teste
+pretendido):
+
+- Config com `config_version` **menor ou igual** à aplicada é ignorada.
+- Config que **não valida não substitui a vigente** — a vigente só cai depois de
+  a nova estar inteira. Em erro, a struct de saída fica **zerada**.
+- **Toda** string vinda da configuração é validada: `|`, `\n` e `\r` são
+  recusados em qualquer campo (um `\n` **forja uma linha de cabeçalho** dentro
+  da região assinada); os quatro ids que formam caminho recusam ainda vazio,
+  `.`, `..`, `/` e `\` — as mesmas regras do `validar_segmento_path` do
+  `contrato/formato.py`. Alargar um lado exige alargar o outro.
+- Nada é truncado: campo que não cabe recusa a configuração inteira. Mais de
+  16 canais recusa também — canal cortado em silêncio é sensor que deixa de ser
+  registrado sem sinal nenhum. `ch` repetido recusa (seria uma transação Modbus
+  e uma linha a mais por ciclo para a mesma entrada física).
+- **Profundidade de aninhamento no máximo 8**, verificada numa varredura de
+  bytes *antes* do cJSON. O esquema mais fundo tem 5 níveis. Sem isto, 200 bytes
+  de `[` num tópico **retido** eram um interruptor remoto: o cJSON recursa uma
+  moldura por nível, o handler roda na tarefa do esp-mqtt (6144 B de pilha, ~64
+  B por moldura no xtensa), e o pânico leva a reinício → o broker reentrega a
+  mensagem retida → laço até alguém limpar o tópico. O `CJSON_NESTING_LIMIT` do
+  próprio cJSON é 1000, cerca de 15× tarde demais.
+- `timezone_offset` tem de ter a forma `[+-]HH:MM` (ausente ou vazio mantém o
+  default). Ele entra no cabeçalho canônico e o `ingestao/validador.py` **não
+  confere formato nenhum** nos valores do cabeçalho — um `"BANANAS"` produzia um
+  dia inteiro selado, e aceito, sem âncora de tempo.
+- Todo número tem de ser finito (`1e999` é `inf`, e o cJSON aceita-o) e
+  `cert_ver` tem gama: converter um double fora da gama do `int` é
+  comportamento indefinido, e o valor vai para uma coluna da linha assinada.
+- **O cliente MQTT tem de conseguir receber a configuração inteira num pedaço.**
+  O buffer de entrada de omissão do esp-mqtt são 1024 B, e o primeiro pedaço
+  carrega ~980 B de payload depois do tópico e dos cabeçalhos: quatro canais já
+  chegam partidos em dois `MQTT_EVENT_DATA`, e nenhum pedaço é JSON válido. Daí
+  `buffer.size = CONFIG_JSON_MAX + 512` (com `buffer.out_size` explícito, senão
+  ele acompanha o `size`) **e** a guarda em `mqtt_cliente.c` que descarta com
+  `ESP_LOGE` qualquer evento com `current_data_offset != 0` ou
+  `data_len != total_data_len`. Sem a guarda o modo de falha é mudo: o coletor
+  fica na configuração antiga para sempre, e uma config de bancada de 1–2 canais
+  cabe num pedaço e funciona perfeitamente.
+- **Nenhum getter devolve ponteiro para a configuração em vigor.** Ela é
+  substituída por uma cópia de 4 968 B feita na tarefa do esp-mqtt; quem lesse
+  por ponteiro apanharia, uma vez por muitas, meia tabela de canais velha e meia
+  nova — leituras atribuídas ao sensor errado. `config_versao_aplicada()` e
+  `config_copiar_vigente()` tomam um mutex. Quem precisa dos canais trabalha
+  sobre um **instantâneo**, que é também o que o arquivo diário exige: o
+  cabeçalho canônico é hasheado uma vez na criação e tem de continuar
+  descrevendo o resto do dia.
+- Persistência: o **JSON cru** vai para NVS (`"coletor"`/`"config"`). Cru e não
+  a struct, porque no arranque seguinte ele volta a passar pela **mesma**
+  validação; uma struct gravada seria relida sem crítica e mudaria de forma com
+  o firmware. A versão não vai numa chave à parte: já está dentro do JSON, e um
+  segundo lugar com o mesmo número é um lugar que pode discordar. Teto de 8 KB
+  (`CONFIG_JSON_MAX`), medido contra o pior caso legítimo de 16 canais com
+  todos os campos no comprimento máximo (~7,2 KB).
+- Sem nada no NVS: `config_padrao_rdc15()` — expurgo 18–22 °C, preparo e
+  esterilização 20–24 °C, pressão diferencial mínima 2,5 Pa, intervalo 60 s,
+  N=3, margem 0. **Não inventa identidade**: os quatro ids ficam vazios, e um
+  coletor nesse estado vigia e avisa mas **não sela arquivo assinado**
+  (`config_identidade_completa()`).
+
+**Atenção ao NVS:** o namespace `"coletor"` guarda também `ec_priv`, a chave
+privada que não se recupera. Nenhum caminho deste módulo chama
+`nvs_flash_erase` — NVS cheio falha alto e fica assim. Se o cadastro real se
+aproximar do teto de 8 KB (12,5% da partição de 64 KB), mover a configuração
+para partição própria **antes** do enrolment.
 
 ---
 

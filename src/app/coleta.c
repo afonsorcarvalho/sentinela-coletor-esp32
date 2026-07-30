@@ -16,6 +16,7 @@
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
 #include "aviso/padrao.h"
+#include "rede/config_agente.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
@@ -262,7 +263,10 @@ static void tarefa_coleta(void *arg) {
          * espera de acontecer. */
         ciclos++;
         if (ciclos % 30 == 0) {
-            mqtt_publicar_status(0, (unsigned long)(esp_timer_get_time() / 1000000),
+            /* A versao aplicada deixou de ser zero fixo: e por ela que o Odoo ve
+             * o drift entre a config desejada e a que este coletor tem mesmo. */
+            mqtt_publicar_status(config_versao_aplicada(),
+                                 (unsigned long)(esp_timer_get_time() / 1000000),
                                  sd_livre, wifi_rssi());
         }
 
