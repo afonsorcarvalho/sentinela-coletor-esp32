@@ -25,8 +25,13 @@ Build verificado no hardware: `[coletor] vivo` a cada segundo e
 ## Testes que correm no alvo (`test/test_target_*`)
 
 ```powershell
-pio test -e coletor -f test_target_cripto --upload-port COM9 --test-port COM9 --no-reset -v
+pio test -e coletor -f test_target_cripto  --upload-port COM9 --test-port COM9 --no-reset -v
+pio test -e coletor -f test_target_arquivo --upload-port COM9 --test-port COM9 --no-reset -v
 ```
+
+Nada a acrescentar ao `platformio.ini` para um teste de alvo novo: o
+`test_ignore` de `[env:coletor]` lista os testes de *host*, e `[env:native]` já
+ignora `test_target_*`. Um diretório `test/test_target_<nome>/` basta.
 
 Foram precisas **quatro** coisas para o primeiro deles (T7) correr. Nenhuma é
 opcional, e cada uma falha de maneira diferente:
@@ -49,6 +54,19 @@ opcional, e cada uma falha de maneira diferente:
    depois só reporta se há um *host USB* enumerado, não se alguma aplicação
    abriu o CDC. Foi tentado — passa de imediato e o `pio test` fica pendurado,
    que é exactamente o que a espera evita. O comentário no teste explica.
+
+Um teste que toque no **cartão SD** precisa de mais duas, descobertas na T8:
+
+5. **`ui_iniciar()` antes de `armazenamento_montar_sd()`.** O CS do cartão é o
+   EXIO4 do CH422G, e quem cria o barramento I2C e o expansor é a UI (está dito
+   em `sd.h`). Sem isso a montagem falha e a suite inteira não abre um ficheiro.
+6. **Correr a suite numa tarefa própria, não no `app_main`.** A tarefa do
+   `app_main` tem `CONFIG_ESP_MAIN_TASK_STACK_SIZE` = 3584 bytes e só o
+   assinador pede ~3250 — a suite estoura a pilha antes de falhar um assert, e
+   o sintoma é um reinício, não um teste vermelho. O `test_target_arquivo` cria
+   uma tarefa `"coleta"` de 8192 e aproveita para **medir** lá o
+   `uxTaskGetStackHighWaterMark` (linha `===PILHA===`), que é o número que
+   justifica o tamanho da pilha da coleta de verdade.
 
 O `-v` **é preciso para ver o que a placa imprime** (`printf`): sem ele o
 `pio test` só mostra o veredicto de cada teste.
@@ -106,6 +124,54 @@ PY'
 verifica sobre `hash_hex.encode()` passaria também num assinador que assinasse
 as duas coisas; é o `InvalidSignature` sobre `bytes.fromhex(hash)` que dá
 significado ao outro.
+
+### O arquivo selado contra o `ingestao/validador.py` real (T8)
+
+Os cinco testes de Unity da T8 **passam todos num arquivo que o servidor
+recusa** — foi medido com duas mutações, as duas com 6/6 verde:
+
+| mutação | veredicto do validador |
+|---|---|
+| semente da cadeia tirada do cabeçalho **já com** a linha `# hdr_sig:` | `invalido — cadeia/sig quebrada na linha seq=1` |
+| `arquivo_registrar_linha` assina o hash **anterior** em vez do da linha | `invalido — cadeia/sig quebrada na linha seq=1` |
+
+Ou seja: nenhum teste local prova o formato. **O critério de aceitação é o
+Python real, e só ele.**
+
+Dois testes selam arquivos à parte (data `2026-07-28`, fora da sequência dos
+cinco) e despejam-nos na serial: `test_despeja_arquivo_selado_para_o_validador`
+um de **leituras com três linhas** entre `===ARQUIVO-INICIO===`/`-FIM===`, e
+`test_alarmes_sem_eventos_sela_na_mesma` um de **alarmes com zero eventos**
+entre `===ALARMES-INICIO===/-FIM===` — o caso que o contrato exige todo dia como
+prova positiva de monitoramento, e cujo `hash_final` é a própria semente. A
+pública sai entre `===PEM-INICIO===`/`===PEM-FIM===`. Reconstruir na Pi e
+validar:
+
+```bash
+# O console do IDF traduz '\n' -> '\r\n': tirar os CR ao reconstruir. Se sobrar
+# algum, a própria cadeia de hash acusa — não há como o erro passar despercebido.
+scp arquivo.txt coletor.pem hub:~/t8_coletor/
+ssh hub 'cd ~/odoo_sentinela && .venv/bin/python - <<PY
+from pathlib import Path
+from ingestao import registro_coletores, validador
+b = Path.home() / "t8_coletor"
+registro_coletores.registrar_coletor(b/"registro.json", "COL-TEST-01",
+                                     (b/"coletor.pem").read_text())
+r = validador.validar_arquivo(b/"arquivo.txt", b/"registro.json")
+print(r.status_validacao, r.motivo_rejeicao, r.total_linhas)
+PY'
+```
+
+Resultado em 2026-07-29, com a chave da placa de bancada e o mesmo registo para
+os dois arquivos, fingerprint `FC:61:76:0D:…:0B:CE`:
+
+```
+--- leituras ---  status_validacao: valido   motivo: None   total_linhas: 3
+--- alarmes  ---  status_validacao: valido   motivo: None   total_linhas: 0
+```
+
+O registo é o caminho **JSON local** do `registro_coletores` — não precisa de
+Odoo nenhum para esta verificação.
 
 ## Dependências: componentes geridos do IDF, não `lib_deps`
 

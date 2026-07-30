@@ -78,26 +78,28 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ### Apanhado na revisao da T7 — assinador (2026-07-29)
 
-- [ ] **Ninguem chama `assinador_iniciar()`, e a T8 tem de ser quem chama.**
-  Tem de correr UMA VEZ no arranque, antes de a tarefa de coleta existir (e a
-  chamada que cria a trava que protege as outras tres funcoes). O invariante
-  esta escrito em `src/crypto/assinador.h`; falta o codigo que o cumpre.
+- [ ] **Ninguem chama `assinador_iniciar()` nem `arquivo_abrir()` no firmware
+  de PRODUCAO — e agora e a coleta que tem de chamar.** A T8 fez o modulo
+  (`src/armazenamento/arquivo.{c,h}`), provou-o no alvo e validou um `.txt`
+  selado contra o `ingestao/validador.py` real, mas **nao ligou a coleta a
+  ele**: isso exige `coletor_id`/`hub_id`/`cliente_id`/`site_id` vindos da
+  config (T11), viragem de dia pelo relogio, e selagem no arranque dos dias que
+  ficaram por selar. Conferido com `xtensa-esp32s3-elf-nm firmware.elf`:
+  `arquivo_*`, `assinador_*` e `formato_encadear` **nao aparecem** no ELF de
+  producao — o `--gc-sections` continua a deita-los fora. Ou seja: o coletor
+  ainda produz telemetria, nao prova. Dizer isto por extenso porque um
+  `pio run` com SUCCESS nao prova nada sobre codigo que nao esta la.
+  Enquanto isso nao acontecer, os 4 kB extra da pilha da coleta sao heap
+  gasto sem uso.
 
-- [ ] **Hoje o assinador nao existe no firmware de producao.** Como nada chama
-  `assinador_iniciar`, o `--gc-sections` deita fora `assinador_*` e o
-  `base64_encode` inteiros. Este codigo so alguma vez correu na imagem de
-  teste — dizer isto por extenso porque um `pio run` com SUCCESS nao prova nada
-  sobre ele.
-
-- [ ] **Subir a pilha da tarefa de coleta para 8192 QUANDO a T8 ligar o
-  assinador** — nao antes. Medido somando os `entry a1,N` de Xtensa no ELF
-  ligado: `assinador_assinar_hash` ~2 336 B, `assinador_iniciar` (caminho de
-  carga) ~2 000 B. A tarefa e o `xTaskCreate(tarefa_coleta, "coleta", 4096, …)`
-  em `src/app/coleta.c:290`, onde a T3 ja mediu ~1,9 kB no
-  `formato_linha_alarme`, e ainda falta a cadeia de FatFs da T8. Os numeros sao
-  um **piso estatico** (so chamadas directas, sem marca de agua da placa): a T8
-  confirma com `uxTaskGetStackHighWaterMark`. Um aumento agora seria uma
-  alteracao que ninguem consegue verificar, porque nada chama o assinador.
+- [x] **Pilha da tarefa de coleta subida para 8192 na T8 — e MEDIDA.**
+  `test_target_arquivo` corre numa tarefa `"coleta"` de 8192 e imprime a marca
+  de agua: **1664 bytes livres de 8192** depois de percorrer
+  `formato_linha_leitura` -> `assinador_assinar_hash` -> FatFs -> SPI. Cerca de
+  1,1 kB desse pico sao buffers do proprio teste; mesmo descontando-os sobram
+  ~5,4 kB, ou seja **nao cabia nos 4096 antigos**. O piso estatico que estava
+  aqui (~2 336 + ~2 000 B por soma de `entry a1,N`) subestimava, como se
+  esperava. Baixar de 8192 exige repetir a medicao.
 
 - [ ] **O fingerprint real transborda a tela da chave publica.**
   `assinador_fingerprint` produz 95 caracteres (`AA:BB:…`); o
@@ -336,6 +338,26 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T8: arquivo diario assinado no SD, com retomada e reparo de
+  cauda** — `src/armazenamento/arquivo.{c,h}`, `test/test_target_arquivo/`.
+  Junta o formato congelado (T1-T3) a identidade do aparelho (T7) em cima do
+  FatFs: `.parcial` com cabecalho canonico + `# hdr_sig:`, uma linha assinada
+  por leitura com `fsync`, rodape selado e `rename` para `.txt`.
+  `formato_encadear` deixou de ser `static` e entraram
+  `FORMATO_LINHA_MAX`/`FORMATO_RODAPE_MAX`/`FORMATO_HASH_HEX` em `formato.h`
+  (o proprio plano da T8 pedia `char linha[512]`, que e curto: o maximo e 577).
+  **Divergencia deliberada** do `hub/arquivo_diario.py`: a retomada reconfere
+  cada linha e trunca a partir da primeira divergente, em vez de confiar no
+  ficheiro. 6/6 no alvo, 124/124 no host.
+  **Prova que conta:** um `.txt` de tres linhas selado pela placa passou pelo
+  `ingestao/validador.py` real — `status_validacao: valido`. Duas mutacoes com
+  6/6 verde foram recusadas pelo validador (semente tirada do cabecalho ja com
+  o `hdr_sig`; assinar o hash anterior), o que confirma que **nenhum teste
+  local prova o formato**. O arquivo de **alarmes com zero eventos** — que o
+  contrato exige todo dia como prova positiva de monitorizacao — tambem foi
+  selado e validado (`valido`, `total_eventos: 0`, hash_final = a propria
+  semente). Receita em `docs/BUILD.md`.
 
 - 2026-07-29 — **Manual de seguranca e conformidade para o cliente** —
   `docs/SEGURANCA-E-CONFORMIDADE.md`. Documento tecnico-comercial: hash

@@ -53,7 +53,9 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
 }
 
 /* Encadeia o hash anterior com a linha (sem o campo hash) num unico SHA-256.
- * Chamado so por `selar`, abaixo — formato_rodape nao encadeia nada, o
+ * Deixou de ser `static` na Task 8: alem do `selar` daqui, o
+ * arquivo_reparar_cauda precisa dele para recalcular o elo de uma linha lida do
+ * cartao (ver formato.h). formato_rodape continua a nao encadear nada — o
  * hash_final que ele imprime e o novo_hash da ultima linha.
  * Stream direto para sha256_update — sem buffer intermedio — porque um
  * buffer fixo (ex.: 1024 bytes) so e seguro enquanto nenhuma chamada
@@ -61,8 +63,8 @@ void formato_hash_seed(const char *cabecalho_canonico, char saida[65]) {
  * nenhum e que uma terceira chamada poderia furar em silencio: o snprintf
  * trunca sem avisar, produzindo um hash bem formado mas sobre texto
  * incompleto. */
-static void encadear(const char *hash_anterior, const char *linha_sem_hash,
-                     char saida[65]) {
+void formato_encadear(const char *hash_anterior, const char *linha_sem_hash,
+                      char saida[65]) {
     sha256_ctx_t c;
     sha256_init(&c);
     sha256_update(&c, (const sha256_byte_t *)hash_anterior, strlen(hash_anterior));
@@ -83,7 +85,7 @@ static int selar(char *saida, size_t max, const char *hash_anterior,
                  const char *sem_hash, char novo_hash[65]) {
     size_t n = strlen(sem_hash);
     if (n + 66 > max) return -1; /* linha + '|' + 64 hex + NUL */
-    encadear(hash_anterior, sem_hash, novo_hash);
+    formato_encadear(hash_anterior, sem_hash, novo_hash);
     return snprintf(saida, max, "%s|%s", sem_hash, novo_hash);
 }
 
