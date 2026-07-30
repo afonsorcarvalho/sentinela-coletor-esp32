@@ -11,6 +11,7 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 
 #include "crypto/base64.h"
 
@@ -82,6 +83,14 @@ static int gerar_e_gravar(void) {
 }
 
 int assinador_iniciar(void) {
+    /* Idempotente, e devolve ESP_OK se ja estava. Sem isto o modulo depende de
+     * alguem ter arrancado o NVS antes (hoje e o ui_config), e a ordem de
+     * arranque muda sem ninguem reparar. NAO faz o nvs_flash_erase que o
+     * ui_config faz no ramo de erro: apagar aqui destruiria esta chave, e ela
+     * nao se recupera. Se o NVS estiver mesmo em baixo, o nvs_open a seguir
+     * falha e devolvemos -1. */
+    nvs_flash_init();
+
     if (semear() != 0) return -1;
 
     if (pronto) mbedtls_pk_free(&pk);
