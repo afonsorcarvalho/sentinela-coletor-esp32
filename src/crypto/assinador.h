@@ -28,11 +28,16 @@
 
 #include <stddef.h>
 
-/* A chave no NVS esta ilegivel MAS o marcador diz que ja existiu uma. O modulo
- * recusa-se a gerar outra por cima: sobrescrever apagaria o ultimo vestigio
- * fisico da identidade antiga. Fica sem chave carregada (as outras funcoes
- * devolvem -1) para o painel poder dizer "identidade perdida" em vez de o
- * aparelho se re-identificar em silencio. */
+/* Nao ha chave utilizavel no NVS e gerar uma seria destrutivo — ou porque o
+ * marcador diz que ja existiu (o blob esta corrompido, nao ausente), ou porque
+ * nem sequer se conseguiu LER o NVS. O modulo recusa-se: sobrescrever apagaria
+ * o ultimo vestigio fisico da identidade antiga.
+ *
+ * O que fica em RAM depende de quem chama: no arranque nao ha chave nenhuma e
+ * as outras tres funcoes devolvem -1; numa RE-inicializacao a chave que ja
+ * estava a funcionar CONTINUA viva e a assinar, e so o valor devolvido avisa.
+ * Em qualquer dos casos o painel tem de o dizer, em vez de deixar o aparelho
+ * re-identificar-se em silencio. */
 #define ASSINADOR_ERRO_IDENTIDADE_PERDIDA (-2)
 
 /* Assinatura DER de P-256: no maximo 72 bytes -> 96 caracteres de base64. */
@@ -41,6 +46,22 @@
 #define ASSINADOR_PEM_MAX 200
 /* 32 octetos em hex + 31 ':' = 95 caracteres. */
 #define ASSINADOR_FP_MAX 100
+
+/*
+ * Devolve 1 se e seguro GERAR uma chave nova, 0 se gerar apagaria uma
+ * identidade que pode existir. Pura de proposito (nada de NVS, nada de
+ * mbedTLS): e a unica parte desta decisao que se consegue testar sem por uma
+ * placa real num estado que so se produz destruindo a chave dela.
+ *
+ *   abriu_ns  1 = o namespace foi lido, ou nao existe de todo (placa virgem).
+ *             0 = NAO SE CONSEGUIU LER (sem memoria, por ex.). Nao saber nao e
+ *             o mesmo que nao haver — nesse caso nunca se gera.
+ *   tem_chave 1 = o blob "ec_priv" existe (mesmo que nao faca parse: ai esta
+ *             corrompido, e por cima de corrompido nao se escreve).
+ *   tem_marca 1 = o marcador "ec_gen" diz que ja existiu uma chave.
+ *   pronto    1 = ja ha uma chave a funcionar em RAM.
+ */
+int assinador_deve_gerar(int abriu_ns, int tem_chave, int tem_marca, int pronto);
 
 /* Carrega a chave do NVS; se nao existir NENHUMA (nem chave nem marcador),
  * gera uma P-256 e persiste-a. Pode ser chamada outra vez para recarregar: a

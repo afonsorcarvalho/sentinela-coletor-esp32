@@ -12,6 +12,7 @@
 #include <unity.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "crypto/assinador.h"
@@ -88,6 +89,10 @@ void test_assinatura_verifica_contra_a_publica_exportada(void) {
     size_t n = base64_decode(sig, der, sizeof der);
     TEST_ASSERT_GREATER_THAN_UINT(0, n);
 
+    /* Nota: se algum TEST_ASSERT daqui para baixo disparar, o Unity faz longjmp
+     * e o mbedtls_pk_free(&pub) la no fim nao corre. Fuga de heap so no caminho
+     * de FALHA, dentro do binario de teste — nao vale reestruturar o teste
+     * inteiro (setUp/tearDown com estado global) para a evitar. */
     mbedtls_pk_context pub;
     mbedtls_pk_init(&pub);
     /* strlen+1: o parser de PEM exige o terminador nulo dentro do comprimento. */
@@ -169,6 +174,24 @@ void test_recusa_entrada_invalida_sem_truncar(void) {
     TEST_ASSERT_EQUAL_CHAR('x', pem[0]);    /* intocado */
 }
 
+/*
+ * O marcador "ec_gen" tem de EXISTIR depois de um arranque com chave.
+ *
+ * Sem isto a proteccao contra sobrescrever uma chave corrompida era inerte em
+ * toda a placa que ja tinha chave: o marcador so era escrito por
+ * gerar_e_gravar, que nunca mais corre depois do primeiro boot. A suite passava
+ * 10/10 com a proteccao desligada — este teste e o que a torna visivel.
+ */
+void test_marcador_de_identidade_existe(void) {
+    nvs_handle_t h;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, nvs_open("coletor", NVS_READONLY, &h));
+    uint8_t marca = 0;
+    esp_err_t e = nvs_get_u8(h, "ec_gen", &marca);
+    nvs_close(h);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, e);
+    TEST_ASSERT_EQUAL_UINT8(1, marca);
+}
+
 void test_chave_sobrevive_a_reinicio_do_modulo(void) {
     char fp1[ASSINADOR_FP_MAX], fp2[ASSINADOR_FP_MAX];
     TEST_ASSERT_EQUAL_INT(0, assinador_fingerprint(fp1));
@@ -186,8 +209,12 @@ void test_despeja_para_verificacao_cruzada(void) {
     TEST_ASSERT_EQUAL_INT(0, assinador_pubkey_pem(pem, sizeof pem));
     TEST_ASSERT_EQUAL_INT(0, assinador_assinar_hash(HASH, sig, sizeof sig));
     TEST_ASSERT_EQUAL_INT(0, assinador_fingerprint(fp));
-    printf("\n===XCHECK-INICIO===\nHASH=%s\nSIG=%s\nFP=%s\nPEM=\n%s===XCHECK-FIM===\n",
-           HASH, sig, fp, pem);
+    /* A marca de agua sai aqui porque e o numero que a T8 precisa para
+     * dimensionar a pilha da tarefa de coleta, e a contagem estatica de frames
+     * no ELF apanha arestas de chamada falsas (inflaciona). Isto e medido. */
+    printf("\n===XCHECK-INICIO===\nHASH=%s\nSIG=%s\nFP=%s\nPILHA_LIVRE=%u\nPEM=\n%s"
+           "===XCHECK-FIM===\n",
+           HASH, sig, fp, (unsigned)uxTaskGetStackHighWaterMark(NULL), pem);
 }
 
 void app_main(void) {
@@ -227,6 +254,7 @@ void app_main(void) {
     RUN_TEST(test_assinatura_verifica_contra_a_publica_exportada);
     RUN_TEST(test_assinatura_segue_hash_e_nao_o_acaso);
     RUN_TEST(test_recusa_entrada_invalida_sem_truncar);
+    RUN_TEST(test_marcador_de_identidade_existe);
     RUN_TEST(test_chave_sobrevive_a_reinicio_do_modulo);
     RUN_TEST(test_despeja_para_verificacao_cruzada);
     UNITY_END();

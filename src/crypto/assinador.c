@@ -6,6 +6,25 @@
  * como cobrir os dois na mesma corrida sem apagar o NVS, e apagar o NVS e
  * exactamente o que este ficheiro existe para evitar. Nao assumir que passar
  * a suite exercitou a geracao.
+ *
+ * PILHA, medido e nao estimado: com a suite de alvo inteira a correr na tarefa
+ * do app_main (CONFIG_ESP_MAIN_TASK_STACK_SIZE=3584), o
+ * uxTaskGetStackHighWaterMark ficou em 336 bytes livres — ou seja ~3 250 bytes
+ * de pico. Inclui o pk_parse_public_key + pk_verify que so o teste faz, mas
+ * mostra a ordem de grandeza: a T8 nao pode meter isto na tarefa de coleta com
+ * 4096 e esperar que sobre alguma coisa. Confirmar com a marca de agua da
+ * PROPRIA tarefa de coleta depois de a ligar.
+ *
+ * A REGRA de quando se pode gerar esta em crypto/assinador_regra.c, isolada de
+ * proposito: e pura, e a tabela de verdade corre no host
+ * (test/test_regra_assinador). Foi la que se apanharam os dois defeitos que a
+ * suite de alvo nao via.
+ *
+ * O QUE CONTINUA POR TESTAR e nao e impossivel, e DESTRUTIVO: a recusa
+ * completa com um blob realmente corrompido. Faz-se uma vez numa placa de
+ * sucata — firmware descartavel que escreve lixo em "ec_priv", confirmar a
+ * recusa e o ESP_LOGE. A identidade dessa placa fica perdida, que e o motivo
+ * de ser uma placa de sucata.
  */
 #include "crypto/assinador.h"
 
@@ -76,19 +95,36 @@ static int semear(void) {
     return 0;
 }
 
-/* Carrega para `destino` (nunca para o `pk` global). `havia_marca` diz se o NVS
- * afirma que ja existiu uma chave, e e valido mesmo quando a leitura falha. */
-static int carregar_do_nvs(mbedtls_pk_context *destino, int *havia_marca) {
-    *havia_marca = 0;
+/* O que o NVS diz sobre a identidade. Preenchido mesmo quando a leitura falha —
+ * e a distincao entre "abri e nao ha nada" e "nao consegui ver" que impede o
+ * assinador de gerar uma chave por cima de outra. */
+typedef struct {
+    int abriu_ns;
+    int tem_chave; /* o blob existe, mesmo que nao faca parse */
+    int tem_marca;
+} estado_nvs_t;
+
+/* Carrega para `destino` (nunca para o `pk` global). */
+static int carregar_do_nvs(mbedtls_pk_context *destino, estado_nvs_t *est) {
+    est->abriu_ns = est->tem_chave = est->tem_marca = 0;
 
     nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return -1;
+    esp_err_t eo = nvs_open(NVS_NAMESPACE, NVS_READONLY, &h);
+    if (eo != ESP_OK) {
+        /* NOT_FOUND = o namespace ainda nao existe, o que numa placa virgem E
+         * saber que nao ha nada. Qualquer outro erro (ESP_ERR_NO_MEM, por ex.)
+         * e "nao consegui ver", e ai nao se gera. */
+        est->abriu_ns = (eo == ESP_ERR_NVS_NOT_FOUND);
+        return -1;
+    }
+    est->abriu_ns = 1;
 
     unsigned char der[DER_PRIV_MAX];
     size_t n = sizeof der;
     esp_err_t e = nvs_get_blob(h, NVS_CHAVE, der, &n);
+    est->tem_chave = (e == ESP_OK);
     uint8_t marca = 0;
-    *havia_marca = (nvs_get_u8(h, NVS_MARCA, &marca) == ESP_OK && marca);
+    est->tem_marca = (nvs_get_u8(h, NVS_MARCA, &marca) == ESP_OK && marca);
     nvs_close(h);
 
     if (e != ESP_OK) return -1;
@@ -99,6 +135,18 @@ static int carregar_do_nvs(mbedtls_pk_context *destino, int *havia_marca) {
      * embarcaria a chave no coredump, que se le pela serial. */
     mbedtls_platform_zeroize(der, sizeof der);
     return r == 0 ? 0 : -1;
+}
+
+/* Best-effort: se falhar, o arranque seguinte tenta outra vez. Nao ha nada a
+ * fazer com o erro aqui — a chave esta boa, so a rede de seguranca e que ainda
+ * nao esta armada. */
+static void gravar_marca(void) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t e = nvs_set_u8(h, NVS_MARCA, 1);
+    if (e == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    if (e == ESP_OK) ESP_LOGI(TAG, "marcador de identidade (%s) gravado", NVS_MARCA);
 }
 
 static int gerar_e_gravar(mbedtls_pk_context *destino) {
@@ -118,8 +166,13 @@ static int gerar_e_gravar(mbedtls_pk_context *destino) {
     esp_err_t e = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
     if (e == ESP_OK) {
         e = nvs_set_blob(h, NVS_CHAVE, der + sizeof der - n, (size_t)n);
-        /* Chave e marca no MESMO commit: se a marca sobrevivesse sozinha, o
-         * arranque seguinte recusaria uma identidade que nunca chegou a nascer. */
+        /* A chave PRIMEIRO, a marca depois. Nao e atomico e nao ha como o ser:
+         * o nvs_commit e um no-op (NVSHandleSimple::commit devolve ESP_OK e
+         * nada mais; o nvs_api.cpp diz "no-op for now"), portanto cada set ja
+         * foi para a flash sozinho. O que a ordem garante e a falha SEGURA: um
+         * corte de energia no meio deixa chave-sem-marca, que o arranque
+         * seguinte repara sozinho. A ordem inversa deixaria marca-sem-chave, e
+         * isso trancava o aparelho fora de um enrolamento que nunca aconteceu. */
         if (e == ESP_OK) e = nvs_set_u8(h, NVS_MARCA, 1);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
@@ -131,8 +184,8 @@ static int gerar_e_gravar(mbedtls_pk_context *destino) {
 int assinador_iniciar(void) {
     /* Idempotente, e devolve ESP_OK se ja estava. Sem isto o modulo depende de
      * alguem ter arrancado o NVS antes, e a ordem de arranque muda sem ninguem
-     * reparar. NAO faz o nvs_flash_erase que o resto do codigo faz no ramo de
-     * erro: apagar aqui destruiria esta chave, e ela nao se recupera. */
+     * reparar. Sem nvs_flash_erase no ramo de erro — nenhum sitio do firmware
+     * o faz desde a T7, precisamente porque apagaria esta chave. */
     esp_err_t en = nvs_flash_init();
     if (en != ESP_OK) {
         /* NO_FREE_PAGES aqui e o aviso de que o NVS encheu — accionavel, e
@@ -140,6 +193,11 @@ int assinador_iniciar(void) {
         ESP_LOGE(TAG, "nvs_flash_init: %s", esp_err_to_name(en));
     }
 
+    /* A criacao da trava nao esta ela propria protegida: dois assinador_iniciar
+     * em paralelo criariam duas. Nao e um bug hoje porque o cabeçalho exige que
+     * esta funcao corra UMA VEZ no arranque, antes de existir outra tarefa que
+     * lhe toque — e nada a chama ainda. Quem quebrar esse invariante tem de
+     * trocar isto por um mutex estatico. */
     if (!trava) {
         trava = xSemaphoreCreateMutex();
         if (!trava) return -1;
@@ -154,20 +212,30 @@ int assinador_iniciar(void) {
          * da que estava na flash. */
         mbedtls_pk_context nova;
         mbedtls_pk_init(&nova);
-        int havia_marca = 0;
+        estado_nvs_t est;
 
-        if (carregar_do_nvs(&nova, &havia_marca) == 0) {
+        if (carregar_do_nvs(&nova, &est) == 0) {
             r = 0;
-        } else if (havia_marca || pronto) {
-            /* Ja existiu (ou ainda existe em RAM) uma chave. Nao se gera outra
-             * por cima: isso apagaria a identidade em vez de a recuperar. */
+            /* Auto-reparo, e nao um detalhe: o marcador so era escrito por
+             * gerar_e_gravar, que numa placa que ja tinha chave nunca mais
+             * corre. Sem isto, TODA a proteccao acima ficava inerte para
+             * sempre em qualquer aparelho ja em campo — o unico estado que
+             * interessa. Cobre tambem a chave gravada antes de o marcador
+             * existir e o corte de energia entre os dois nvs_set. */
+            if (!est.tem_marca) gravar_marca();
+        } else if (assinador_deve_gerar(est.abriu_ns, est.tem_chave,
+                                        est.tem_marca, pronto)) {
+            if (gerar_e_gravar(&nova) == 0) {
+                ESP_LOGW(TAG, "chave EC nova gerada e gravada no NVS");
+                r = 0;
+            }
+        } else {
             ESP_LOGE(TAG,
-                     "chave EC ilegivel mas o NVS diz que ja existiu: identidade "
-                     "perdida. NAO gerei outra por cima — re-enrolar no Odoo.");
+                     "sem chave utilizavel e NAO posso gerar (ns=%d chave=%d "
+                     "marca=%d pronto=%d): gerar aqui apagaria uma identidade "
+                     "que pode existir. Re-enrolar no Odoo.",
+                     est.abriu_ns, est.tem_chave, est.tem_marca, pronto);
             r = ASSINADOR_ERRO_IDENTIDADE_PERDIDA;
-        } else if (gerar_e_gravar(&nova) == 0) {
-            ESP_LOGW(TAG, "chave EC nova gerada e gravada no NVS");
-            r = 0;
         }
 
         if (r == 0) {
