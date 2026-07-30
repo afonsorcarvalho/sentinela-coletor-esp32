@@ -127,13 +127,24 @@ significado ao outro.
 
 ### O `arquivo.c` também corre no host — e é lá que os bugs aparecem
 
-`pio test -e native -f test_arquivo_cauda`, 14 testes, ~4 segundos.
+`pio test -e native -f test_arquivo_cauda`, 16 testes, ~4 segundos.
 
-A T8 entregou o `arquivo.c` testado só no alvo. A revisão encontrou **três
-defeitos críticos**, e a lição não foi nenhum deles em particular: foi que
-**todos os três eram reproduzíveis no host em segundos** e nenhum precisava de
-placa. A reparação de cauda é uma máquina de estados sobre *texto*; o SPI e o
-FatFS estão por baixo dela, não dentro.
+A T8 entregou o `arquivo.c` testado só no alvo. Duas rondas de revisão
+encontraram **quatro defeitos críticos**, e a lição não foi nenhum deles em
+particular: foi que **todos eram reproduzíveis no host em segundos** e nenhum
+precisava de placa. A reparação de cauda é uma máquina de estados sobre
+*texto*; o SPI e o FatFS estão por baixo dela, não dentro.
+
+O quarto é o mais instrutivo, porque nasceu de uma correcção anterior: o
+rejeitar-`\r` que foi acrescentado para o **corpo** (onde o `\r` se cola ao
+campo `sig` e o servidor recusa a linha) corria antes do ramo do **cabeçalho**,
+onde o `\r` é inofensivo — está dentro da região hasheada dos dois lados. Um
+`\r` num campo de config que ninguém valida (`firmware_version`,
+`timezone_offset`, o fingerprint) apagava assim um dia inteiro de leituras
+assinadas, a cada reabertura, e `arquivo_abrir` devolvia `0`. Daí a regra que
+o módulo passou a seguir: **nunca apagar um ficheiro que não se consegue provar
+que não vale nada** — um `.parcial` ilegível vai para `<nome>.corrompido`, não
+para debaixo de um `fopen(..., "wb")`.
 
 Três coisas tornam isso possível, e estão no `[env:native]`:
 
@@ -141,8 +152,9 @@ Três coisas tornam isso possível, e estão no `[env:native]`:
 - `-DSD_PONTO_MONTAGEM=\"./sdcard_teste\"` — o `arquivo.c` monta caminhos a
   partir disto, e `/sdcard` não existe no host. O `sd.h` põe o `#define` atrás
   de um `#ifndef` só por isto.
-- `-Dfsync=_commit -include io.h` — o CRT da Microsoft não tem `fsync`. Isto
-  amarra o `env:native` ao Windows; num host POSIX apagam-se as duas flags.
+- `test/stubs_host/host_posix.h` — o CRT da Microsoft não tem `fsync`
+  (`_commit` é o equivalente exacto). Fica atrás de `#ifdef _WIN32` e **não**
+  em `build_flags`, senão o `env:native` inteiro ficava preso ao Windows.
 
 O `arquivo.c` **não** entra no `build_src_filter`: o filtro vale para todos os
 testes do env, e os outros doze não têm como resolver os `assinador_*`. O

@@ -30,15 +30,19 @@
  * dia ja selado por um erro de cartao. */
 #define ARQUIVO_JA_SELADO (-2)
 
-/* O `.parcial` nao tem um cabecalho completo (falta o `# hdr_sig:` inteiro, com
- * o seu '\n'). So acontece se a energia se foi DURANTE a criacao, e significa
- * que o ficheiro nao contem nada verificavel: o arquivo_abrir so devolve depois
- * de o hdr_sig estar no cartao, portanto nenhuma linha de corpo pode existir a
- * frente dele. O arquivo_abrir responde a isto recriando o ficheiro. */
+/* O `.parcial` nao tem um `# hdr_sig:` completo, com o seu '\n', portanto nao
+ * ha cabecalho de onde tirar a semente da cadeia.
+ *
+ * O caso comum e a energia ter-se ido DURANTE a criacao, e ai o ficheiro nao
+ * contem mesmo nada verificavel — o arquivo_abrir so devolve depois de o
+ * hdr_sig estar no cartao, portanto nenhuma linha de corpo pode existir a
+ * frente dele. Mas ISTO NAO E EQUIVALENTE a "o ficheiro nao vale nada": um
+ * unico byte trocado no '#' de uma linha de cabecalho da o mesmo erro num
+ * ficheiro cheio de linhas assinadas. Por isso o arquivo_abrir nao escreve por
+ * cima — poe o ficheiro de lado como `<nome>.corrompido` e comeca um novo. */
 #define ARQUIVO_ERRO_SEM_CABECALHO (-3)
 
 /*
- *
  * SERIALIZACAO: nada aqui protege o SPI nem o expansor I2C que comanda o CS.
  * Hoje isso e seguro porque quem escreve e quem chama armazenamento_reavaliar()
  * sao a MESMA tarefa (coleta), logo estao serializados por construcao — ver o
@@ -71,9 +75,10 @@ typedef struct {
  * que ja exista REPARANDO A CAUDA primeiro. Deixa `hash`, `seq` e `data_atual`
  * prontos e o ficheiro aberto em append.
  *
- * Recusa-se (-1) se o `.txt` do dia ja existir: um dia selado nao se reabre, e
- * escrever um `.parcial` por cima levaria a uma renomeacao que ou falha ou
- * destroi prova.
+ * Devolve ARQUIVO_JA_SELADO se o `.txt` do dia ja existir: um dia selado nao se
+ * reabre, e escrever um `.parcial` por cima levaria a uma renomeacao que ou
+ * falha ou destroi prova. Um `.parcial` sem cabecalho completo nao da erro — e
+ * posto de parte (ver ARQUIVO_ERRO_SEM_CABECALHO) e o dia arranca de novo.
  */
 int arquivo_abrir(arquivo_t *a, const char *data_referencia);
 

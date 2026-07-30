@@ -110,6 +110,18 @@ so a task de ligacao a coleta pode fechar:
   uma trava a volta das duas coisas: partilham o SPI e o expansor I2C do CS.
   Hoje sao a mesma tarefa e por isso nao ha trava nenhuma.
 
+- [ ] **A config que vem do Odoo tem de ser limpa de `\r` (e de `\n`) na T11.**
+  O `formato_montar_cabecalho` valida so os QUATRO ids; `firmware_version`,
+  `timezone_offset`, `data_referencia` e o fingerprint entram sem verificacao
+  nenhuma, e vao passar a vir do cadastro. Um `\r` num deles nao parte a cadeia
+  (fica dentro da regiao hasheada dos dois lados) mas suja o cabecalho que o
+  servidor le, e um `\n` **forja uma linha de cabecalho inteira** — e a
+  assimetria que o `formato.c` documenta e que existe tambem no
+  `contrato/formato.py`. A limpeza pertence a validacao de config, na entrada:
+  recusar no `arquivo.c` transformava um erro de digitacao numa falha de
+  gravacao, que e pior. Alargar a validacao dos dois lados ao mesmo tempo, ou
+  eles divergem byte a byte.
+
 - [ ] **Chamar `arquivo_fechar()` quando o cartao sair.** Ja existe e e o que
   evita escrever por um `FILE*` cujo `FIL` o `esp_vfs_fat_sdcard_unmount` ja
   libertou. O `arquivo_registrar_linha` ja se protege com
@@ -137,9 +149,11 @@ so a task de ligacao a coleta pode fechar:
   de agua: **2304 bytes livres de 8192** depois de percorrer
   `formato_linha_leitura` -> `assinador_assinar_hash` -> FatFs -> SPI. Cerca de
   1,1 kB desse pico sao buffers do proprio teste; mesmo descontando-os sobram
-  ~5,4 kB, ou seja **nao cabia nos 4096 antigos**. O piso estatico que estava
+  ~4,8 kB, ou seja **nao cabia nos 4096 antigos**. O piso estatico que estava
   aqui (~2 336 + ~2 000 B por soma de `entry a1,N`) subestimava, como se
-  esperava. Baixar de 8192 exige repetir a medicao.
+  esperava. E um **limite superior** da folga em producao, nao o numero final:
+  a medicao correu numa tarefa sem os frames do Modbus/leitor por baixo. Baixar
+  de 8192 exige repetir a medicao.
 
 - [ ] **O fingerprint real transborda a tela da chave publica.**
   `assinador_fingerprint` produz 95 caracteres (`AA:BB:…`); o
@@ -389,7 +403,7 @@ so a task de ligacao a coleta pode fechar:
   (o proprio plano da T8 pedia `char linha[512]`, que e curto: o maximo e 577).
   **Divergencia deliberada** do `hub/arquivo_diario.py`: a retomada reconfere
   cada linha e trunca a partir da primeira divergente, em vez de confiar no
-  ficheiro. 7/7 no alvo, 138/138 no host (14 deles novos, do arquivo.c a
+  ficheiro. 7/7 no alvo, 140/140 no host (16 deles novos, do arquivo.c a
   correr NO HOST — ver abaixo).
   **Prova que conta:** um `.txt` de tres linhas selado pela placa passou pelo
   `ingestao/validador.py` real — `status_validacao: valido`. Duas mutacoes com
@@ -400,14 +414,22 @@ so a task de ligacao a coleta pode fechar:
   selado e validado (`valido`, `total_eventos: 0`, hash_final = a propria
   semente). Receita em `docs/BUILD.md`.
 
-  **Revisao (2026-07-30):** tres defeitos criticos, todos a mesma raiz no
-  `arquivo_reparar_cauda`, todos corrigidos e todos com teste de host novo:
+  **Revisao (2026-07-30):** QUATRO defeitos criticos, todos corrigidos e todos
+  com teste de host novo. Os tres primeiros tinham a mesma raiz no
+  `arquivo_reparar_cauda`:
   (1) um arquivo de ZERO linhas dobrava o proprio rodape para dentro do
   cabecalho canonico e envenenava a semente — sem queda de energia nenhuma, era
   o arquivo de alarmes sem eventos a ser selado duas vezes; (2) um `.parcial`
   rasgado a meio da criacao era retomado como saudavel, ou semeando sobre um
   cabecalho que nao existia ou engolindo a primeira linha; (3) um `.parcial` de
-  zero bytes bloqueava o dia inteiro para sempre. A licao maior:
+  zero bytes bloqueava o dia inteiro para sempre. O quarto nasceu da correccao
+  do proprio ``: a rejeicao corria ANTES do ramo do cabecalho, e la o `` e
+  inofensivo (fica dentro da regiao hasheada dos dois lados) — um `` num
+  campo de config que ninguem valida apagava um dia inteiro de leituras
+  assinadas, a cada reabertura, com o `arquivo_abrir` a devolver 0. Daqui saiu
+  a regra que o modulo passou a seguir: **nunca apagar um ficheiro que nao se
+  consegue provar que nao vale nada** — um `.parcial` ilegivel vai para
+  `<nome>.corrompido`. A licao maior:
   **`src/armazenamento/arquivo.c` passou a compilar tambem no `env:native`** —
   e uma maquina de estados de texto, e os tres bugs reproduziam-se em segundos
   sem placa.

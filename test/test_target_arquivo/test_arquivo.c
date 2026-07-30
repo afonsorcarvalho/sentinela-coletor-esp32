@@ -85,6 +85,7 @@ void test_abrir_cria_parcial_com_cabecalho_e_hdr_sig(void) {
     TEST_ASSERT_NOT_NULL(strstr(buf, "# schema_version: 3\n"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "\n# hdr_sig: "));
     TEST_ASSERT_EQUAL_UINT(1, a.seq);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
 }
 
 void test_registrar_linha_grava_com_assinatura(void) {

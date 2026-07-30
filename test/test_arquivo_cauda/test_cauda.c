@@ -51,6 +51,7 @@ int armazenamento_montado(void) { return 1; }
  * teste muda. O codigo em teste continua a ser o que e enviado, sem uma linha
  * alterada.
  */
+#include "host_posix.h"          /* o fsync que o CRT da Microsoft nao tem */
 #include "armazenamento/arquivo.c"
 
 #define DIR_T "./sdcard_teste"
@@ -63,6 +64,7 @@ int armazenamento_montado(void) { return 1; }
 void setUp(void) {
     criar_dir(DIR_T);
     remove(P_L); remove(T_L); remove(P_A); remove(T_A);
+    remove(P_L ".corrompido"); remove(P_A ".corrompido");
 }
 void tearDown(void) {}
 
@@ -377,6 +379,69 @@ void test_ultima_linha_sem_newline_e_descartada(void) {
     TEST_ASSERT_EQUAL_STRING(fim, h);
 }
 
+/* ------------------------------------------- cauda ma NAO e cabecalho mau */
+
+/*
+ * Um '\r' num campo do CABECALHO nao pode custar o dia.
+ *
+ * O formato_montar_cabecalho so valida os QUATRO ids; `firmware_version`,
+ * `timezone_offset`, `data_referencia` e o fingerprint entram sem verificacao,
+ * e a T11 vai enche-los a partir do Odoo. Um '\r' num deles fica DENTRO da
+ * regiao hasheada dos dois lados — o criar() semeou sobre esses bytes e a
+ * reparacao reconstroi esses mesmos bytes — portanto a cadeia esta intacta e
+ * nao ha nada a salvar recusando o ficheiro. Recusa-lo so deitava fora prova
+ * boa, e outra vez a cada reabertura, porque o criar() reescreve o mesmo '\r'.
+ *
+ * A regra continua a valer para o CORPO, onde o '\r' se pega ao campo `sig` e
+ * o servidor recusa a linha: ver test_crlf_no_corpo_e_cauda_invalida.
+ */
+void test_cr_no_cabecalho_nao_apaga_o_dia(void) {
+    char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX], buf[8192];
+    arquivo_t a = novo(0);
+    strcpy(a.firmware, "0.1.0\r");
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA));
+    for (unsigned i = 1; i <= 3; i++) {
+        TEST_ASSERT_GREATER_THAN_INT(0, formato_linha_leitura(
+            linha, sizeof linha, a.hash, a.seq, "2026-07-27T08:00:00-03:00",
+            "SNR-01", "AREA-01", "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+            0.965, -0.12, hash));
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
+    long antes = ler(P_L, buf, sizeof buf);
+
+    /* Reboot: outro struct, o mesmo dia. */
+    arquivo_t b = novo(0);
+    strcpy(b.firmware, "0.1.0\r");
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA));
+    TEST_ASSERT_EQUAL_UINT(4, b.seq);            /* as 3 leituras continuam contadas */
+    TEST_ASSERT_EQUAL_STRING(hash, b.hash);      /* e a cadeia continua nelas */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+    TEST_ASSERT_EQUAL_INT(antes, ler(P_L, buf, sizeof buf));
+}
+
+/*
+ * Um cabecalho que nao da MESMO para ler (um byte trocado no '#' da primeira
+ * linha) e irrecuperavel: sem hdr_sig nao ha semente. Mas irrecuperavel nao e
+ * o mesmo que descartavel — este modulo nao pode apagar um ficheiro que nao
+ * consegue provar que nao vale nada. Poe-se de parte e comeca-se um novo.
+ */
+void test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado(void) {
+    char seed[FORMATO_HASH_HEX], fim[FORMATO_HASH_HEX], buf[8192], guardado[8192];
+    montar_parcial(P_L, 0, 1, seed, fim);
+    long antes = ler(P_L, buf, sizeof buf);
+    buf[0] = 'X';
+    escrever(P_L, buf);
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA));   /* o dia arranca de novo */
+    TEST_ASSERT_EQUAL_UINT(1, a.seq);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
+
+    TEST_ASSERT_EQUAL_INT(antes, ler(P_L ".corrompido", guardado, sizeof guardado));
+    TEST_ASSERT_NOT_NULL(strstr(guardado, "|SNR-01|"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_saudavel_retoma_sem_truncar);
@@ -393,5 +458,7 @@ int main(void) {
     RUN_TEST(test_comentario_depois_do_corpo_e_cauda);
     RUN_TEST(test_conta_todas_as_linhas_descartadas);
     RUN_TEST(test_ultima_linha_sem_newline_e_descartada);
+    RUN_TEST(test_cr_no_cabecalho_nao_apaga_o_dia);
+    RUN_TEST(test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado);
     return UNITY_END();
 }

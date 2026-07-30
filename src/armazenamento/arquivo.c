@@ -133,13 +133,6 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
         int completa = (n > 0 && linha[n - 1] == '\n');
         if (completa) linha[--n] = '\0';
 
-        /* Nada do que este modulo escreve leva '\r' — o formato.c ate o proibe
-         * nos identificadores. Um CRLF so vem de um cartao editado a mao, e NAO
-         * se limpa em silencio: limpa-lo fazia a linha passar AQUI e continuar
-         * a ser recusada pelo servidor, que le os bytes do ficheiro e nao a
-         * nossa versao deles. Cortar e o que deixa valido o que sobra. */
-        if (memchr(linha, '\r', n)) { corte = inicio; break; }
-
         if (!viu_hdr_sig) {
             /* Uma linha de cabecalho rasgada (sem '\n'), ou corpo antes de
              * haver hdr_sig, quer dizer que a CRIACAO do ficheiro foi
@@ -178,6 +171,22 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
         /* Uma linha sem '\n' e a ultima do ficheiro e ficou a meio: o sector foi
          * escrito e a energia foi-se antes do resto. Nao ha como a validar. */
         int ok = completa;
+
+        /* Nada do que este modulo escreve no CORPO leva '\r', e um que apareca
+         * pega-se ao campo `sig` — a linha e recusada pelo servidor, que le os
+         * bytes do cartao e nao a nossa versao deles. Por isso nao se limpa em
+         * silencio (limpa-lo fazia a linha passar AQUI e continuar recusada la);
+         * corta-se, que e o que deixa valido o que sobra.
+         *
+         * SO NO CORPO. No cabecalho um '\r' fica dentro da regiao hasheada dos
+         * dois lados — o criar() semeou sobre esses bytes e isto reconstroi os
+         * mesmos — portanto a cadeia esta intacta e nao ha nada a ganhar. Esta
+         * verificacao chegou a correr antes do ramo do cabecalho, e nessa
+         * posicao um '\r' vindo de um campo de config (o formato.c so valida os
+         * quatro ids) apagava um dia inteiro de leituras assinadas a cada
+         * reabertura. Limpar o '\r' e trabalho da validacao de config, na T11. */
+        if (ok && memchr(linha, '\r', n)) ok = 0;
+
         if (ok) {
             /* Separar os dois ultimos campos, como o rsplit("|", 2) da
              * referencia: o penultimo e o hash, o ultimo e a assinatura. */
@@ -236,6 +245,34 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
     return 0;
 }
 
+/*
+ * Poe um `.parcial` que nao se consegue ler de lado, em vez de escrever por
+ * cima dele.
+ *
+ * ESTE MODULO NAO APAGA UM FICHEIRO QUE NAO CONSEGUE PROVAR QUE NAO VALE NADA.
+ * O `ARQUIVO_ERRO_SEM_CABECALHO` diz que nao ha cabecalho de onde tirar a
+ * semente — nao diz que o ficheiro esta vazio. Um byte trocado no '#' da
+ * primeira linha produz o mesmo erro num ficheiro cheio de linhas assinadas, e
+ * o ramo de criacao fazia-lhe fopen(..., "wb") por cima. Assim a prova fica no
+ * cartao para alguem olhar, e o dia arranca de novo na mesma.
+ *
+ * ponytail: guarda-se UM, o anterior e substituido. Sem isso um defeito que se
+ * repita enche o cartao de restos, e o segundo resto nunca disse nada que o
+ * primeiro nao dissesse.
+ */
+static int guardar_de_parte(const char *parcial) {
+    char aparte[CAMINHO_MAX];
+    int n = snprintf(aparte, sizeof aparte, "%s.corrompido", parcial);
+    if (n < 0 || n >= CAMINHO_MAX) return -1;
+    remove(aparte);                    /* o f_rename recusa destino existente */
+    if (rename(parcial, aparte) != 0) {
+        ESP_LOGE(TAG, "%s sem cabecalho e nao consegui po-lo de parte", parcial);
+        return -1;
+    }
+    ESP_LOGW(TAG, "%s sem cabecalho completo; guardado como %s", parcial, aparte);
+    return 0;
+}
+
 /* Escreve cabecalho canonico + hdr_sig num `.parcial` novo e deixa-o aberto. */
 static int criar(arquivo_t *a, const char *parcial, const char *data_referencia) {
     char fp[ASSINADOR_FP_MAX], cab[CABECALHO_MAX], sig[ASSINADOR_SIG_B64_MAX];
@@ -286,7 +323,7 @@ int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
         return -1;
     }
 
-    if (a->f) { fclose(a->f); a->f = NULL; }
+    arquivo_fechar(a);
 
     int r = ARQUIVO_ERRO_SEM_CABECALHO;   /* sem `.parcial`, o caminho e criar */
     if (ha_parcial) {
@@ -300,11 +337,8 @@ int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
             ESP_LOGW(TAG, "retomada de %s descartou %u linha(s) de cauda",
                      parcial, descartadas);
         }
-        if (r == ARQUIVO_ERRO_SEM_CABECALHO) {
-            /* Recriar por cima e seguro e necessario: sem hdr_sig completo o
-             * ficheiro nao contem nada verificavel, e deixa-lo la bloqueava o
-             * dia inteiro (era o caso do `.parcial` de zero bytes). */
-            ESP_LOGW(TAG, "%s ficou sem cabecalho completo; a recriar", parcial);
+        if (r == ARQUIVO_ERRO_SEM_CABECALHO && guardar_de_parte(parcial) != 0) {
+            return -1;
         }
     }
 
