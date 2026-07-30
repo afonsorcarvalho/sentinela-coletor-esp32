@@ -125,10 +125,33 @@ verifica sobre `hash_hex.encode()` passaria também num assinador que assinasse
 as duas coisas; é o `InvalidSignature` sobre `bytes.fromhex(hash)` que dá
 significado ao outro.
 
+### O `arquivo.c` também corre no host — e é lá que os bugs aparecem
+
+`pio test -e native -f test_arquivo_cauda`, 14 testes, ~4 segundos.
+
+A T8 entregou o `arquivo.c` testado só no alvo. A revisão encontrou **três
+defeitos críticos**, e a lição não foi nenhum deles em particular: foi que
+**todos os três eram reproduzíveis no host em segundos** e nenhum precisava de
+placa. A reparação de cauda é uma máquina de estados sobre *texto*; o SPI e o
+FatFS estão por baixo dela, não dentro.
+
+Três coisas tornam isso possível, e estão no `[env:native]`:
+
+- `-Itest/stubs_host` — um `esp_log.h` de mentira.
+- `-DSD_PONTO_MONTAGEM=\"./sdcard_teste\"` — o `arquivo.c` monta caminhos a
+  partir disto, e `/sdcard` não existe no host. O `sd.h` põe o `#define` atrás
+  de um `#ifndef` só por isto.
+- `-Dfsync=_commit -include io.h` — o CRT da Microsoft não tem `fsync`. Isto
+  amarra o `env:native` ao Windows; num host POSIX apagam-se as duas flags.
+
+O `arquivo.c` **não** entra no `build_src_filter`: o filtro vale para todos os
+testes do env, e os outros doze não têm como resolver os `assinador_*`. O
+`test_arquivo_cauda` faz `#include` do `.c` directamente, o que mantém os stubs
+na mesma unidade de compilação e não toca em mais nada.
+
 ### O arquivo selado contra o `ingestao/validador.py` real (T8)
 
-Os cinco testes de Unity da T8 **passam todos num arquivo que o servidor
-recusa** — foi medido com duas mutações, as duas com 6/6 verde:
+Os testes de Unity da T8 **passam todos num arquivo que o servidor recusa** — foi medido com duas mutações, as duas com 6/6 verde:
 
 | mutação | veredicto do validador |
 |---|---|

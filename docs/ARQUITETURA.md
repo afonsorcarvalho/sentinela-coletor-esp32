@@ -290,12 +290,13 @@ assinador ao laço**, e confirmar de novo com o watermark.
 
 **Feito na T8, e o número:** `coleta` passou para 8192. A suite
 `test_target_arquivo` corre numa tarefa com esse mesmo nome e tamanho e
-imprime a marca de água no fim — **1664 bytes livres de 8192**, ou seja
-~6530 de pico para `formato_linha_leitura` → `assinador_assinar_hash` →
+imprime a marca de água no fim — **2304 bytes livres de 8192**, ou seja
+~5890 de pico para `formato_linha_leitura` → `assinador_assinar_hash` →
 FatFs → SPI, mais o frame do Unity e ~1,1 kB de buffers do próprio teste.
-Descontando o teste sobram ~5,4 kB, ainda bem acima dos 4096 antigos: **o
-laço com o assinador não caberia na pilha anterior.** Baixar de 8192 exige
-repetir esta medição, não uma estimativa.
+Descontando o teste sobram ~4,8 kB, ainda acima dos 4096 antigos: **o laço
+com o assinador não caberia na pilha anterior.** É um **limite superior** da
+folga em produção, não o número final: a medição foi feita numa tarefa sem os
+frames do Modbus/leitor por baixo. Baixar de 8192 exige repetir a medição.
 
 **Validação**: o critério de aceitação do formato é sempre
 `ingestao/validador.py` do repositório Python.

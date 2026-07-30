@@ -76,6 +76,46 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Apanhado na revisao da T8 — arquivo diario (2026-07-30)
+
+Os tres defeitos criticos que a revisao encontrou estao **corrigidos**, com
+teste de host vermelho-antes-de-verde para cada um (`test/test_arquivo_cauda`).
+A causa era uma so: o `arquivo_reparar_cauda` tratava qualquer linha `#` como
+cabecalho ate aparecer corpo. O `# hdr_sig:` passou a ser o terminador do
+cabecalho, que e o que ele sempre foi na pratica. O que fica em aberto e o que
+so a task de ligacao a coleta pode fechar:
+
+- [ ] **A viragem do dia tem de SELAR antes de abrir o dia seguinte.** O
+  `arquivo_abrir` fecha o descritor anterior sem selar, portanto um
+  `abrir(dia_novo)` a meia-noite abandona o `.parcial` de ontem. Selar
+  explicitamente primeiro, e so depois abrir.
+
+- [ ] **Ninguem varre `.parcial` orfaos no arranque.** O equivalente do
+  `recuperar_pendentes` do `hub/arquivo_diario.py`. Sem isso um dia que ficou
+  por selar (queda de energia) nunca chega ao servidor — fica `incompleto` para
+  sempre, se e que chega.
+
+- [ ] **O `arquivo_selar` sobrescreve `a->hash`/`a->seq` a partir do ficheiro.**
+  E correcto de propósito (a reparacao e a verdade, nao a memoria), mas
+  significa que uma reparacao que corte de mais substitui em silencio um estado
+  em memoria que estava bom. Quem chamar tem de saber disso.
+
+- [ ] **As `linhas_descartadas` so vao para o log.** O DESIGN §"Regra de ouro"
+  manda registar o descarte no diagnostico E por MQTT — um coletor que deitou
+  fora cauda tem de o dizer, senao o dado desaparece sem rasto visivel de fora.
+  Fica para a task de ligacao, que e quem tem o cliente MQTT a mao.
+
+- [ ] **A nota de serializacao em `arquivo.h` e carga util, nao decoracao.**
+  Escrever de outra tarefa que nao a que chama `armazenamento_reavaliar()` exige
+  uma trava a volta das duas coisas: partilham o SPI e o expansor I2C do CS.
+  Hoje sao a mesma tarefa e por isso nao ha trava nenhuma.
+
+- [ ] **Chamar `arquivo_fechar()` quando o cartao sair.** Ja existe e e o que
+  evita escrever por um `FILE*` cujo `FIL` o `esp_vfs_fat_sdcard_unmount` ja
+  libertou. O `arquivo_registrar_linha` ja se protege com
+  `armazenamento_montado()`, mas fechar e o que liberta o descritor.
+
+
 ### Apanhado na revisao da T7 — assinador (2026-07-29)
 
 - [ ] **Ninguem chama `assinador_iniciar()` nem `arquivo_abrir()` no firmware
@@ -94,7 +134,7 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 - [x] **Pilha da tarefa de coleta subida para 8192 na T8 — e MEDIDA.**
   `test_target_arquivo` corre numa tarefa `"coleta"` de 8192 e imprime a marca
-  de agua: **1664 bytes livres de 8192** depois de percorrer
+  de agua: **2304 bytes livres de 8192** depois de percorrer
   `formato_linha_leitura` -> `assinador_assinar_hash` -> FatFs -> SPI. Cerca de
   1,1 kB desse pico sao buffers do proprio teste; mesmo descontando-os sobram
   ~5,4 kB, ou seja **nao cabia nos 4096 antigos**. O piso estatico que estava
@@ -349,7 +389,8 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   (o proprio plano da T8 pedia `char linha[512]`, que e curto: o maximo e 577).
   **Divergencia deliberada** do `hub/arquivo_diario.py`: a retomada reconfere
   cada linha e trunca a partir da primeira divergente, em vez de confiar no
-  ficheiro. 6/6 no alvo, 124/124 no host.
+  ficheiro. 7/7 no alvo, 138/138 no host (14 deles novos, do arquivo.c a
+  correr NO HOST — ver abaixo).
   **Prova que conta:** um `.txt` de tres linhas selado pela placa passou pelo
   `ingestao/validador.py` real — `status_validacao: valido`. Duas mutacoes com
   6/6 verde foram recusadas pelo validador (semente tirada do cabecalho ja com
@@ -358,6 +399,18 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   contrato exige todo dia como prova positiva de monitorizacao — tambem foi
   selado e validado (`valido`, `total_eventos: 0`, hash_final = a propria
   semente). Receita em `docs/BUILD.md`.
+
+  **Revisao (2026-07-30):** tres defeitos criticos, todos a mesma raiz no
+  `arquivo_reparar_cauda`, todos corrigidos e todos com teste de host novo:
+  (1) um arquivo de ZERO linhas dobrava o proprio rodape para dentro do
+  cabecalho canonico e envenenava a semente — sem queda de energia nenhuma, era
+  o arquivo de alarmes sem eventos a ser selado duas vezes; (2) um `.parcial`
+  rasgado a meio da criacao era retomado como saudavel, ou semeando sobre um
+  cabecalho que nao existia ou engolindo a primeira linha; (3) um `.parcial` de
+  zero bytes bloqueava o dia inteiro para sempre. A licao maior:
+  **`src/armazenamento/arquivo.c` passou a compilar tambem no `env:native`** —
+  e uma maquina de estados de texto, e os tres bugs reproduziam-se em segundos
+  sem placa.
 
 - 2026-07-29 — **Manual de seguranca e conformidade para o cliente** —
   `docs/SEGURANCA-E-CONFORMIDADE.md`. Documento tecnico-comercial: hash

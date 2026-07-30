@@ -100,6 +100,7 @@ void test_registrar_linha_grava_com_assinatura(void) {
     TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
     TEST_ASSERT_EQUAL_UINT(2, a.seq);
     TEST_ASSERT_EQUAL_STRING(hash, a.hash);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
 }
 
 void test_reabrir_retoma_a_cadeia_sem_recomecar(void) {
@@ -118,6 +119,10 @@ void test_reabrir_retoma_a_cadeia_sem_recomecar(void) {
     arquivo_abrir(&b, "2026-07-27");
     TEST_ASSERT_EQUAL_STRING(hash_antes, b.hash);
     TEST_ASSERT_EQUAL_UINT(seq_antes, b.seq);
+    /* Fechar os dois: um descritor abandonado sobrevive a tarefa, e o
+     * armazenamento_reavaliar() liberta o FIL por baixo dele se o cartao sair. */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
 }
 
 void test_cauda_corrompida_e_descartada_na_retomada(void) {
@@ -161,7 +166,7 @@ void test_selar_grava_rodape_e_renomeia_para_txt(void) {
 
 /*
  * Nao e um teste: e a unica forma de tirar da placa um ficheiro SELADO de
- * verdade para o passar pelo ingestao/validador.py real. Os cinco de cima
+ * verdade para o passar pelo ingestao/validador.py real. Os de cima
  * passam todos num ficheiro que o servidor recusaria — foi o que a T7 mediu
  * com a assinatura sobre os bytes errados. Receita em docs/BUILD.md.
  *
@@ -188,6 +193,16 @@ void test_despeja_arquivo_selado_para_o_validador(void) {
         TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
     }
     TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* O total tem de ser conferido pelo VALOR: com `0` literal no lugar de
+     * `seq - 1` a suite inteira continuava verde. */
+    static char conf[4096];
+    memset(conf, 0, sizeof conf);
+    FILE *c = fopen(SELADO_X, "r");
+    TEST_ASSERT_NOT_NULL(c);
+    fread(conf, 1, sizeof conf - 1, c);
+    fclose(c);
+    TEST_ASSERT_NOT_NULL(strstr(conf, "\n# total_linhas: 3\n"));
 
     char pem[ASSINADOR_PEM_MAX];
     TEST_ASSERT_EQUAL_INT(0, assinador_pubkey_pem(pem, sizeof pem));
@@ -216,7 +231,24 @@ void test_alarmes_sem_eventos_sela_na_mesma(void) {
     a.tipo = 1;
     TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA_X));
     TEST_ASSERT_EQUAL_UINT(1, a.seq);
-    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /*
+     * SELAR DUAS VEZES SEGUIDAS, no hardware real e com o assinador real.
+     *
+     * E a sequencia que empilhava rodapes: o arquivo_selar so limpa data_atual
+     * em sucesso, portanto quem repete depois de o rename falhar voltava a
+     * gravar um rodape — e, com zero linhas de corpo, o rodape anterior tinha
+     * sido dobrado para dentro do cabecalho canonico e envenenava a semente.
+     * Aqui bloqueia-se o rename com um `.txt` ja existente para forcar a
+     * primeira falha.
+     */
+    FILE *bloqueio = fopen(SELADO_A, "w");
+    TEST_ASSERT_NOT_NULL(bloqueio);
+    fputs("bloqueio\n", bloqueio);
+    fclose(bloqueio);
+    TEST_ASSERT_NOT_EQUAL_INT(0, arquivo_selar(&a));   /* rename falha */
+    TEST_ASSERT_EQUAL_INT(0, remove(SELADO_A));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));       /* agora passa */
 
     FILE *f = fopen(SELADO_A, "r");
     TEST_ASSERT_NOT_NULL(f);
@@ -228,6 +260,11 @@ void test_alarmes_sem_eventos_sela_na_mesma(void) {
     TEST_ASSERT_NOT_NULL(strstr(buf, "\n# total_eventos: 0\n"));
     TEST_ASSERT_NULL(strstr(buf, "dia_anterior_hash_final"));
     TEST_ASSERT_NULL(strstr(buf, "total_linhas"));
+
+    /* UM rodape, nao dois: e o que a segunda selagem nao pode ter empilhado. */
+    const char *p = strstr(buf, "# hash_final:");
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_NULL(strstr(p + 1, "# hash_final:"));
 
     despejar(SELADO_A, "ALARMES");
 }

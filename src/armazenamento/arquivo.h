@@ -20,7 +20,24 @@
  * podem conter '-', portanto o nome nao e reversivel sem ambiguidade. A unica
  * verdade e o cabecalho assinado la dentro; nao escrever parser sobre o nome.
  *
- * CONVENCAO DE RETORNO: 0 em sucesso, -1 em erro.
+ * CONVENCAO DE RETORNO: 0 em sucesso, negativo em erro. Dois erros tem codigo
+ * proprio porque nao sao falhas — sao respostas que quem chama tem de saber
+ * distinguir de "o cartao esta partido":
+ */
+
+/* O `.txt` do dia ja existe. Nao e avaria: e "este dia ja esta fechado, segue
+ * para o proximo". Quem trata a viragem do dia precisa disto para nao tomar um
+ * dia ja selado por um erro de cartao. */
+#define ARQUIVO_JA_SELADO (-2)
+
+/* O `.parcial` nao tem um cabecalho completo (falta o `# hdr_sig:` inteiro, com
+ * o seu '\n'). So acontece se a energia se foi DURANTE a criacao, e significa
+ * que o ficheiro nao contem nada verificavel: o arquivo_abrir so devolve depois
+ * de o hdr_sig estar no cartao, portanto nenhuma linha de corpo pode existir a
+ * frente dele. O arquivo_abrir responde a isto recriando o ficheiro. */
+#define ARQUIVO_ERRO_SEM_CABECALHO (-3)
+
+/*
  *
  * SERIALIZACAO: nada aqui protege o SPI nem o expansor I2C que comanda o CS.
  * Hoje isso e seguro porque quem escreve e quem chama armazenamento_reavaliar()
@@ -79,6 +96,17 @@ int arquivo_registrar_linha(arquivo_t *a, const char *linha_sem_sig,
  * `.parcial` -> `.txt`.
  */
 int arquivo_selar(arquivo_t *a);
+
+/*
+ * Fecha o descritor sem selar. Idempotente, e 0 se nao havia nada aberto.
+ *
+ * Obrigatorio antes de o cartao ser desmontado: o armazenamento_reavaliar()
+ * chama esp_vfs_fat_sdcard_unmount() quando o cartao deixa de responder, e isso
+ * liberta o FIL por baixo de um `a->f` que continua a parecer valido — a
+ * escrita seguinte passa por um descritor morto. Selar tambem fecha; isto e
+ * para quando NAO se quer selar (desligar, cartao removido).
+ */
+int arquivo_fechar(arquivo_t *a);
 
 /*
  * Recalcula a cadeia do ficheiro linha a linha e TRUNCA a partir da primeira
