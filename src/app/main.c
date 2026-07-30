@@ -7,6 +7,7 @@
 #include "armazenamento/sd.h"
 #include "aviso/buzzer.h"
 #include "aviso/padrao.h"
+#include "rede/config_agente.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
@@ -42,6 +43,11 @@ void app_main(void) {
     } else {
         ESP_LOGW(TAG, "sem cartao SD: as leituras nao serao gravadas");
     }
+
+    /* ANTES do mqtt_iniciar: a config e retida, portanto o broker entrega-a no
+     * instante da subscricao. Registar o callback depois seria perder a unica
+     * entrega que ha ate o Odoo republicar. */
+    config_agente_iniciar();
 
     /* Rede e hora antes da coleta, mas sem a bloquear: se o AP estiver em baixo
      * o coletor tem de arrancar e medir na mesma. O que nao pode acontecer e

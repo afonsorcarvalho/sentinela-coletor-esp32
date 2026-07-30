@@ -20,9 +20,12 @@ ECDSA) e T8 (ficheiro com `.parcial`, cadeia de hash e reparo de cauda). Até l�
 que há é telemetria, que é conveniência, não prova. T1–T3 correm no host, sem
 hardware, e são o caminho mais curto.
 
-**Dois valores ainda inventados**, que só a T11 resolve: os limiares de alarme
-(10…40 °C e −25…25 Pa em `coleta.c`) não vêm do cadastro, portanto um alarme
-deste coletor prova que a cadeia funciona, não que houve desvio real.
+**Dois valores ainda inventados** (10…40 °C e −25…25 Pa em `coleta.c`): a T11
+(2026-07-30) construiu o agente que os substitui — `config_vigente()` já entrega
+ids e limiares validados — mas **a coleta ainda não os lê**. A troca pertence à
+task de ligação, junto com arquivo e assinador; ver "Deixado em aberto pela T11"
+abaixo. Até lá, um alarme deste coletor continua a provar que a cadeia funciona,
+não que houve desvio real.
 
 ### Armadilha recorrente: `sdkconfig.coletor` ignora o `sdkconfig.defaults`
 O ficheiro gerado **persiste** e não reflecte alterações posteriores aos defaults.
@@ -76,6 +79,63 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Deixado em aberto pela T11 — agente de configuracao (2026-07-30)
+
+- [ ] **A coleta ainda NAO le a config.** O `config_vigente()` ja devolve uma
+  config validada (do NVS, do broker ou o fallback RDC 15) e o batimento de
+  status ja publica a `config_version` verdadeira, mas o `montar_canais()` do
+  `coleta.c` continua com a tabela fixa de dois canais e os limiares
+  inventados. **Trocar a tabela por `config_vigente()->canais` e o
+  `HISTERESE_N`/`MARGEM_SAIDA` pelos campos da config** e trabalho da task de
+  ligacao, junto com o arquivo e o assinador — sao a mesma costura e partilham
+  a decisao de "o que fazer quando a config muda a meio do dia" (canais novos,
+  canais que desapareceram, um `sensor_id` diferente no meio de um ficheiro ja
+  assinado). Fazer isto sozinho aqui trocaria dois canais que funcionam na
+  bancada por quatro canais de fallback que ninguem mediu.
+
+- [ ] **O fallback RDC 15 nao tem escala nem faixa, de proposito, e isso
+  significa que os seus valores nao sao leituras.** Nao se sabe que transdutor
+  esta ligado, portanto `tem_map = 0` e o valor que sai e o bruto do ADC
+  comparado com 18-22 C. Ou seja: um coletor em fallback vai alarmar quase de
+  certeza, e o alarme nao quer dizer nada. Isto cumpre o "nunca operar sem
+  limiar" do DESIGN §5, mas quem ligar a coleta a config tem de decidir o que
+  mostrar no vidro nesse estado — provavelmente "por configurar" e nao um
+  numero. O `config_identidade_completa()` ja distingue o caso.
+
+- [ ] **Tamanho do blob de config contra a particao `nvs` de 64 kB.** Teto
+  aceite: `CONFIG_JSON_MAX` = 8 kB (medido: 16 canais com todos os campos no
+  comprimento maximo dao ~7,2 kB; com ids curtos, 5,6 kB). Isso e 12,5% da
+  particao, em paginas de 4 kB, **na mesma particao onde vive `ec_priv`**. Se o
+  cadastro real se aproximar disto, mover a config para particao propria —
+  decidir **antes** do enrolment, porque redimensionar particoes depois de haver
+  chaves em campo perde-as. Nenhum caminho novo chama `nvs_flash_erase`.
+
+- [ ] **~9,9 kB de BSS novos** (`xtensa-esp32s3-elf-nm src/rede/config_agente.c.o`:
+  `s_vigente` 4 968 B + o `nova` estatico do `config_aplicar` 4 968 B). O
+  estatico e deliberado — `config_aplicar` corre na tarefa do cliente MQTT e um
+  `config_t` na pilha dela seriam 5 kB que nao controlamos. Se algum dia houver
+  um segundo chamador noutra tarefa, esse `static` precisa de trava.
+
+- [ ] **A metade NVS/MQTT do agente NUNCA CORREU.** O parse, a validacao, a
+  regra de versao e o fallback tem 43 testes de host e 30 mutacoes; o
+  `config_salvar_nvs`, o `config_carregar_nvs` e o `ao_config` tem **zero** —
+  estao atras de `#ifdef ESP_PLATFORM` e nao ha teste de alvo para eles. O que
+  esta provado e que compilam e que estao no ELF. O que NAO esta provado, e que
+  so uma placa (ou um `test_target_config` a la `test_target_cripto`) prova:
+  que o blob volta do NVS igual ao que entrou, que um NVS cheio falha sem
+  destruir nada, e que a config retida chega mesmo ao callback depois do
+  `subscribe`. Fazer isto na bancada com o `tools/mqtt_espia.py` e um payload
+  real do lado do broker, que foi como a T10 se validou — nao do lado do
+  coletor.
+
+- [ ] **A tela de configuracao continua sem broker/porta/`coletor_id`/FTP.**
+  Fora do escopo da T11, que trata da config que desce do Odoo; o que o painel
+  grava sao os campos de bootstrap (o `mqtt_cliente` le `mqtt_host`,
+  `mqtt_porta`, `coletor_id` e `hub_id` do NVS). Nota que fica: **o `coletor_id`
+  do painel e o `coletor_id` da config podem discordar** — o primeiro decide o
+  topico que se assina, o segundo o que vai no cabecalho assinado. Hoje ninguem
+  os confronta.
+
 ### Apanhado na revisao da T8 — arquivo diario (2026-07-30)
 
 Os tres defeitos criticos que a revisao encontrou estao **corrigidos**, com
@@ -110,7 +170,14 @@ so a task de ligacao a coleta pode fechar:
   uma trava a volta das duas coisas: partilham o SPI e o expansor I2C do CS.
   Hoje sao a mesma tarefa e por isso nao ha trava nenhuma.
 
-- [ ] **A config que vem do Odoo tem de ser limpa de `\r` (e de `\n`) na T11.**
+- [x] **A config que vem do Odoo tem de ser limpa de `\r` (e de `\n`) na T11.**
+  Feito em 2026-07-30 (`config_agente.c`): **todos** os campos de texto que
+  vem da config passam pelo `formato_identificador_valido` (recusa `|`, `\n`,
+  `\r`), e os QUATRO ids que formam caminho recusam ainda vazio, `.`, `..`,
+  `/` e `\` — as regras do `validar_segmento_path`. A recusa e da config
+  inteira e **nao substitui a vigente**, que era a outra metade da regra.
+  Continua por alargar o `contrato/formato.py` do lado do servidor, senao os
+  dois lados divergem. O texto original fica abaixo por causa da analise.
   O `formato_montar_cabecalho` valida so os QUATRO ids; `firmware_version`,
   `timezone_offset`, `data_referencia` e o fingerprint entram sem verificacao
   nenhuma, e vao passar a vir do cadastro. Um `\r` num deles nao parte a cadeia
@@ -370,7 +437,7 @@ so a task de ligacao a coleta pode fechar:
   o `s_estat[].erros` do `leitor.c`. O caminho mais simples passa a ser o leitor
   expor um `leitor_zerar_erros()` e a UI deixar cair a base — menos estado em dois
   sitios, e sem o risco de a base e o contador discordarem.
-- [ ] T11 — Agente de configuração (config retida → NVS)
+- [x] T11 — Agente de configuração (config retida → NVS) — 2026-07-30
 - [ ] T12 — Servidor FTP read-only
 - [ ] T13 step 3 — UI: dashboard de tiles (bloqueado: precisa de `leitura_t` da T9 e do estado de MQTT da T10)
 - [ ] T14 — UI: detalhe, diagnóstico, alarme, provisionamento
@@ -389,9 +456,79 @@ so a task de ligacao a coleta pode fechar:
 
 ### Fora deste plano
 - [ ] Lado Python (repo `odoo_sentinela`): `hub/coletores_externos.py`, `enviador_sftp` por coletor, `api/config_publisher.py` por coletor, campos FTP em `sensor_monitor.coletor`
+- [ ] **O publicador por coletor tem de fazer o JOIN com `alarm_threshold`.**
+  O serializador de canais do Odoo **não emite** `limite_min`/`limite_max` — os
+  limiares vivem noutro modelo. O firmware (T11) já os parseia como chaves
+  opcionais de topo do canal (`"limite_min": 18.0, "limite_max": 22.0`), e o
+  esquema completo que o `api/config_publisher.py` tem de produzir está escrito
+  em `src/rede/config_agente.h` e em [docs/ARQUITETURA.md §5.1](docs/ARQUITETURA.md).
+  **Enquanto o join não existir, uma config vinda do Odoo chega sem limiar
+  nenhum** — o coletor mede e grava, mas não alarma. É o mesmo buraco que os
+  valores inventados do `coleta.c` tinham, mudado de sítio: deixa de ser um
+  número errado no firmware e passa a ser um campo em falta no cadastro, que
+  pelo menos se vê.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-30 — **T11: agente de configuracao** (ramo `feat/agente-config`).
+  `src/rede/config_agente.{c,h}` + `test/test_config/` (42 testes de host) +
+  cJSON 1.7.18 vendorizado em `src/vendor/cjson/` (copiado do proprio pacote do
+  ESP-IDF, para o host e o alvo nao divergirem de versao; excluido do glob do
+  `src/CMakeLists.txt`, que passou a pedir o componente `json`).
+
+  **O esquema da mensagem NAO e o do plano.** O do plano era uma proposta e nao
+  tinha produtor nenhum. O que ficou espelha o dict que o serializador do Odoo
+  ja monta por canal (`map`/`faixa_*`/`filtro` presentes so conforme os flags,
+  `calibracao` sempre, `area_id`/`tipo_medida` podendo ser `null`, `registro`
+  ignorado), para que o `api/config_publisher.py` por coletor seja uma
+  transformacao pequena. Escrito por extenso em `config_agente.h` e em
+  [docs/ARQUITETURA.md §5.1](docs/ARQUITETURA.md), com o nome do ficheiro Python
+  que tem de o produzir.
+
+  **A parte que interessa e a validacao, nao o parse.** Os quatro ids entram no
+  cabecalho canonico de um ficheiro que a seguir e assinado E formam o nome do
+  ficheiro no cartao: um `\n` forja uma linha de cabecalho dentro da regiao
+  hasheada, um `..` escreve prova no caminho de outro coletor. Todos os campos
+  de texto passam pelo `formato_identificador_valido`; os quatro ids passam
+  ainda pelas regras do `validar_segmento_path`. Nada e truncado — campo que
+  nao cabe recusa a config inteira, e mais de 16 canais tambem (canal cortado
+  em silencio e sensor que deixa de ser registado sem sinal).
+
+  **Divergencia de assinatura face ao plano:** `config_salvar_nvs` leva
+  `(const config_t *, const char *json, size_t len)` e nao so a struct. Grava-se
+  o **JSON cru** (plano) e o texto cru nao esta na struct; as alternativas eram
+  metê-lo la (config_t ja tem 4 968 B) ou guardar um ponteiro pendurado num
+  estatico. Cru tambem tem uma propriedade que a struct nao tinha: no arranque
+  seguinte volta a passar pela MESMA validacao.
+
+  **42 testes, 30 mutacoes, cada uma isolada e revertida** (script no
+  scratchpad da sessao). Todas derrubaram exactamente os testes previstos e
+  nenhum outro. **Tres coisas so a mutacao apanhou**, todas corrigidas:
+  (1) `test_payload_acima_do_tecto` passava por o payload gigante ser invalido
+  por outra razao — passou a ser uma config valida so comprida;
+  (2) os testes de "tipo errado" estavam nos quatro ids, onde o valor cai na
+  mesma pela regra do segmento vazio — mudaram para campos de canal;
+  (3) `test_lixo_nao_substitui_a_vigente` nao conseguia falhar: o `nova`
+  estatico guardava a ultima config boa e o mutante copiava-a de volta. Raiz
+  corrigida no codigo, nao no teste — o `memset` do `config_parse` passou a
+  correr ANTES do parse, portanto `saida` fica zerado em qualquer caminho de
+  erro. Uma guarda (`cJSON_IsObject` no topo) foi **apagada** por a mutacao
+  provar que nao mudava um unico resultado; o teste do caso ficou.
+
+  **Ligado a producao:** `main.c` chama `config_agente_iniciar()` ANTES do
+  `mqtt_iniciar()` (a config e retida — registar o callback depois perdia a
+  unica entrega), e o batimento de status passou a publicar a `config_version`
+  verdadeira em vez de `0` fixo. Confirmado no ELF com
+  `xtensa-esp32s3-elf-nm`: `config_parse`, `config_aplicar`, `config_salvar_nvs`,
+  `config_carregar_nvs`, `config_agente_iniciar` e `ao_config` **estao no
+  firmware** — ao contrario dos `arquivo_*`/`assinador_*`, que o
+  `--gc-sections` continua a deitar fora por nao terem chamador.
+  Custo: **9 936 B de BSS** (dois `config_t` estaticos) e ~2,5 kB de texto.
+  182/182 no host, `pio run -e coletor` SUCCESS (RAM 51,7%, Flash 20,4%).
+
+  **O que NAO faz, de proposito:** a coleta continua com a tabela fixa e os
+  limiares inventados — ver "Deixado em aberto pela T11" em Pendente.
 
 - 2026-07-29 — **T8: arquivo diario assinado no SD, com retomada e reparo de
   cauda** — `src/armazenamento/arquivo.{c,h}`, `test/test_target_arquivo/`.
