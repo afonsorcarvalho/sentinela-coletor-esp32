@@ -10,7 +10,12 @@
  * cartao com prova la dentro.
  */
 
+/* O env:native redefine isto para um directorio local, porque o
+ * armazenamento/arquivo.c monta caminhos a partir daqui e os seus testes de
+ * host precisam de escrever algures que exista. No alvo nada muda. */
+#ifndef SD_PONTO_MONTAGEM
 #define SD_PONTO_MONTAGEM "/sdcard"
+#endif
 
 /* 0 em sucesso. Nao formata nada em caso de falha. Tem de ser chamado DEPOIS de
  * ui_iniciar(), que e quem cria o barramento I2C e o expansor do CS. */

@@ -288,15 +288,36 @@ teste faz. A tarefa `coleta` tem 4096 e já lá gasta ~1,9 kB no
 `formato_linha_alarme`. **A T8 tem de subir essa pilha antes de ligar o
 assinador ao laço**, e confirmar de novo com o watermark.
 
+**Feito na T8, e o número:** `coleta` passou para 8192. A suite
+`test_target_arquivo` corre numa tarefa com esse mesmo nome e tamanho e
+imprime a marca de água no fim — **2304 bytes livres de 8192**, ou seja
+~5890 de pico para `formato_linha_leitura` → `assinador_assinar_hash` →
+FatFs → SPI, mais o frame do Unity e ~1,1 kB de buffers do próprio teste.
+Descontando o teste sobram ~4,8 kB, ainda acima dos 4096 antigos: **o laço
+com o assinador não caberia na pilha anterior.** É um **limite superior** da
+folga em produção, não o número final: a medição foi feita numa tarefa sem os
+frames do Modbus/leitor por baixo. Baixar de 8192 exige repetir a medição.
+
 **Validação**: o critério de aceitação do formato é sempre
 `ingestao/validador.py` do repositório Python.
 
-**Estado de implementação**: `formato.c` (testes de host) e `assinador.c`
-(teste de alvo) existem e passam. A escrita real do arquivo no SD com a
-cadeia integrada (T8) ainda não foi feita — `formato_encadear()` continua
-`static` até existir o primeiro chamador, e faltam as constantes de tamanho
-de buffer (`FORMATO_LINHA_MAX`, `FORMATO_RODAPE_MAX`, `FORMATO_HASH_HEX`).
-Ver [TODO.md](../TODO.md) para os detalhes acumulados dessa tarefa.
+**Estado de implementação**: fechado. `formato.c` (testes de host),
+`assinador.c` (teste de alvo) e agora `armazenamento/arquivo.c` (teste de
+alvo, T8) existem e passam. `formato_encadear()` deixou de ser `static` — o
+`arquivo_reparar_cauda` trabalha sobre linhas de *texto* lidas do cartão e
+não pode passar por `formato_linha_*` — e as constantes de buffer
+(`FORMATO_LINHA_MAX` 577, `FORMATO_RODAPE_MAX` 256, `FORMATO_HASH_HEX` 65)
+entraram em `formato.h`. Um `.txt` selado pela placa real foi aceite pelo
+`ingestao/validador.py` real (`status_validacao: valido`, 3 leituras) —
+ver [BUILD.md](BUILD.md).
+
+**Divergência deliberada da referência Python** (`hub/arquivo_diario.py`
+`reconstruir_estado`): lá o conteúdo do arquivo é tomado como bom e os elos
+são apenas somados. Aqui **cada linha é reconferida** na retomada e o
+arquivo é truncado a partir da primeira divergente. No FatFs uma queda de
+energia entre gravar o setor e atualizar a FAT deixa cauda truncada ou lixo,
+e semear a cadeia com isso produz um arquivo que o servidor recusa
+**inteiro** — não só a linha ruim — sem sintoma nenhum do lado do coletor.
 
 ---
 

@@ -1,0 +1,132 @@
+#ifndef ARMAZENAMENTO_ARQUIVO_H
+#define ARMAZENAMENTO_ARQUIVO_H
+
+#include <stdio.h>
+
+#include "contrato/formato.h"
+
+/*
+ * Arquivo diario assinado no cartao — o que junta o formato congelado
+ * (contrato/formato) a identidade do aparelho (crypto/assinador) e o poe em
+ * cima do FatFs (armazenamento/sd).
+ *
+ * O dia vive num `.parcial` enquanto esta a ser escrito e so passa a `.txt` na
+ * selagem. O sufixo NAO e decoracao: e o que diz ao Pi que ainda nao pode
+ * levar o ficheiro, e e o que distingue "coletor a trabalhar" de "coletor que
+ * caiu a meio" quando alguem olha para o cartao.
+ *
+ * Nome: `<data>_<hub_id>-<coletor_id>_<leituras|alarmes>.<parcial|txt>`. O
+ * segmento `<hub>-<coletor>` e redundancia LEGIVEL, nao metadado — os dois ids
+ * podem conter '-', portanto o nome nao e reversivel sem ambiguidade. A unica
+ * verdade e o cabecalho assinado la dentro; nao escrever parser sobre o nome.
+ *
+ * CONVENCAO DE RETORNO: 0 em sucesso, negativo em erro. Dois erros tem codigo
+ * proprio porque nao sao falhas — sao respostas que quem chama tem de saber
+ * distinguir de "o cartao esta partido":
+ */
+
+/* O `.txt` do dia ja existe. Nao e avaria: e "este dia ja esta fechado, segue
+ * para o proximo". Quem trata a viragem do dia precisa disto para nao tomar um
+ * dia ja selado por um erro de cartao. */
+#define ARQUIVO_JA_SELADO (-2)
+
+/* O `.parcial` nao tem um `# hdr_sig:` completo, com o seu '\n', portanto nao
+ * ha cabecalho de onde tirar a semente da cadeia.
+ *
+ * O caso comum e a energia ter-se ido DURANTE a criacao, e ai o ficheiro nao
+ * contem mesmo nada verificavel — o arquivo_abrir so devolve depois de o
+ * hdr_sig estar no cartao, portanto nenhuma linha de corpo pode existir a
+ * frente dele. Mas ISTO NAO E EQUIVALENTE a "o ficheiro nao vale nada": um
+ * unico byte trocado no '#' de uma linha de cabecalho da o mesmo erro num
+ * ficheiro cheio de linhas assinadas. Por isso o arquivo_abrir nao escreve por
+ * cima — poe o ficheiro de lado como `<nome>.corrompido` e comeca um novo. */
+#define ARQUIVO_ERRO_SEM_CABECALHO (-3)
+
+/*
+ * SERIALIZACAO: nada aqui protege o SPI nem o expansor I2C que comanda o CS.
+ * Hoje isso e seguro porque quem escreve e quem chama armazenamento_reavaliar()
+ * sao a MESMA tarefa (coleta), logo estao serializados por construcao — ver o
+ * aviso em sd.h. Nao criar uma tarefa de escrita separada sem por uma trava a
+ * volta das duas coisas.
+ */
+
+typedef struct {
+    char coletor_id[48];
+    char hub_id[48];
+    char cliente_id[48];
+    char site_id[48];
+    char firmware[16];
+    char tz_offset[8];
+    char data_atual[11];              /* "AAAA-MM-DD", vazio se nao ha ficheiro aberto */
+    char hash[FORMATO_HASH_HEX];      /* ultimo elo da cadeia */
+    unsigned seq;                     /* seq da PROXIMA linha */
+    int tipo;                         /* 0 leituras, 1 alarmes */
+
+    /* Privado. Nao estava na assinatura do plano; entrou porque o descritor tem
+     * de sobreviver entre linhas (abrir/fechar por linha custa uma actualizacao
+     * de directoria a cada leitura) e porque poe-lo num estatico do modulo
+     * obrigaria a reabrir — e portanto a re-verificar o ficheiro inteiro — cada
+     * vez que a coleta alternasse entre o arquivo de leituras e o de alarmes. */
+    FILE *f;
+} arquivo_t;
+
+/*
+ * Cria o `.parcial` do dia com cabecalho canonico + `# hdr_sig:`, ou retoma um
+ * que ja exista REPARANDO A CAUDA primeiro. Deixa `hash`, `seq` e `data_atual`
+ * prontos e o ficheiro aberto em append.
+ *
+ * Devolve ARQUIVO_JA_SELADO se o `.txt` do dia ja existir: um dia selado nao se
+ * reabre, e escrever um `.parcial` por cima levaria a uma renomeacao que ou
+ * falha ou destroi prova. Um `.parcial` sem cabecalho completo nao da erro — e
+ * posto de parte (ver ARQUIVO_ERRO_SEM_CABECALHO) e o dia arranca de novo.
+ */
+int arquivo_abrir(arquivo_t *a, const char *data_referencia);
+
+/*
+ * Assina `hash_novo` e grava `linha_sem_sig|<sig>\n`, com fflush + fsync antes
+ * de devolver — o contrato exige flush por linha, e uma leitura que ficou em
+ * cache e uma leitura que nao existe se a energia falhar.
+ *
+ * `linha_sem_sig` e o que formato_linha_leitura/alarme produzem, ou seja ja
+ * inclui o campo hash; `hash_novo` e o `novo_hash` da mesma chamada. O estado
+ * do struct so avanca DEPOIS de o fsync devolver: se a gravacao falhou, a
+ * cadeia em memoria nao pode ter seguido em frente sem o cartao.
+ */
+int arquivo_registrar_linha(arquivo_t *a, const char *linha_sem_sig,
+                            const char *hash_novo);
+
+/*
+ * Sela o dia: repara a cauda, assina o hash_final, grava o rodape
+ * ("total_linhas" ou "total_eventos", conforme `tipo`) e renomeia
+ * `.parcial` -> `.txt`.
+ */
+int arquivo_selar(arquivo_t *a);
+
+/*
+ * Fecha o descritor sem selar. Idempotente, e 0 se nao havia nada aberto.
+ *
+ * Obrigatorio antes de o cartao ser desmontado: o armazenamento_reavaliar()
+ * chama esp_vfs_fat_sdcard_unmount() quando o cartao deixa de responder, e isso
+ * liberta o FIL por baixo de um `a->f` que continua a parecer valido — a
+ * escrita seguinte passa por um descritor morto. Selar tambem fecha; isto e
+ * para quando NAO se quer selar (desligar, cartao removido).
+ */
+int arquivo_fechar(arquivo_t *a);
+
+/*
+ * Recalcula a cadeia do ficheiro linha a linha e TRUNCA a partir da primeira
+ * que nao bate. Devolve o hash e o seq com que se retoma, e quantas linhas
+ * foram deitadas fora.
+ *
+ * DIVERGENCIA DELIBERADA da referencia: o hub/arquivo_diario.py
+ * (`reconstruir_estado`) confia no conteudo do ficheiro e limita-se a somar os
+ * elos. Aqui nao se pode. No FatFs uma queda de energia entre a escrita do
+ * sector e a actualizacao da FAT deixa cauda truncada ou lixo, e semear a
+ * cadeia com isso produz um ficheiro que o validador do servidor recusa
+ * inteiro, sem que nada deste lado de sinal. O custo e reler o dia ao arrancar;
+ * o beneficio e que a prova que sobra e prova.
+ */
+int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX],
+                          unsigned *proximo_seq, unsigned *linhas_descartadas);
+
+#endif /* ARMAZENAMENTO_ARQUIVO_H */

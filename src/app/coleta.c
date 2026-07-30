@@ -287,5 +287,15 @@ static void tarefa_coleta(void *arg) {
 }
 
 void coleta_iniciar(void) {
-    xTaskCreate(tarefa_coleta, "coleta", 4096, NULL, 3, NULL);
+    /* 8192 e nao 4096, e o numero e MEDIDO. Esta tarefa vai passar a percorrer
+     * formato_linha_* -> assinador_assinar_hash -> FatFs -> SPI numa so cadeia
+     * (T8), e so o assinador pediu ~3250 bytes de pico na T7
+     * (uxTaskGetStackHighWaterMark deu 336 livres de 3584). Com 4096 nao sobrava
+     * nada para o FatFs, cujo caminho de escrita e fundo.
+     *
+     * A medicao esta em test/test_target_arquivo: a suite corre numa tarefa com
+     * este mesmo nome e este mesmo tamanho, exercita a cadeia inteira e imprime
+     * a marca de agua no fim (linha "===PILHA==="). Baixar isto sem repetir essa
+     * medicao e adivinhar. */
+    xTaskCreate(tarefa_coleta, "coleta", 8192, NULL, 3, NULL);
 }

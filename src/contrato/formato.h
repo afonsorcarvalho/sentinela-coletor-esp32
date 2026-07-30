@@ -32,6 +32,21 @@
  * declaracao abaixo.
  */
 
+/*
+ * Tamanhos de buffer para quem consome isto. Ficaram de fora ate existir o
+ * primeiro chamador (a Task 8), e o proprio plano dela mostrou porque e que
+ * faziam falta: mandava `char linha[512]`, que e curto.
+ *
+ * FORMATO_LINHA_MAX e o maximo que uma chamada BEM SUCEDIDA de
+ * formato_linha_leitura/alarme pode produzir: o `sem_hash` interno tem 512
+ * bytes (511 uteis) + '|' + 64 hex + NUL = 577. Um buffer menor nao trunca
+ * nada — devolve -1 — mas devolve-o so em entrada longa e legal, ou seja
+ * raramente e sem sintoma local.
+ */
+#define FORMATO_LINHA_MAX  577
+#define FORMATO_RODAPE_MAX 256
+#define FORMATO_HASH_HEX   65
+
 #define COLUNAS_LEITURAS "seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|" \
                          "protocolo_origem|status_leitura|cert_ver|cal_ganho|cal_offset|hash|sig"
 #define COLUNAS_ALARMES  "seq|timestamp|sensor_id|area_id|tipo_medida|tipo_evento|" \
@@ -58,6 +73,17 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
  * "# hdr_sig: ..." depois do cabecalho, e essa linha fica de fora deste
  * hash). */
 void formato_hash_seed(const char *cabecalho_canonico, char saida[65]);
+
+/* Um elo da cadeia: SHA-256 de `hash_anterior` concatenado com a linha SEM os
+ * campos hash e sig. E o mesmo que formato.hash_linha() do Python.
+ *
+ * Era `static` ate a Task 8 — a reparacao de cauda trabalha sobre uma linha de
+ * TEXTO lida do cartao, nao sobre campos tipados, portanto nao pode passar por
+ * formato_linha_leitura/alarme para recalcular o elo. Exportar nao muda um byte
+ * do que se emite: as duas funcoes de linha continuam a chamar exactamente
+ * isto. */
+void formato_encadear(const char *hash_anterior, const char *linha_sem_hash,
+                      char saida[65]);
 
 /* Monta a linha de leitura sem o campo `sig` (assinatura fica para outra
  * task) e encadeia o hash com o da linha anterior. So sensor_id/area_id sao

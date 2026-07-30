@@ -76,28 +76,84 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Apanhado na revisao da T8 — arquivo diario (2026-07-30)
+
+Os tres defeitos criticos que a revisao encontrou estao **corrigidos**, com
+teste de host vermelho-antes-de-verde para cada um (`test/test_arquivo_cauda`).
+A causa era uma so: o `arquivo_reparar_cauda` tratava qualquer linha `#` como
+cabecalho ate aparecer corpo. O `# hdr_sig:` passou a ser o terminador do
+cabecalho, que e o que ele sempre foi na pratica. O que fica em aberto e o que
+so a task de ligacao a coleta pode fechar:
+
+- [ ] **A viragem do dia tem de SELAR antes de abrir o dia seguinte.** O
+  `arquivo_abrir` fecha o descritor anterior sem selar, portanto um
+  `abrir(dia_novo)` a meia-noite abandona o `.parcial` de ontem. Selar
+  explicitamente primeiro, e so depois abrir.
+
+- [ ] **Ninguem varre `.parcial` orfaos no arranque.** O equivalente do
+  `recuperar_pendentes` do `hub/arquivo_diario.py`. Sem isso um dia que ficou
+  por selar (queda de energia) nunca chega ao servidor — fica `incompleto` para
+  sempre, se e que chega.
+
+- [ ] **O `arquivo_selar` sobrescreve `a->hash`/`a->seq` a partir do ficheiro.**
+  E correcto de propósito (a reparacao e a verdade, nao a memoria), mas
+  significa que uma reparacao que corte de mais substitui em silencio um estado
+  em memoria que estava bom. Quem chamar tem de saber disso.
+
+- [ ] **As `linhas_descartadas` so vao para o log.** O DESIGN §"Regra de ouro"
+  manda registar o descarte no diagnostico E por MQTT — um coletor que deitou
+  fora cauda tem de o dizer, senao o dado desaparece sem rasto visivel de fora.
+  Fica para a task de ligacao, que e quem tem o cliente MQTT a mao.
+
+- [ ] **A nota de serializacao em `arquivo.h` e carga util, nao decoracao.**
+  Escrever de outra tarefa que nao a que chama `armazenamento_reavaliar()` exige
+  uma trava a volta das duas coisas: partilham o SPI e o expansor I2C do CS.
+  Hoje sao a mesma tarefa e por isso nao ha trava nenhuma.
+
+- [ ] **A config que vem do Odoo tem de ser limpa de `\r` (e de `\n`) na T11.**
+  O `formato_montar_cabecalho` valida so os QUATRO ids; `firmware_version`,
+  `timezone_offset`, `data_referencia` e o fingerprint entram sem verificacao
+  nenhuma, e vao passar a vir do cadastro. Um `\r` num deles nao parte a cadeia
+  (fica dentro da regiao hasheada dos dois lados) mas suja o cabecalho que o
+  servidor le, e um `\n` **forja uma linha de cabecalho inteira** — e a
+  assimetria que o `formato.c` documenta e que existe tambem no
+  `contrato/formato.py`. A limpeza pertence a validacao de config, na entrada:
+  recusar no `arquivo.c` transformava um erro de digitacao numa falha de
+  gravacao, que e pior. Alargar a validacao dos dois lados ao mesmo tempo, ou
+  eles divergem byte a byte.
+
+- [ ] **Chamar `arquivo_fechar()` quando o cartao sair.** Ja existe e e o que
+  evita escrever por um `FILE*` cujo `FIL` o `esp_vfs_fat_sdcard_unmount` ja
+  libertou. O `arquivo_registrar_linha` ja se protege com
+  `armazenamento_montado()`, mas fechar e o que liberta o descritor.
+
+
 ### Apanhado na revisao da T7 — assinador (2026-07-29)
 
-- [ ] **Ninguem chama `assinador_iniciar()`, e a T8 tem de ser quem chama.**
-  Tem de correr UMA VEZ no arranque, antes de a tarefa de coleta existir (e a
-  chamada que cria a trava que protege as outras tres funcoes). O invariante
-  esta escrito em `src/crypto/assinador.h`; falta o codigo que o cumpre.
+- [ ] **Ninguem chama `assinador_iniciar()` nem `arquivo_abrir()` no firmware
+  de PRODUCAO — e agora e a coleta que tem de chamar.** A T8 fez o modulo
+  (`src/armazenamento/arquivo.{c,h}`), provou-o no alvo e validou um `.txt`
+  selado contra o `ingestao/validador.py` real, mas **nao ligou a coleta a
+  ele**: isso exige `coletor_id`/`hub_id`/`cliente_id`/`site_id` vindos da
+  config (T11), viragem de dia pelo relogio, e selagem no arranque dos dias que
+  ficaram por selar. Conferido com `xtensa-esp32s3-elf-nm firmware.elf`:
+  `arquivo_*`, `assinador_*` e `formato_encadear` **nao aparecem** no ELF de
+  producao — o `--gc-sections` continua a deita-los fora. Ou seja: o coletor
+  ainda produz telemetria, nao prova. Dizer isto por extenso porque um
+  `pio run` com SUCCESS nao prova nada sobre codigo que nao esta la.
+  Enquanto isso nao acontecer, os 4 kB extra da pilha da coleta sao heap
+  gasto sem uso.
 
-- [ ] **Hoje o assinador nao existe no firmware de producao.** Como nada chama
-  `assinador_iniciar`, o `--gc-sections` deita fora `assinador_*` e o
-  `base64_encode` inteiros. Este codigo so alguma vez correu na imagem de
-  teste — dizer isto por extenso porque um `pio run` com SUCCESS nao prova nada
-  sobre ele.
-
-- [ ] **Subir a pilha da tarefa de coleta para 8192 QUANDO a T8 ligar o
-  assinador** — nao antes. Medido somando os `entry a1,N` de Xtensa no ELF
-  ligado: `assinador_assinar_hash` ~2 336 B, `assinador_iniciar` (caminho de
-  carga) ~2 000 B. A tarefa e o `xTaskCreate(tarefa_coleta, "coleta", 4096, …)`
-  em `src/app/coleta.c:290`, onde a T3 ja mediu ~1,9 kB no
-  `formato_linha_alarme`, e ainda falta a cadeia de FatFs da T8. Os numeros sao
-  um **piso estatico** (so chamadas directas, sem marca de agua da placa): a T8
-  confirma com `uxTaskGetStackHighWaterMark`. Um aumento agora seria uma
-  alteracao que ninguem consegue verificar, porque nada chama o assinador.
+- [x] **Pilha da tarefa de coleta subida para 8192 na T8 — e MEDIDA.**
+  `test_target_arquivo` corre numa tarefa `"coleta"` de 8192 e imprime a marca
+  de agua: **2304 bytes livres de 8192** depois de percorrer
+  `formato_linha_leitura` -> `assinador_assinar_hash` -> FatFs -> SPI. Cerca de
+  1,1 kB desse pico sao buffers do proprio teste; mesmo descontando-os sobram
+  ~4,8 kB, ou seja **nao cabia nos 4096 antigos**. O piso estatico que estava
+  aqui (~2 336 + ~2 000 B por soma de `entry a1,N`) subestimava, como se
+  esperava. E um **limite superior** da folga em producao, nao o numero final:
+  a medicao correu numa tarefa sem os frames do Modbus/leitor por baixo. Baixar
+  de 8192 exige repetir a medicao.
 
 - [ ] **O fingerprint real transborda a tela da chave publica.**
   `assinador_fingerprint` produz 95 caracteres (`AA:BB:…`); o
@@ -336,6 +392,47 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T8: arquivo diario assinado no SD, com retomada e reparo de
+  cauda** — `src/armazenamento/arquivo.{c,h}`, `test/test_target_arquivo/`.
+  Junta o formato congelado (T1-T3) a identidade do aparelho (T7) em cima do
+  FatFs: `.parcial` com cabecalho canonico + `# hdr_sig:`, uma linha assinada
+  por leitura com `fsync`, rodape selado e `rename` para `.txt`.
+  `formato_encadear` deixou de ser `static` e entraram
+  `FORMATO_LINHA_MAX`/`FORMATO_RODAPE_MAX`/`FORMATO_HASH_HEX` em `formato.h`
+  (o proprio plano da T8 pedia `char linha[512]`, que e curto: o maximo e 577).
+  **Divergencia deliberada** do `hub/arquivo_diario.py`: a retomada reconfere
+  cada linha e trunca a partir da primeira divergente, em vez de confiar no
+  ficheiro. 7/7 no alvo, 140/140 no host (16 deles novos, do arquivo.c a
+  correr NO HOST — ver abaixo).
+  **Prova que conta:** um `.txt` de tres linhas selado pela placa passou pelo
+  `ingestao/validador.py` real — `status_validacao: valido`. Duas mutacoes com
+  6/6 verde foram recusadas pelo validador (semente tirada do cabecalho ja com
+  o `hdr_sig`; assinar o hash anterior), o que confirma que **nenhum teste
+  local prova o formato**. O arquivo de **alarmes com zero eventos** — que o
+  contrato exige todo dia como prova positiva de monitorizacao — tambem foi
+  selado e validado (`valido`, `total_eventos: 0`, hash_final = a propria
+  semente). Receita em `docs/BUILD.md`.
+
+  **Revisao (2026-07-30):** QUATRO defeitos criticos, todos corrigidos e todos
+  com teste de host novo. Os tres primeiros tinham a mesma raiz no
+  `arquivo_reparar_cauda`:
+  (1) um arquivo de ZERO linhas dobrava o proprio rodape para dentro do
+  cabecalho canonico e envenenava a semente — sem queda de energia nenhuma, era
+  o arquivo de alarmes sem eventos a ser selado duas vezes; (2) um `.parcial`
+  rasgado a meio da criacao era retomado como saudavel, ou semeando sobre um
+  cabecalho que nao existia ou engolindo a primeira linha; (3) um `.parcial` de
+  zero bytes bloqueava o dia inteiro para sempre. O quarto nasceu da correccao
+  do proprio ``: a rejeicao corria ANTES do ramo do cabecalho, e la o `` e
+  inofensivo (fica dentro da regiao hasheada dos dois lados) — um `` num
+  campo de config que ninguem valida apagava um dia inteiro de leituras
+  assinadas, a cada reabertura, com o `arquivo_abrir` a devolver 0. Daqui saiu
+  a regra que o modulo passou a seguir: **nunca apagar um ficheiro que nao se
+  consegue provar que nao vale nada** — um `.parcial` ilegivel vai para
+  `<nome>.corrompido`. A licao maior:
+  **`src/armazenamento/arquivo.c` passou a compilar tambem no `env:native`** —
+  e uma maquina de estados de texto, e os tres bugs reproduziam-se em segundos
+  sem placa.
 
 - 2026-07-29 — **Manual de seguranca e conformidade para o cliente** —
   `docs/SEGURANCA-E-CONFORMIDADE.md`. Documento tecnico-comercial: hash
