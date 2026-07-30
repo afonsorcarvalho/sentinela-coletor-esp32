@@ -1,8 +1,9 @@
 /* Base64 (alfabeto padrao RFC 4648, com padding '='). Escrito a mao para nao
- * trazer dependencia que nao existe no env:native. `base64_encode` e o que a
- * Task 7 usa para as assinaturas ECDSA; `base64_decode` existe por simetria
- * e ainda nao tem chamador (o reparo de cauda da Task 8 le hex de volta, nao
- * base64) — so os testes o chamam por agora. */
+ * trazer dependencia que nao existe no env:native. `base64_encode` e o que o
+ * assinador (crypto/assinador.c) usa para as assinaturas ECDSA;
+ * `base64_decode` nao tem chamador no firmware (o reparo de cauda da Task 8 le
+ * hex de volta, nao base64) — quem o usa sao os testes, e em particular o
+ * test_target_cripto, que descodifica a assinatura para conferir o DER. */
 #ifndef CRYPTO_BASE64_H
 #define CRYPTO_BASE64_H
 

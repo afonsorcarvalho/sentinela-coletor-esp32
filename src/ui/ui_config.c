@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_err.h"
+#include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -95,10 +97,22 @@ static void nvs_garantir(void) {
     static int feito;
     if (feito) return;
     feito = 1;
+    /*
+     * NAO apagar o NVS aqui, por mais tentador que o ESP_ERR_NVS_NO_FREE_PAGES
+     * seja. Desde a T7 este namespace guarda a chave privada EC ("ec_priv"), e
+     * ela NAO SE RECUPERA: um nvs_flash_erase troca um PIN esquecido (que se
+     * repoe em 10 segundos no painel) pela identidade do aparelho, e por todos
+     * os arquivos que ele ja assinou, que passam a nao verificar contra a chave
+     * enrolada no Odoo.
+     *
+     * O que acontece agora se o NVS encher ou uma pagina se estragar: o
+     * nvs_open a seguir falha, o PIN cai no de fabrica e a tela diz isso em
+     * cima. Degradar para o PIN de fabrica e recuperavel; apagar a chave nao e.
+     */
     esp_err_t e = nvs_flash_init();
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
+    if (e != ESP_OK) {
+        ESP_LOGE("ui_config", "nvs_flash_init: %s (config e PIN indisponiveis)",
+                 esp_err_to_name(e));
     }
 }
 

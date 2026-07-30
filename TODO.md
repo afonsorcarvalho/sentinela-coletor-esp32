@@ -5,7 +5,7 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada — a base de dados do coletor foi fechada e integrada em 2026-07-28)
+- (nada)
 
 ## Onde isto está
 
@@ -76,6 +76,37 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Apanhado na revisao da T7 — assinador (2026-07-29)
+
+- [ ] **Ninguem chama `assinador_iniciar()`, e a T8 tem de ser quem chama.**
+  Tem de correr UMA VEZ no arranque, antes de a tarefa de coleta existir (e a
+  chamada que cria a trava que protege as outras tres funcoes). O invariante
+  esta escrito em `src/crypto/assinador.h`; falta o codigo que o cumpre.
+
+- [ ] **Hoje o assinador nao existe no firmware de producao.** Como nada chama
+  `assinador_iniciar`, o `--gc-sections` deita fora `assinador_*` e o
+  `base64_encode` inteiros. Este codigo so alguma vez correu na imagem de
+  teste — dizer isto por extenso porque um `pio run` com SUCCESS nao prova nada
+  sobre ele.
+
+- [ ] **Subir a pilha da tarefa de coleta para 8192 QUANDO a T8 ligar o
+  assinador** — nao antes. Medido somando os `entry a1,N` de Xtensa no ELF
+  ligado: `assinador_assinar_hash` ~2 336 B, `assinador_iniciar` (caminho de
+  carga) ~2 000 B. A tarefa e o `xTaskCreate(tarefa_coleta, "coleta", 4096, …)`
+  em `src/app/coleta.c:290`, onde a T3 ja mediu ~1,9 kB no
+  `formato_linha_alarme`, e ainda falta a cadeia de FatFs da T8. Os numeros sao
+  um **piso estatico** (so chamadas directas, sem marca de agua da placa): a T8
+  confirma com `uxTaskGetStackHighWaterMark`. Um aumento agora seria uma
+  alteracao que ninguem consegue verificar, porque nada chama o assinador.
+
+- [ ] **O fingerprint real transborda a tela da chave publica.**
+  `assinador_fingerprint` produz 95 caracteres (`AA:BB:…`); o
+  `FINGERPRINT_EXEMPLO` em `src/ui/ui_config.c:73` tem 19, e o rotulo em
+  `ui_config.c:644` e `lv_font_montserrat_28` em x=340, sem largura e sem
+  quebra, num painel de 800 px — o valor verdadeiro sai pela direita. Ou mostrar
+  forma curta (os primeiros 8 octetos), ou por largura + `LV_LABEL_LONG_WRAP`.
+  Faz parte do item "trocar o PEM/fingerprint de exemplo", agora com medida.
+
 ### Apanhado na revisao final do lote T1-T3 (2026-07-29)
 - [ ] **`pio run -e coletor` tem de ser gate de merge para qualquer lote que
   acrescente um subdiretorio de topo em `src/`.** Tres rondas de revisao por
@@ -92,7 +123,7 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   subdiretorio novo em `src/` corre `pio run -e coletor` antes de fechar,
   nao so o `pio test -e native` — o host suite mede o contrato, nao o
   build do firmware real. Detalhe completo em
-  [docs/ARMADILHAS-ESP32-LVGL.md#15](docs/ARMADILHAS-ESP32-LVGL.md#15).
+  [docs/ARMADILHAS-ESP32-LVGL.md#15](docs/ARMADILHAS-ESP32-LVGL.md#15-novo-src-de-topo-tapa-um-header-do-esp-idf-e-só-o-alvo-vê).
 
 ### Apanhado na revisao de qualidade da T2 (2026-07-29)
 - [ ] **`pio test -e native -f test_formato` ja nao seleciona os testes da T2.**
@@ -305,6 +336,60 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **Manual de seguranca e conformidade para o cliente** —
+  `docs/SEGURANCA-E-CONFORMIDADE.md`. Documento tecnico-comercial: hash
+  encadeado (SHA-256) e assinatura ECDSA P-256 por linha explicados em
+  linguagem acessivel, mapa de onde cada dado esta protegido, diferenciais
+  frente a concorrentes (assinatura por linha nao por dia, arquivo de
+  alarme selado mesmo com zero eventos, prova independente de rede),
+  tabela de conformidade (RDC 15, principios de 21 CFR Part 11/GxP,
+  ISO 17025) e secao de qualificacao IQ/OQ/PQ (testes por mutacao, CRC de
+  tela como evidencia objetiva, validador externo independente). Termina
+  com tabela de transparencia — o que ja esta implementado/testado vs
+  roadmap (T8, T16, T11), para nao vender o que ainda nao existe.
+
+- 2026-07-29 — **Manual do usuario do painel** — `docs/MANUAL-USUARIO.md`.
+  Guia para tecnico/operador (nao para quem mexe no firmware): dashboard,
+  gaveta, coluna/esteira de alarmes, detalhe do sensor, historico, diagnostico,
+  configuracao (PIN, WiFi, chave publica) e buzzer, cada um com passo a passo
+  e capturas ja existentes em `docs/capturas/`. Tabela final de "situacoes
+  comuns" cobre offline, sem cartao SD, sem WiFi/MQTT, sem sensores.
+
+- 2026-07-29 — **T7 — Assinador ECDSA P-256 com chave no NVS** (ramo
+  `feat/assinador-ecdsa`). `src/crypto/assinador.{c,h}`: chave P-256 gerada no
+  primeiro boot e persistida em `"coletor"/"ec_priv"`, assinatura DER+base64,
+  PEM da publica e fingerprint SHA-256 em hex maiusculo com `:`.
+
+  **O detalhe que decide tudo:** assina-se `SHA256(os 64 caracteres ASCII do
+  hex)`, nao os 32 bytes que eles representam — e o que o servidor faz
+  (`contrato/identidade.py` chama `assinar(chave, hash_hex.encode())`).
+  Assinar os bytes crus da uma assinatura bem formada que o servidor recusa, e
+  **nenhum dos 7 testes de Unity apanha isso** (medido: com essa mutacao os 7
+  passam). So a verificacao cruzada com o Python apanha. Verificado na Pi:
+  `verificar_assinatura` OK sobre `hash_hex.encode()`, `InvalidSignature` sobre
+  os 32 bytes crus, e fingerprint identico byte a byte.
+
+  **`CONFIG_MBEDTLS_ECDSA_DETERMINISTIC=y`** (default do ESP-IDF): o nonce vem
+  do RFC 6979, portanto duas assinaturas do mesmo hash sao IGUAIS. Nao e bug —
+  e o que remove o modo de falha catastrofico de um RNG morto ao arranque. O
+  teste afere isso: iguais para o mesmo hash, diferentes para hashes diferentes.
+
+  Primeiro teste deste repositorio a correr **no alvo**
+  (`test/test_target_cripto`, 10 testes). O que foi preciso para o
+  `pio test -e coletor` funcionar esta em [docs/BUILD.md](docs/BUILD.md),
+  junto com a receita da verificacao cruzada.
+
+  **A revisao encontrou tres caminhos que destruiam a chave, todos fechados:**
+  o `nvs_flash_erase()` no ramo de erro do `ui_config.c` e do `wifi.c` (o
+  namespace `"coletor"` passou a guardar a identidade, e um PIN esquecido
+  custa 10 segundos enquanto a chave nao se recupera); uma chave CORROMPIDA
+  ser indistinguivel de AUSENTE (o NVS colapsa CRC errado em `NOT_FOUND`) e a
+  resposta ser gerar outra por cima — agora ha o marcador `"ec_gen"` e o modulo
+  RECUSA-SE, com `ASSINADOR_ERRO_IDENTIDADE_PERDIDA`; e o `assinador_iniciar`
+  libertar a chave a funcionar antes de saber se a nova carregava. Ha tambem
+  uma trava (`CONFIG_MBEDTLS_THREADING_C` esta desligado) e os buffers com o
+  DER privado sao zerados, senao um panico embarcava a chave no coredump.
 
 - 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
   `feat/contrato-arquivo-assinado`, `a8f8e05` + revisao em `90ebb3f`). `formato_linha_alarme` (travessao
