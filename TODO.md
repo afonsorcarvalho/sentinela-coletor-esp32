@@ -337,6 +337,25 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Feito
 
+- 2026-07-29 — **Manual de seguranca e conformidade para o cliente** —
+  `docs/SEGURANCA-E-CONFORMIDADE.md`. Documento tecnico-comercial: hash
+  encadeado (SHA-256) e assinatura ECDSA P-256 por linha explicados em
+  linguagem acessivel, mapa de onde cada dado esta protegido, diferenciais
+  frente a concorrentes (assinatura por linha nao por dia, arquivo de
+  alarme selado mesmo com zero eventos, prova independente de rede),
+  tabela de conformidade (RDC 15, principios de 21 CFR Part 11/GxP,
+  ISO 17025) e secao de qualificacao IQ/OQ/PQ (testes por mutacao, CRC de
+  tela como evidencia objetiva, validador externo independente). Termina
+  com tabela de transparencia — o que ja esta implementado/testado vs
+  roadmap (T8, T16, T11), para nao vender o que ainda nao existe.
+
+- 2026-07-29 — **Manual do usuario do painel** — `docs/MANUAL-USUARIO.md`.
+  Guia para tecnico/operador (nao para quem mexe no firmware): dashboard,
+  gaveta, coluna/esteira de alarmes, detalhe do sensor, historico, diagnostico,
+  configuracao (PIN, WiFi, chave publica) e buzzer, cada um com passo a passo
+  e capturas ja existentes em `docs/capturas/`. Tabela final de "situacoes
+  comuns" cobre offline, sem cartao SD, sem WiFi/MQTT, sem sensores.
+
 - 2026-07-29 — **T7 — Assinador ECDSA P-256 com chave no NVS** (ramo
   `feat/assinador-ecdsa`). `src/crypto/assinador.{c,h}`: chave P-256 gerada no
   primeiro boot e persistida em `"coletor"/"ec_priv"`, assinatura DER+base64,
