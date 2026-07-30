@@ -39,12 +39,16 @@ opcional, e cada uma falha de maneira diferente:
 3. **`scripts/define_unit_test.py` (`pre:`)**, porque o PlatformIO só define
    `UNIT_TEST` *depois* de o builder do espidf clonar o env — o guard do ponto 2
    nunca dispararia sozinho. O script põe o define cedo, e só no alvo `__test`.
-4. **`--no-reset` + `monitor_rts = 0` / `monitor_dtr = 0`**, e uma espera de
-   ~12 s no início do `app_main` do teste. É a [armadilha 13](ARMADILHAS-ESP32-LVGL.md#13):
+4. **`--no-reset` + `monitor_rts = 0` / `monitor_dtr = 0`**, e uma espera fixa
+   de 12 s no início do `app_main` do teste. É a [armadilha 13](ARMADILHAS-ESP32-LVGL.md#13-abrir-a-porta-com-pyserial-reinicia-a-placa):
    abrir a porta com DTR/RTS activos reinicia a placa, e o leitor de testes do
    PlatformIO morre com `ClearCommError failed (PermissionError(13, ...))`. Com
    `--no-reset` não há reinício — mas então o Unity já teria acabado antes de
    alguém estar a ouvir, e a saída ia para o lixo; daí a espera.
+   **Não trocar por `usb_serial_jtag_is_connected()`**: começa em `true` e
+   depois só reporta se há um *host USB* enumerado, não se alguma aplicação
+   abriu o CDC. Foi tentado — passa de imediato e o `pio test` fica pendurado,
+   que é exactamente o que a espera evita. O comentário no teste explica.
 
 O `-v` **é preciso para ver o que a placa imprime** (`printf`): sem ele o
 `pio test` só mostra o veredicto de cada teste.
@@ -52,6 +56,56 @@ O `-v` **é preciso para ver o que a placa imprime** (`printf`): sem ele o
 `pio test` **não mostra o offset de gravação**, nem com `-v`. Para o conferir,
 gravar à parte com `pio run -e coletor -t upload` e ler a linha `Wrote ... at
 0x00020000`.
+
+### A verificação cruzada com o Python — o que os testes de alvo não apanham
+
+O assinador tem de assinar o SHA-256 dos **64 caracteres ASCII** do hash em hex,
+não dos 32 bytes que eles representam (é o que `contrato/identidade.py` faz:
+`assinar(chave, hash_hex.encode())`). Assinar os bytes crus dá uma assinatura
+**perfeitamente bem formada** que o servidor recusa. Isto foi medido: com essa
+mutação, todos os testes de Unity ficavam verdes.
+
+Hoje há duas redes por baixo disso, e são precisas as duas:
+
+- `test_assinatura_verifica_contra_a_publica_exportada` re-deriva o digest
+  dentro do próprio teste e verifica com a pública tirada do PEM. Apanha a
+  mutação **no aparelho**.
+- A verificação cruzada com o Python real, abaixo. Um mal-entendido *partilhado*
+  entre o firmware e o teste (sobre a codificação DER, por exemplo) sobrevive ao
+  teste de alvo e só morre aqui.
+
+Correr o teste com `-v`, copiar o bloco entre `===XCHECK-INICIO===` e
+`===XCHECK-FIM===` (traz `HASH`, `SIG`, `FP` e o `PEM`), e na Pi do hub:
+
+```bash
+ssh hub 'cd ~/odoo_sentinela && .venv/bin/python - <<PY
+import base64, hashlib
+from cryptography.hazmat.primitives import serialization
+from cryptography.exceptions import InvalidSignature
+from contrato.identidade import verificar_assinatura
+
+HASH = "...";  SIG = "...";  PEM = b"""-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n"""
+pub = serialization.load_pem_public_key(PEM)
+sig = base64.b64decode(SIG)
+
+verificar_assinatura(pub, sig, HASH.encode())          # tem de PASSAR
+try:
+    verificar_assinatura(pub, sig, bytes.fromhex(HASH))  # tem de FALHAR
+    print("ERRO GRAVE: verificou sobre os bytes crus")
+except InvalidSignature:
+    print("rejeita os 32 bytes crus, como esperado")
+
+der = pub.public_bytes(serialization.Encoding.DER,
+                       serialization.PublicFormat.SubjectPublicKeyInfo)
+d = hashlib.sha256(der).hexdigest().upper()
+print(":".join(d[i:i+2] for i in range(0, len(d), 2)))   # == FP da placa
+PY'
+```
+
+**A metade negativa não é opcional.** Um teste que só confirma que a assinatura
+verifica sobre `hash_hex.encode()` passaria também num assinador que assinasse
+as duas coisas; é o `InvalidSignature` sobre `bytes.fromhex(hash)` que dá
+significado ao outro.
 
 ## Dependências: componentes geridos do IDF, não `lib_deps`
 

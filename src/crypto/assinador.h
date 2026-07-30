@@ -1,6 +1,7 @@
 /* Assinador ECDSA P-256 do coletor. A chave privada nasce no primeiro boot,
- * vive no NVS ("coletor"/"ec_priv") e NAO SE RECUPERA: um nvs_flash_erase
- * apaga a identidade do aparelho e obriga a re-enrolar no Odoo.
+ * vive no NVS ("coletor"/"ec_priv") e NAO SE RECUPERA: perde-la significa
+ * re-enrolar o aparelho no Odoo e deixar sem prova todos os arquivos que ele
+ * ja assinou.
  *
  * So corre no alvo — depende de mbedTLS e do NVS, portanto nao entra no
  * build_src_filter do env:native. Os testes vivem em test/test_target_cripto.
@@ -9,27 +10,55 @@
  * eles representam. E o que o servidor faz (contrato/identidade.py chama
  * `assinar(chave, hash_hex.encode())`), e assinar os bytes crus produz uma
  * assinatura perfeitamente bem formada que nao verifica contra nada — todos os
- * arquivos seriam recusados sem nenhum erro deste lado. */
+ * arquivos seriam recusados sem nenhum erro deste lado.
+ *
+ * QUEM CHAMA E QUANDO: `assinador_iniciar()` tem de correr UMA VEZ no arranque,
+ * antes de qualquer tarefa que assine ou leia a chave publica (hoje seriam a
+ * tarefa de coleta e a tela de configuracao — nenhuma o faz ainda). E ela que
+ * cria a trava que protege as outras tres; sem ela, elas devolvem erro em vez
+ * de tocarem na chave. Depois disso as quatro sao seguras entre tarefas.
+ *
+ * CONVENCAO DE RETORNO: 0 em sucesso, negativo em erro. Nenhuma destas funcoes
+ * TRUNCA: se a saida nao couber devolvem erro e deixam o buffer vazio (string
+ * de comprimento zero) ou intocado — nunca meia assinatura, que do outro lado
+ * seria indistinguivel de uma assinatura errada.
+ */
 #ifndef CRYPTO_ASSINADOR_H
 #define CRYPTO_ASSINADOR_H
 
 #include <stddef.h>
 
-/* Carrega a chave do NVS; se nao existir, gera uma P-256 e persiste-a.
- * Re-entrante: chamar outra vez recarrega do NVS. 0 em sucesso. */
+/* A chave no NVS esta ilegivel MAS o marcador diz que ja existiu uma. O modulo
+ * recusa-se a gerar outra por cima: sobrescrever apagaria o ultimo vestigio
+ * fisico da identidade antiga. Fica sem chave carregada (as outras funcoes
+ * devolvem -1) para o painel poder dizer "identidade perdida" em vez de o
+ * aparelho se re-identificar em silencio. */
+#define ASSINADOR_ERRO_IDENTIDADE_PERDIDA (-2)
+
+/* Assinatura DER de P-256: no maximo 72 bytes -> 96 caracteres de base64. */
+#define ASSINADOR_SIG_B64_MAX 100
+/* PEM de uma publica P-256: 179 caracteres. */
+#define ASSINADOR_PEM_MAX 200
+/* 32 octetos em hex + 31 ':' = 95 caracteres. */
+#define ASSINADOR_FP_MAX 100
+
+/* Carrega a chave do NVS; se nao existir NENHUMA (nem chave nem marcador),
+ * gera uma P-256 e persiste-a. Pode ser chamada outra vez para recarregar: a
+ * chave que estiver a funcionar so e substituida se a nova carregar bem. */
 int assinador_iniciar(void);
 
 /* Assina `hash_hex` (exactamente 64 caracteres hex) e escreve a assinatura DER
- * em base64 em `sig_b64`. 0 em sucesso. */
+ * em base64 em `sig_b64`. `max` >= ASSINADOR_SIG_B64_MAX. */
 int assinador_assinar_hash(const char *hash_hex, char *sig_b64, size_t max);
 
-/* Chave publica em PEM (SubjectPublicKeyInfo), terminada em nulo. Precisa de
- * ~180 bytes. 0 em sucesso. */
+/* Chave publica em PEM (SubjectPublicKeyInfo), terminada em nulo.
+ * `max` >= ASSINADOR_PEM_MAX. Aloca no heap por dentro (o
+ * mbedtls_pk_write_pubkey_pem pede ~550 B, e nao os 91 de que uma EC precisa),
+ * portanto sob pressao de memoria devolve erro. */
 int assinador_pubkey_pem(char *saida, size_t max);
 
 /* SHA-256 do DER SubjectPublicKeyInfo, em hex MAIUSCULO com ':' entre octetos —
- * 95 caracteres + nulo, o mesmo formato de fingerprint_de_publica() do
- * servidor. 0 em sucesso. */
-int assinador_fingerprint(char saida[100]);
+ * o mesmo formato de fingerprint_publica() do servidor. */
+int assinador_fingerprint(char saida[ASSINADOR_FP_MAX]);
 
 #endif /* CRYPTO_ASSINADOR_H */

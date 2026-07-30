@@ -85,12 +85,14 @@ int wifi_iniciar(void) {
     snprintf(ssid_actual, sizeof ssid_actual, "%s", ssid);
 
     /* O nvs_flash_init ja foi feito pela tela de configuracao, mas o arranque
-     * nao garante ordem entre os dois — repetir e barato e devolve ESP_OK. */
+     * nao garante ordem entre os dois — repetir e barato e devolve ESP_OK.
+     *
+     * NAO apagar o NVS no ramo de erro: desde a T7 este namespace guarda a
+     * chave privada EC ("ec_priv"), que nao se recupera. Trocar um SSID por uma
+     * identidade e um mau negocio — e chegar aqui ja implica ter lido as
+     * credenciais com sucesso, portanto o NVS esta de pe. */
     esp_err_t e = nvs_flash_init();
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
-    }
+    if (e != ESP_OK) ESP_LOGW(TAG, "nvs_flash_init: %s", esp_err_to_name(e));
 
     if (esp_netif_init() != ESP_OK) return -2;
     if (esp_event_loop_create_default() != ESP_OK) { /* ja existe: seguir */ }

@@ -93,4 +93,4 @@ void app_main(void) {
     }
 }
 
-#endif /* !UNIT_TEST */
+#endif /* !UNIT_TEST && !PIO_UNIT_TESTING */
