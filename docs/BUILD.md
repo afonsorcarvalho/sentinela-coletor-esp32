@@ -22,6 +22,37 @@
 Build verificado no hardware: `[coletor] vivo` a cada segundo e
 `esp_psram: SPI SRAM memory test OK`.
 
+## Testes que correm no alvo (`test/test_target_*`)
+
+```powershell
+pio test -e coletor -f test_target_cripto --upload-port COM9 --test-port COM9 --no-reset -v
+```
+
+Foram precisas **quatro** coisas para o primeiro deles (T7) correr. Nenhuma é
+opcional, e cada uma falha de maneira diferente:
+
+1. **`test_build_src = yes` em `[env:coletor]`.** Sem isto o `src/` não entra no
+   link e o teste morre com `undefined reference to assinador_iniciar` — o
+   builder do espidf só compila o src do projecto quando a opção está ligada.
+2. **O `app_main` de `src/app/main.c` atrás de `#if !defined(UNIT_TEST)`**,
+   senão colide com o do teste (`multiple definition of 'app_main'`).
+3. **`scripts/define_unit_test.py` (`pre:`)**, porque o PlatformIO só define
+   `UNIT_TEST` *depois* de o builder do espidf clonar o env — o guard do ponto 2
+   nunca dispararia sozinho. O script põe o define cedo, e só no alvo `__test`.
+4. **`--no-reset` + `monitor_rts = 0` / `monitor_dtr = 0`**, e uma espera de
+   ~12 s no início do `app_main` do teste. É a [armadilha 13](ARMADILHAS-ESP32-LVGL.md#13):
+   abrir a porta com DTR/RTS activos reinicia a placa, e o leitor de testes do
+   PlatformIO morre com `ClearCommError failed (PermissionError(13, ...))`. Com
+   `--no-reset` não há reinício — mas então o Unity já teria acabado antes de
+   alguém estar a ouvir, e a saída ia para o lixo; daí a espera.
+
+O `-v` **é preciso para ver o que a placa imprime** (`printf`): sem ele o
+`pio test` só mostra o veredicto de cada teste.
+
+`pio test` **não mostra o offset de gravação**, nem com `-v`. Para o conferir,
+gravar à parte com `pio run -e coletor -t upload` e ler a linha `Wrote ... at
+0x00020000`.
+
 ## Dependências: componentes geridos do IDF, não `lib_deps`
 
 LVGL e `esp_lcd_touch_gt911` estão em **`src/idf_component.yml`**, não em

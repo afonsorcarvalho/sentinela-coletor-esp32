@@ -21,6 +21,11 @@ static const char *TAG = "coletor";
  * durante um arrasto sintetico, tal como o ler_toque do GT911 faz. */
 void ui_marcar_toque(void);
 
+/* Nos testes de alvo (test/test_target_*) quem define o app_main e o proprio
+ * teste. O env:coletor precisa de test_build_src = yes para o src/ entrar no
+ * link — sem isto, os dois app_main colidem e nada compila. */
+#if !defined(UNIT_TEST) && !defined(PIO_UNIT_TESTING)
+
 void app_main(void) {
     ui_iniciar();
 
@@ -87,3 +92,5 @@ void app_main(void) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
+
+#endif /* !UNIT_TEST */

@@ -5,7 +5,7 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada — a base de dados do coletor foi fechada e integrada em 2026-07-28)
+- (nada)
 
 ## Onde isto está
 
@@ -305,6 +305,36 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-29 — **T7 — Assinador ECDSA P-256 com chave no NVS** (ramo
+  `feat/assinador-ecdsa`). `src/crypto/assinador.{c,h}`: chave P-256 gerada no
+  primeiro boot e persistida em `"coletor"/"ec_priv"`, assinatura DER+base64,
+  PEM da publica e fingerprint SHA-256 em hex maiusculo com `:`.
+
+  **O detalhe que decide tudo:** assina-se `SHA256(os 64 caracteres ASCII do
+  hex)`, nao os 32 bytes que eles representam — e o que o servidor faz
+  (`contrato/identidade.py` chama `assinar(chave, hash_hex.encode())`).
+  Assinar os bytes crus da uma assinatura bem formada que o servidor recusa, e
+  **nenhum dos 7 testes de Unity apanha isso** (medido: com essa mutacao os 7
+  passam). So a verificacao cruzada com o Python apanha. Verificado na Pi:
+  `verificar_assinatura` OK sobre `hash_hex.encode()`, `InvalidSignature` sobre
+  os 32 bytes crus, e fingerprint identico byte a byte.
+
+  **`CONFIG_MBEDTLS_ECDSA_DETERMINISTIC=y`** (default do ESP-IDF): o nonce vem
+  do RFC 6979, portanto duas assinaturas do mesmo hash sao IGUAIS. Nao e bug —
+  e o que remove o modo de falha catastrofico de um RNG morto ao arranque. O
+  teste afere isso: iguais para o mesmo hash, diferentes para hashes diferentes.
+
+  Primeiro teste deste repositorio a correr **no alvo**
+  (`test/test_target_cripto`, 7 testes). O que foi preciso para o
+  `pio test -e coletor` funcionar esta em [docs/BUILD.md](docs/BUILD.md).
+
+- 2026-07-29 — **Manual do usuario do painel** — `docs/MANUAL-USUARIO.md`.
+  Guia para tecnico/operador (nao para quem mexe no firmware): dashboard,
+  gaveta, coluna/esteira de alarmes, detalhe do sensor, historico, diagnostico,
+  configuracao (PIN, WiFi, chave publica) e buzzer, cada um com passo a passo
+  e capturas ja existentes em `docs/capturas/`. Tabela final de "situacoes
+  comuns" cobre offline, sem cartao SD, sem WiFi/MQTT, sem sensores.
 
 - 2026-07-29 — **T3 — Linha de alarme e rodape selado** (ramo
   `feat/contrato-arquivo-assinado`, `a8f8e05` + revisao em `90ebb3f`). `formato_linha_alarme` (travessao
