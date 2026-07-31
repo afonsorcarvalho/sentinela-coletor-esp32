@@ -28,7 +28,7 @@
  */
 
 /*
- * A MESMA conta do CAMINHO_MAX do armazenamento/arquivo.c:26, e tem de ficar a
+ * A MESMA conta do CAMINHO_MAX do armazenamento/arquivo.c:28, e tem de ficar a
  * mesma: e este modulo que serve os ficheiros que aquele escreve, portanto se
  * um mudar, o outro muda.
  *

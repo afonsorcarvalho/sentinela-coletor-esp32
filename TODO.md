@@ -5,7 +5,50 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada)
+### T12 — Servidor FTP read-only (2026-07-31, ramo `feat/ftpd-read-only`)
+
+Plano expandido em
+[docs/superpowers/plans/2026-07-31-t12-ftp-read-only.md](docs/superpowers/plans/2026-07-31-t12-ftp-read-only.md).
+O plano original (`3-PLANO-IMPLEMENTACAO.md:1606`) tem quatro passos e assume que
+basta escrever o `ftpd.c`. Nao basta: o servidor e a **segunda tarefa a tocar no
+cartao**, e o cartao so tinha um dono.
+
+- [x] **T12.1** — barramento do SD serializado e segundo dono admitido
+  (`d7c9958`, `6da765a`, `cce9243`). O CS vive atras do expansor I2C e e escrito
+  a volta de CADA comando; o FatFs do IDF ja e reentrante, mas o
+  `armazenamento_reavaliar()` fala sdmmc por FORA dele. A trava e **leaf**, so
+  dentro do `transaccao_com_cs` — travar por fora invertia a ordem contra o
+  mutex de volume do FatFs e dava AB-BA (medido: 10 s de paragem e uma linha
+  perdida do arquivo por colisao, nao deadlock eterno, porque
+  `CONFIG_FATFS_TIMEOUT_MS` = 10000). `armazenamento_ao_desmontar` passou a
+  lista de 2.
+- [x] **T12.2** — `ftpd_proto.{c,h}`: parser e resolucao de caminho em jaula, C
+  puro, testado no host (`fdc5ada`, `be87e1c`). A jaula e **estrutural** —
+  constroi o caminho a partir da raiz e nao compara prefixos, portanto
+  `/sdcardX` nao existe como ataque.
+- [x] **T12.3** — `ftpd.c`: sockets lwip, PASV, sessao unica, tarefa dedicada
+  (`674e9b5`). Em correccao pela revisao.
+- [x] **T12.4** — a tela grava a credencial FTP no NVS, com botao proprio
+  ("Gravar FTP") e os dois campos obrigatorios; aviso "falta a T12" removido do
+  `ui_config.c`, `MANUAL-USUARIO.md` e `UI.md` corrigidos.
+- [ ] **T12.5** — verificacao na bancada, com hardware. **Ferramenta pronta:**
+  `python tools/ftp_prova.py <ip> --senha <senha> --guardar ./baixados` corre as
+  cinco provas (credencial errada recusada, `.parcial` visivel na listagem,
+  SIZE a bater com o RETR byte a byte, os sete comandos de escrita a darem 550,
+  e a segunda ligacao a levar 421). O que falta e so o que a ferramenta nao
+  pode fazer sozinha: gravar a credencial pelo painel e reiniciar, tirar o
+  cartao a MEIO de um RETR (tem de dar `426` e a placa nao pode reiniciar),
+  confirmar que o `seq` do arquivo nao ganha buracos durante uma descarga
+  grande, ler a linha `pilha livre` que a sessao imprime no fim (a pilha de
+  8192 e HERDADA da coleta, nao medida para esta tarefa), e passar o que
+  baixou pelo `ingestao/validador.py` do hub.
+
+**`-fsanitize=address` passou a estar ligado no `env:native`** (`platformio.ini`),
+e nao so para o FTP: a suite inteira corre com ele, custo medido ~0,1 s por
+modulo, e o build do alvo nao e tocado. Entrou porque 43 testes verdes estavam
+a passar por cima de um `stack-buffer-overflow` — o "teste verde pode nao
+conseguir falhar" outra vez, agora com ferramenta em vez de disciplina. Tirar e
+uma linha, e o proprio `platformio.ini` diz como.
 
 ## Onde isto está
 
@@ -130,6 +173,40 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   - Do lado do Odoo o campo tem de nascer no cadastro do sensor e sair no
     `api/config_publisher.py`, senao o firmware valida um campo que ninguem
     envia.
+
+### Apanhado na revisao da T12 — o caminho de ESCRITA nao segue a regra nova (2026-07-31)
+
+- [ ] **O `sd.h` passou a exigir uma disciplina que so o FTP cumpre.** Desde a
+  T12.1 o header diz por escrito que `armazenamento_montado()` e uma
+  **fotografia, nao uma reserva**: entre o teste e o `fopen` seguinte o cartao
+  pode ter sido desmontado, e por isso cada dono de ficheiros tem de marcar-se
+  "fechado para o negocio" no proprio gancho, sob trava propria, para que a
+  ABERTURA seguinte falhe. O `ftpd.c` cumpre (guarda de geracao + trava). O
+  caminho da prova **nao**: `arquivo.c:364` e `coleta.c:361` continuam a
+  guardar-se so com `armazenamento_montado()`, e a coleta nao tem trava nenhuma
+  a volta da abertura. A janela e real — abrir o ficheiro do dia entre o
+  `largar_arquivos()` devolver e o `esp_vfs_fat_sdcard_unmount` acabar da um
+  `FIL` libertado por baixo do descritor.
+  **Nao e regressao da T12** (era assim antes, e antes havia um dono so); o que
+  a T12 fez foi escrever a regra no header e cumpri-la de um lado. Fechar do
+  outro e a mesma correccao que ja esta feita no `ftpd.c` — copiar-lhe a forma.
+
+- [ ] **Um cartao tirado a meio de um `LIST` pode dar listagem truncada com
+  `226 OK`.** O `readdir` a devolver NULL nao se distingue de fim de directorio,
+  e o `montado` fica 1 ate a sonda seguinte (ate 5 s). O `RETR` nao tem o
+  problema porque sabe o tamanho anunciado e uma leitura curta vira `426`.
+  Uma listagem a menos e um dia de prova que o Hub nunca vai buscar.
+
+- [ ] **A tabela de ganchos ficou CHEIA:** `MAX_GANCHOS 2`, ocupados pela coleta
+  e pelo ftpd. Um terceiro dono de ficheiros leva `ESP_LOGE` no arranque e fica
+  com descritores pendurados no desmontar. Subir o numero e trivial; sabe-lo
+  antes de precisar e que interessa.
+
+- [ ] **Corrida que nenhum contador fecha, e que nao tem arranjo em software:**
+  cartao tirado e reposto mais depressa do que a sonda de 5 s nao gera gancho,
+  nem desmontagem, nem viragem de geracao — e o modulo continua a servir um
+  volume FatFs velho. A placa nao tem pino de deteccao de cartao
+  (`docs/HARDWARE.md` §6). E observacao de bancada, nao correccao.
 
 ### Deixado em aberto pela ligacao coleta<->arquivo (2026-07-30)
 
