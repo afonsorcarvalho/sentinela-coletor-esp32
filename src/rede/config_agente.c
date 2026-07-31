@@ -269,6 +269,24 @@ int config_parse(const char *json, size_t len, config_t *saida) {
         if (texto(raiz, "timezone_offset", tz, sizeof tz) != 0) break;
         if (tz[0]) {
             if (!tz_valido(tz)) break;
+            /*
+             * SO "-03:00", e isto e uma recusa deliberada de um valor que o
+             * esquema permite.
+             *
+             * Este campo entra no cabecalho ASSINADO, mas nao chega ao relogio:
+             * o relogio.c tem o fuso fixo em TZ_COLETOR ("<-03>3") e e de la que
+             * sai o offset carimbado em CADA LINHA. Um cadastro com "-05:00"
+             * produzia um ficheiro cujo cabecalho declara -05:00 e cujas linhas
+             * dizem todas -03:00 — e o validador do servidor e puramente
+             * criptografico, portanto aceitava-o. Uma hora errada numa trilha de
+             * auditoria e a pior avaria que este sistema tem, e a unica coisa
+             * pior do que ela e uma hora errada que valida.
+             *
+             * Recusar aqui falha ALTO, no cadastro, em vez de baixo e calado na
+             * prova. Levantar isto exige primeiro passar o fuso da config ao
+             * relogio.c — esta no TODO.md.
+             */
+            if (strcmp(tz, "-03:00") != 0) break;
             strcpy(saida->tz_offset, tz);
         }
 

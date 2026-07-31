@@ -1,0 +1,562 @@
+/*
+ * A maquina de estados do arquivo diario dentro da coleta, NO HOST.
+ *
+ * O `coleta.c` nao tinha teste nenhum, e foi exactamente ai que a revisao
+ * encontrou os dois defeitos mais caros da ligacao — nenhum deles precisava de
+ * placa, os dois viviam numa funcao pura de cinco entradas:
+ *
+ *   manter_arquivo(data, tem_data)
+ *     + armazenamento_montado()
+ *     + config_identidade_completa(instantaneo)
+ *     + config_versao_aplicada()
+ *
+ * O que se prova aqui e a SEQUENCIA de chamadas ao modulo de arquivo — abrir,
+ * selar, largar, varrer — e COM QUE IDENTIDADE se abre. Os bytes do ficheiro
+ * sao problema do test_arquivo_cauda e do test_target_arquivo; aqui o arquivo_*
+ * inteiro e de mentira, de proposito: um teste que escrevesse ficheiros de
+ * verdade nao conseguiria dizer se o dia foi selado ou apenas fechado.
+ *
+ * ESP_PLATFORM definido a mao (ver a nota junto do #define): e o que faz o
+ * config_agente.h declarar as duas funcoes da config vigente. A METADE ESP do
+ * config_agente.c nao entra nesta unidade — ela e compilada a parte, pelo
+ * build_src_filter, e sem ESP_PLATFORM.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <unity.h>
+
+/* O config_agente.h esconde config_copiar_vigente/config_versao_aplicada atras
+ * de #ifdef ESP_PLATFORM (so o alvo as define). O coleta.c chama-as, portanto
+ * sem isto nem compila. As definicoes sao as de mentira, la em baixo. */
+#define ESP_PLATFORM 1
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+
+#include "app/coleta.h"
+#include "armazenamento/arquivo.h"
+#include "armazenamento/sd.h"
+#include "contrato/formato.h"
+#include "medicao/leitor.h"
+#include "rede/config_agente.h"
+#include "ui/ui.h"
+
+/* --------------------------------------------------------------------------
+ * O mundo de mentira. Tudo o que o coleta.c chama e que o host nao tem.
+ * ----------------------------------------------------------------------- */
+
+/* Um registo do que o modulo de arquivo recebeu. E isto que os testes leem: o
+ * que interessa nao e o valor de retorno de nada, e a sequencia de operacoes. */
+#define DIARIO_MAX 64
+static char g_diario[DIARIO_MAX][96];
+static int g_n_diario;
+
+static void anotar(const char *fmt, ...) {
+    if (g_n_diario >= DIARIO_MAX) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_diario[g_n_diario], sizeof g_diario[0], fmt, ap);
+    va_end(ap);
+    g_n_diario++;
+}
+
+static int anotado(const char *texto) {
+    for (int i = 0; i < g_n_diario; i++) {
+        if (strcmp(g_diario[i], texto) == 0) return 1;
+    }
+    return 0;
+}
+
+static int quantos(const char *texto) {
+    int n = 0;
+    for (int i = 0; i < g_n_diario; i++) {
+        if (strcmp(g_diario[i], texto) == 0) n++;
+    }
+    return n;
+}
+
+/* Estado que os testes manipulam. */
+static int g_montado = 1;
+static int g_ret_abrir;             /* o que o arquivo_abrir devolve */
+static int g_ret_selar;             /* o que o arquivo_selar devolve */
+static int g_ret_orfaos;            /* o que o arquivo_selar_orfaos devolve */
+static int g_falhar_gravacao;
+static config_t g_vigente;
+static int64_t g_agora_us;
+static char g_data[11];
+static int g_tem_data = 1;
+static void (*g_gancho_desmontar)(void);
+
+/* --- armazenamento/sd --- */
+int armazenamento_montado(void) { return g_montado; }
+void armazenamento_ao_desmontar(void (*cb)(void)) { g_gancho_desmontar = cb; }
+int armazenamento_reavaliar(void) { return 0; }
+int armazenamento_espaco_kb(unsigned long *l, unsigned long *t) {
+    if (l) *l = 1024;
+    if (t) *t = 2048;
+    return 0;
+}
+int armazenamento_anexar_linha(const char *c, const char *l) { (void)c; (void)l; return 0; }
+int armazenamento_montar_sd(void) { return 0; }
+
+/* --- armazenamento/arquivo --- */
+int arquivo_abrir(arquivo_t *a, const char *data) {
+    anotar("abrir %s %s hub=%s", data, a->tipo ? "alarmes" : "leituras", a->hub_id);
+    if (g_ret_abrir != 0) return g_ret_abrir;
+    /* Como o de verdade: deixa data_atual e seq prontos, e o descritor aberto.
+     * O `f` nao e NULL para que o arquivo_fechar de mentira o veja. */
+    snprintf(a->data_atual, sizeof a->data_atual, "%s", data);
+    a->seq = 1;
+    a->f = (FILE *)1;
+    return 0;
+}
+int arquivo_selar(arquivo_t *a) {
+    anotar("selar %s %s", a->data_atual, a->tipo ? "alarmes" : "leituras");
+    a->f = NULL;
+    if (g_ret_selar != 0) return g_ret_selar;
+    a->data_atual[0] = '\0';       /* o de verdade limpa so em sucesso */
+    return 0;
+}
+int arquivo_fechar(arquivo_t *a) {
+    if (a->f) anotar("fechar %s", a->tipo ? "alarmes" : "leituras");
+    a->f = NULL;
+    return 0;
+}
+int arquivo_selar_orfaos(const arquivo_t *modelo, const char *hoje) {
+    anotar("varrer %s hub=%s", hoje, modelo->hub_id);
+    return g_ret_orfaos;
+}
+int arquivo_registrar_linha(arquivo_t *a, const char *linha, const char *h) {
+    (void)linha; (void)h;
+    if (g_falhar_gravacao) return -1;
+    a->seq++;
+    return 0;
+}
+int arquivo_reparar_cauda(const char *c, char h[FORMATO_HASH_HEX], unsigned *s, unsigned *d) {
+    (void)c; (void)h; (void)s; (void)d; return 0;
+}
+
+/* --- config_agente, metade do alvo --- */
+unsigned config_versao_aplicada(void) { return g_vigente.config_version; }
+void config_copiar_vigente(config_t *destino) { *destino = g_vigente; }
+
+/* --- relogio --- */
+int relogio_valido(void) { return g_tem_data; }
+int relogio_data(char *s, size_t n) {
+    if (!g_tem_data) return -1;
+    snprintf(s, n, "%s", g_data);
+    return 0;
+}
+int relogio_iso8601(char *s, size_t n) {
+    if (!g_tem_data) return -1;
+    snprintf(s, n, "%sT08:00:00-03:00", g_data);
+    return 0;
+}
+void relogio_hora_curta(char *s, size_t n) { snprintf(s, n, "08:00:00"); }
+void relogio_dia_curto(char *s, size_t n) { snprintf(s, n, "30/07"); }
+const char *relogio_fonte(void) { return "NTP"; }
+
+/* --- leitor: silencio no barramento, como a bancada da COM9 --- */
+int leitor_iniciar(int u, int tx, int rx, int de, int b, char p, int s) {
+    (void)u; (void)tx; (void)rx; (void)de; (void)b; (void)p; (void)s; return 0;
+}
+int leitor_ler_dispositivo(uint8_t e, canal_cfg_t *c, size_t n, leitura_t *saida) {
+    (void)e; (void)c;
+    for (size_t i = 0; i < n; i++) { saida[i].valor = 0.0; saida[i].status = "sensor_offline"; }
+    return -1;
+}
+int leitor_sondar(uint8_t e, uint8_t f, uint16_t r, uint16_t q, uint8_t *b, size_t m, int t) {
+    (void)e; (void)f; (void)r; (void)q; (void)b; (void)m; (void)t; return 0;
+}
+void leitor_estatistica(uint8_t e, int *r, unsigned *er, unsigned *l) {
+    (void)e; *r = 0; *er = 0; *l = 0;
+}
+
+/* --- mqtt / wifi --- */
+int mqtt_ligado(void) { return 1; }
+const char *mqtt_motivo_falha(void) { return ""; }
+int mqtt_publicar_telemetria(const char *a, const char *b, const char *c, double d,
+                             const char *e, const char *f, const char *g) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g;
+    anotar("telemetria");
+    return 0;
+}
+int mqtt_publicar_alarme(const char *a, const char *b, const char *c, const char *d,
+                         const char *e, const char *f, double g, int h, double i,
+                         int j, double k) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i;
+    (void)j; (void)k;
+    return 0;
+}
+int mqtt_publicar_status(unsigned v, unsigned long u, unsigned long s, int r) {
+    (void)u; (void)s; (void)r;
+    anotar("status v%u", v);
+    return 0;
+}
+int wifi_ligado(void) { return 1; }
+const char *wifi_ssid(void) { return "bancada"; }
+int wifi_rssi(void) { return -50; }
+
+/* --- ui --- */
+void ui_registrar_sensor(const char *id, const char *a, const char *u, int tm,
+                         double lm, int tM, double lM) {
+    (void)a; (void)u; (void)tm; (void)lm; (void)tM; (void)lM;
+    anotar("ui+ %s", id);
+}
+void ui_limpar_sensores(void) { anotar("ui-limpar"); }
+void ui_atualizar_leitura(const char *id, double v, const char *u, const char *st,
+                          int al, int tm, double lm, int tM, double lM) {
+    (void)v; (void)u; (void)al; (void)tm; (void)lm; (void)tM; (void)lM;
+    anotar("ui= %s %s", id, st);
+}
+void ui_alarme_mostrar(const char *id, double v, const char *d, unsigned long s) {
+    (void)v; (void)d; (void)s; anotar("alarme+ %s", id);
+}
+void ui_alarme_esconder(const char *id) { anotar("alarme- %s", id); }
+void ui_atualizar_status(int w, int m, int s, unsigned long k, const char *d, const char *h) {
+    (void)w; (void)m; (void)s; (void)k; (void)d; (void)h;
+}
+void ui_aviso_sem_cartao(int s) { (void)s; }
+void ui_diag_atualizar(uint8_t e, int r, unsigned c, unsigned l) {
+    (void)e; (void)r; (void)c; (void)l;
+}
+void ui_diag_atualizar_rede(const char *a, int b, int c, const char *d, int e,
+                            unsigned long f, const char *g, int h, const char *i) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)h; (void)i;
+    anotar("diag selado=%s", g);
+}
+
+/* --- FreeRTOS / esp_timer --- */
+void vTaskDelay(TickType_t t) { (void)t; }
+void vTaskDelete(TaskHandle_t t) { (void)t; }
+int xTaskCreate(void (*fn)(void *), const char *n, uint32_t p, void *a, unsigned pr,
+                TaskHandle_t *s) {
+    (void)fn; (void)n; (void)p; (void)a; (void)pr; (void)s; return 1;
+}
+uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 4096; }
+int64_t esp_timer_get_time(void) { return g_agora_us; }
+
+/*
+ * #include do .c, como o test_arquivo_cauda faz: e o que da acesso ao
+ * `manter_arquivo`, que e static — e static deve continuar, porque nada fora do
+ * laco tem razao para lhe chamar.
+ */
+#include "app/coleta.c"
+
+/* --------------------------------------------------------------------------
+ * Ajudas
+ * ----------------------------------------------------------------------- */
+
+static void config_com(unsigned versao, const char *hub, size_t n_canais) {
+    memset(&g_vigente, 0, sizeof g_vigente);
+    g_vigente.config_version = versao;
+    g_vigente.intervalo_leitura_s = 60;
+    g_vigente.alarme_n = 3;
+    strcpy(g_vigente.tz_offset, "-03:00");
+    strcpy(g_vigente.coletor_id, "COL-TEST-01");
+    strcpy(g_vigente.hub_id, hub);
+    strcpy(g_vigente.cliente_id, "CLI-000123");
+    strcpy(g_vigente.site_id, "SITE-0001");
+    for (size_t i = 0; i < n_canais; i++) {
+        g_vigente.canais[i].canal = (uint8_t)(i + 1);
+        snprintf(g_vigente.canais[i].sensor_id, sizeof g_vigente.canais[i].sensor_id,
+                 "SNR-%02u", (unsigned)(i + 1));
+        strcpy(g_vigente.canais[i].unidade, "C");
+        g_vigente.canais[i].cal_ganho = 1.0;
+    }
+    g_vigente.n_canais = n_canais;
+}
+
+/* Uma volta do laco, so a parte que decide sobre o arquivo. */
+static void volta(const char *data) {
+    snprintf(g_data, sizeof g_data, "%s", data);
+    manter_arquivo(g_data, g_tem_data);
+}
+
+void setUp(void) {
+    g_n_diario = 0;
+    g_montado = 1;
+    g_ret_abrir = 0;
+    g_ret_selar = 0;
+    g_ret_orfaos = 0;
+    g_falhar_gravacao = 0;
+    g_tem_data = 1;
+    g_agora_us = 0;
+    g_gancho_desmontar = NULL;
+
+    /* O estado do modulo em teste. Sao estaticos de ficheiro e sobrevivem entre
+     * testes; zera-los aqui e o que torna cada teste independente. */
+    memset(&s_cfg, 0, sizeof s_cfg);
+    s_cfg_carregada = 0;
+    s_cfg_dia[0] = '\0';
+    memset(s_arq, 0, sizeof s_arq);
+    s_arquivando = 0;
+    s_dia_recusado[0] = '\0';
+    s_ultimo_selado[0] = '\0';
+    s_varreu_orfaos = 0;
+    memset(s_estado, 0, sizeof s_estado);
+    memset(s_alarme_desde, 0, sizeof s_alarme_desde);
+
+    config_com(7, "HUB-A", 2);
+
+    /* Como o arranque de verdade: e o coleta_iniciar que instala o gancho de
+     * desmontagem, antes da tarefa existir. O xTaskCreate aqui e um no-op. */
+    coleta_iniciar();
+    g_n_diario = 0;
+}
+void tearDown(void) {}
+
+/* --------------------------------------------------------------------------
+ * Abrir, virar o dia, selar
+ * ----------------------------------------------------------------------- */
+
+void test_abre_os_dois_arquivos_do_dia(void) {
+    volta("2026-07-30");
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 alarmes hub=HUB-A"));
+    TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+}
+
+/* A viragem SELA primeiro. O arquivo_abrir fecha o descritor anterior sem selar,
+ * portanto um abrir(dia_novo) directo abandonava o `.parcial` de ontem. */
+void test_viragem_do_dia_sela_antes_de_abrir(void) {
+    volta("2026-07-30");
+    g_n_diario = 0;
+    volta("2026-07-31");
+
+    int i_selar = -1, i_abrir = -1;
+    for (int i = 0; i < g_n_diario; i++) {
+        if (i_selar < 0 && strcmp(g_diario[i], "selar 2026-07-30 leituras") == 0) i_selar = i;
+        if (i_abrir < 0 && strncmp(g_diario[i], "abrir 2026-07-31", 16) == 0) i_abrir = i;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(0, i_selar);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(0, i_abrir);
+    TEST_ASSERT_TRUE(i_selar < i_abrir);
+    TEST_ASSERT_TRUE(anotado("selar 2026-07-30 alarmes"));
+}
+
+/* Um dia ja selado nao e avaria de cartao: e "segue para o proximo". E nao se
+ * repete a tentativa — nem o log — a cada volta ate a meia-noite. */
+void test_dia_ja_selado_nao_se_repete(void) {
+    g_ret_abrir = ARQUIVO_JA_SELADO;
+    volta("2026-07-30");
+    volta("2026-07-30");
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(1, quantos("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+}
+
+/*
+ * A recusa e sobre um NOME de ficheiro, e o nome vem do hub_id e do coletor_id.
+ * Identidade nova, nome novo — e esse dia pode nem existir no cartao. Sem
+ * limpar a recusa na adopcao, o coletor ficava calado ate a meia-noite por
+ * causa de um ficheiro selado que ja nao e o dele. Apanhado na bancada, a
+ * tentar reabrir o dia depois de trocar o hub_id.
+ */
+void test_identidade_nova_levanta_a_recusa_do_dia(void) {
+    g_ret_abrir = ARQUIVO_JA_SELADO;
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+
+    g_ret_abrir = 0;
+    config_com(8, "HUB-B", 2);
+    g_n_diario = 0;
+    volta("2026-07-30");
+
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+    TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+}
+
+/* Sem os quatro ids do cadastro nao se sela prova em nome de ninguem. */
+void test_sem_identidade_nao_abre_nada(void) {
+    config_padrao_rdc15(&g_vigente);          /* o fallback nao tem identidade */
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(0, g_n_diario > 0 && strncmp(g_diario[0], "abrir", 5) == 0);
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+}
+
+void test_sem_hora_nao_abre_nada(void) {
+    g_tem_data = 0;
+    volta("");
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+}
+
+/* --------------------------------------------------------------------------
+ * O congelamento do instantaneo
+ * ----------------------------------------------------------------------- */
+
+/*
+ * O DEFEITO CRITICO da revisao, e ele nao precisa de reinicio nenhum.
+ *
+ * O congelamento estava preso ao `s_arquivando`, e o `largar_arquivos()` poe-no
+ * a zero em tres sitios que NAO sao a viragem do dia: cartao desmontado, e as
+ * duas falhas de gravacao. Bastava um fsync a falhar num sector mau para o
+ * portao se abrir a meio do dia — e ai uma config nova com outro `hub_id`
+ * criava um SEGUNDO ficheiro para o mesmo dia, com cabecalho novo e a cadeia a
+ * recomecar em seq=1. O primeiro, com as linhas ja assinadas, ficava com um
+ * nome que a varredura de orfaos — que monta os nomes a partir dos ids
+ * CORRENTES — nunca mais consegue formar. Perdido para sempre.
+ *
+ * A prova esta no `hub=`: depois da falha, a reabertura tem de continuar a ser
+ * HUB-A, ate a meia-noite.
+ */
+void test_falha_de_gravacao_nao_deixa_entrar_config_nova_no_mesmo_dia(void) {
+    volta("2026-07-30");
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+
+    /* Um fsync falhado: o coleta larga o dia para que a reabertura passe pelo
+     * reparo de cauda. Nao e uma viragem. */
+    largar_arquivos();
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+
+    /* O Odoo corrige o hub_id enquanto o ficheiro esta fechado. */
+    config_com(8, "HUB-B", 2);
+    g_n_diario = 0;
+    volta("2026-07-30");
+
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_FALSE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+    TEST_ASSERT_EQUAL_UINT(7, s_cfg.config_version);
+}
+
+/* A mesma coisa pelo caminho do cartao: o gancho de desmontagem tambem larga. */
+void test_cartao_removido_nao_deixa_entrar_config_nova_no_mesmo_dia(void) {
+    volta("2026-07-30");
+    TEST_ASSERT_NOT_NULL(g_gancho_desmontar);
+
+    g_montado = 0;
+    g_gancho_desmontar();                     /* como o armazenamento_reavaliar faz */
+    config_com(8, "HUB-B", 2);
+    volta("2026-07-30");                      /* sem cartao: nao abre */
+    g_montado = 1;
+    g_n_diario = 0;
+    volta("2026-07-30");
+
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_FALSE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+}
+
+/* E a outra metade: na viragem a config nova ENTRA. Sem isto o teste de cima
+ * passaria num firmware que nunca adoptasse config nenhuma. */
+void test_config_nova_entra_na_viragem_do_dia(void) {
+    volta("2026-07-30");
+    largar_arquivos();
+    config_com(8, "HUB-B", 2);
+    volta("2026-07-30");                      /* ainda HUB-A */
+    g_n_diario = 0;
+    volta("2026-07-31");
+
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-31 leituras hub=HUB-B"));
+    TEST_ASSERT_EQUAL_UINT(8, s_cfg.config_version);
+}
+
+/* Numa placa que nunca abriu ficheiro (sem cartao, sem hora, sem identidade) a
+ * config nova nao pode ficar presa a espera de uma viragem que nao ha. */
+void test_sem_dia_aberto_a_config_nova_entra_sempre(void) {
+    g_montado = 0;
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_UINT(7, s_cfg.config_version);
+    config_com(8, "HUB-B", 2);
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_UINT(8, s_cfg.config_version);
+}
+
+/* --------------------------------------------------------------------------
+ * Varredura de orfaos
+ * ----------------------------------------------------------------------- */
+
+void test_varre_orfaos_uma_vez_no_arranque(void) {
+    volta("2026-07-30");
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(1, quantos("varrer 2026-07-30 hub=HUB-A"));
+}
+
+/*
+ * I2 da revisao. Uma selagem falhada larga o dia na mesma e o `preparar()`
+ * apaga a `data_atual`, portanto a data de ontem fica esquecida — e como o
+ * `s_varreu_orfaos` ja esta a 1, ninguem volta a procurar por ela neste
+ * arranque. O dia por selar so seria apanhado no reinicio seguinte, se houvesse.
+ */
+void test_selagem_falhada_reagenda_a_varredura(void) {
+    volta("2026-07-30");
+    g_ret_selar = -1;
+    g_n_diario = 0;
+    volta("2026-07-31");
+    TEST_ASSERT_EQUAL_INT(1, quantos("varrer 2026-07-31 hub=HUB-A"));
+}
+
+/* A outra metade do I2: o cartao arrancado a meio da varredura deixa uma
+ * contagem parcial >= 0, que ficava latched como "ja varri". */
+void test_cartao_reinserido_reagenda_a_varredura(void) {
+    volta("2026-07-30");
+    g_montado = 0;
+    g_gancho_desmontar();
+    volta("2026-07-30");
+    g_montado = 1;
+    g_n_diario = 0;
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(1, quantos("varrer 2026-07-30 hub=HUB-A"));
+}
+
+/* --------------------------------------------------------------------------
+ * Canais e vidro
+ * ----------------------------------------------------------------------- */
+
+/* Descer de 16 canais para 2 nao pode deixar 14 tiles congelados no ultimo
+ * valor, nem um alarme aceso num sensor que ja nao existe. */
+void test_troca_de_canais_limpa_o_vidro_antes_de_registar(void) {
+    config_com(7, "HUB-A", 3);
+    volta("2026-07-30");
+    TEST_ASSERT_TRUE(anotado("ui+ SNR-03"));
+
+    largar_arquivos();
+    config_com(8, "HUB-A", 1);
+    g_n_diario = 0;
+    volta("2026-07-31");
+
+    int i_limpar = -1, i_registar = -1;
+    for (int i = 0; i < g_n_diario; i++) {
+        if (i_limpar < 0 && strcmp(g_diario[i], "ui-limpar") == 0) i_limpar = i;
+        if (i_registar < 0 && strcmp(g_diario[i], "ui+ SNR-01") == 0) i_registar = i;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(0, i_limpar);
+    TEST_ASSERT_TRUE(i_limpar < i_registar);
+    TEST_ASSERT_FALSE(anotado("ui+ SNR-03"));
+    /* O alarme do canal que desapareceu tem de ser escondido, senao a faixa
+     * vermelha fica no vidro para sempre — o laco so esconde os canais que
+     * ainda estao na tabela. */
+    TEST_ASSERT_TRUE(anotado("alarme- SNR-03"));
+}
+
+/* Sem identidade o valor que sai do fallback e a contagem crua do ADC
+ * comparada com 18-22 C. Nao e leitura: nao alarma, nao publica, nao grava. */
+void test_sem_identidade_o_vidro_diz_por_configurar(void) {
+    config_padrao_rdc15(&g_vigente);
+    volta("2026-07-30");
+    g_n_diario = 0;
+    ciclo_de_leitura();
+    TEST_ASSERT_TRUE(anotado("ui= SNR-PADRAO-01 por_configurar"));
+    TEST_ASSERT_FALSE(anotado("telemetria"));
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_abre_os_dois_arquivos_do_dia);
+    RUN_TEST(test_viragem_do_dia_sela_antes_de_abrir);
+    RUN_TEST(test_dia_ja_selado_nao_se_repete);
+    RUN_TEST(test_identidade_nova_levanta_a_recusa_do_dia);
+    RUN_TEST(test_sem_identidade_nao_abre_nada);
+    RUN_TEST(test_sem_hora_nao_abre_nada);
+    RUN_TEST(test_falha_de_gravacao_nao_deixa_entrar_config_nova_no_mesmo_dia);
+    RUN_TEST(test_cartao_removido_nao_deixa_entrar_config_nova_no_mesmo_dia);
+    RUN_TEST(test_config_nova_entra_na_viragem_do_dia);
+    RUN_TEST(test_sem_dia_aberto_a_config_nova_entra_sempre);
+    RUN_TEST(test_varre_orfaos_uma_vez_no_arranque);
+    RUN_TEST(test_selagem_falhada_reagenda_a_varredura);
+    RUN_TEST(test_cartao_reinserido_reagenda_a_varredura);
+    RUN_TEST(test_troca_de_canais_limpa_o_vidro_antes_de_registar);
+    RUN_TEST(test_sem_identidade_o_vidro_diz_por_configurar);
+    return UNITY_END();
+}

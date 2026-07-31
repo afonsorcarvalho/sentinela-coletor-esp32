@@ -169,6 +169,22 @@ static void despejar_selado(const char *caminho, const char *marca) {
 static config_t s_cfg;
 static int s_cfg_carregada;
 
+/*
+ * O DIA a que o instantaneo esta preso — e nao um simples "ha ficheiro aberto".
+ *
+ * O congelamento esteve preso ao `s_arquivando`, e isso estava errado: o
+ * `largar_arquivos()` poe-no a zero em tres sitios que NAO sao a viragem do dia
+ * (cartao desmontado, e as duas falhas de gravacao). Bastava um fsync a falhar
+ * num sector mau para o portao se abrir a meio do dia. Uma config nova com
+ * outro `hub_id` criava entao um SEGUNDO ficheiro para o mesmo dia, com
+ * cabecalho novo e a cadeia a recomecar em seq=1, e o primeiro — cheio de
+ * linhas assinadas — ficava com um nome que a varredura de orfaos, que monta os
+ * nomes a partir dos ids CORRENTES, nunca mais consegue formar. Perdido para
+ * sempre. Vazio quer dizer "nunca se abriu dia nenhum", e ai a config entra sem
+ * esperar por uma viragem que pode nao chegar.
+ */
+static char s_cfg_dia[11];
+
 static estado_sensor_t s_estado[CONFIG_MAX_CANAIS];
 static int64_t s_alarme_desde[CONFIG_MAX_CANAIS];
 
@@ -212,6 +228,12 @@ static void largar_arquivos(void) {
     arquivo_fechar(&s_arq[0]);
     arquivo_fechar(&s_arq[1]);
     s_arquivando = 0;
+    /* Voltar a varrer. O cartao pode ter saido A MEIO da varredura, e nesse
+     * caso a contagem parcial que ela devolveu (>= 0) ficava carimbada como
+     * "ja varri" para o resto do arranque; e o cartao que volta pode ser outro,
+     * com dias por selar que este coletor nunca viu. Custa um opendir por
+     * reinsercao. */
+    s_varreu_orfaos = 0;
 }
 
 static void selar_dia(void) {
@@ -224,9 +246,17 @@ static void selar_dia(void) {
             snprintf(s_ultimo_selado, sizeof s_ultimo_selado, "%s", dia);
         } else {
             ESP_LOGE(TAG, "%s de %s ficou por selar", t ? "alarmes" : "leituras", dia);
+            /* O dia seguinte abre na mesma, e o `preparar()` apaga a
+             * `data_atual` — a partir daqui ninguem se lembra da data de ontem.
+             * Reagendar a varredura e o que a volta a encontrar, pelo nome no
+             * cartao, sem esperar por um reinicio que pode nunca vir. */
+            s_varreu_orfaos = 0;
         }
     }
     s_arquivando = 0;
+    /* O dia acabou: o instantaneo deixa de estar preso a ele e a config nova
+     * entra na proxima abertura. E a UNICA porta por onde entra. */
+    s_cfg_dia[0] = '\0';
 }
 
 static int abrir_dia(const char *data) {
@@ -240,6 +270,7 @@ static int abrir_dia(const char *data) {
         }
     }
     s_arquivando = 1;
+    snprintf(s_cfg_dia, sizeof s_cfg_dia, "%s", data);   /* o instantaneo prende-se ao dia */
     /* O `seq` DIZ SE RETOMOU. Um arranque a meio do dia tem de continuar a
      * cadeia, nao recomecar, e as duas coisas sao indistinguiveis num log que
      * so diga "aberto": e o numero da proxima linha que separa uma da outra. */
@@ -253,6 +284,19 @@ static int abrir_dia(const char *data) {
 /* Re-regista a tabela de canais na UI e zera o estado de alarme. So corre
  * quando o instantaneo muda, ou seja nunca a meio de um dia. */
 static void adoptar_canais(void) {
+    /*
+     * Apagar o vidro ANTES de registar a tabela nova. Descer de 16 canais para 2
+     * deixava 14 tiles congelados no ultimo valor que tiveram, para sempre — e
+     * um sensor que desapareceu ESTANDO EM ALARME ficava com a faixa vermelha
+     * acesa, porque o `ui_alarme_esconder` do laco so passa pelos canais que
+     * ainda estao na tabela. Esconder primeiro, com os ids ANTIGOS, que e o que
+     * o s_estado ainda tem nesta linha.
+     */
+    for (size_t i = 0; i < CONFIG_MAX_CANAIS; i++) {
+        if (s_estado[i].sensor_id[0]) ui_alarme_esconder(s_estado[i].sensor_id);
+    }
+    ui_limpar_sensores();
+
     memset(s_estado, 0, sizeof s_estado);
     memset(s_alarme_desde, 0, sizeof s_alarme_desde);
     for (size_t i = 0; i < s_cfg.n_canais; i++) {
@@ -282,15 +326,30 @@ static void manter_arquivo(const char *data, int tem_data) {
     if (s_arquivando) return;
 
     /*
-     * So aqui — sem ficheiro aberto — se adopta config nova (regra 2).
+     * A adopcao de config nova (regra 2), e o portao olha para o DIA e nao para
+     * "ha ficheiro aberto" — ver o comentario do s_cfg_dia. Enquanto o dia for o
+     * mesmo a que o instantaneo se prendeu, uma config nova espera pela
+     * meia-noite, mesmo que o ficheiro tenha fechado por falha de gravacao ou
+     * por o cartao ter saido.
+     *
      * A `config_version` e monotona (o config_aplicar so aceita estritamente
      * maior), portanto serve de identidade do conteudo; o flag cobre a primeira
      * volta, em que a vigente pode ser o fallback e ter versao 0 tal como o
      * s_cfg ainda por preencher.
+     *
+     * Sem hora nao se compara data nenhuma: `tem_data` a falso com um dia ja
+     * preso mantem o instantaneo, porque nao ha como saber se o dia virou.
      */
-    if (!s_cfg_carregada || s_cfg.config_version != config_versao_aplicada()) {
+    int outro_dia = !s_cfg_dia[0] || (tem_data && strcmp(data, s_cfg_dia) != 0);
+    if (!s_cfg_carregada ||
+        (s_cfg.config_version != config_versao_aplicada() && outro_dia)) {
         config_copiar_vigente(&s_cfg);
         s_cfg_carregada = 1;
+        /* O "este dia ja esta selado" era sobre um NOME de ficheiro, e o nome
+         * vem do hub_id e do coletor_id. Com identidade nova o nome e outro e o
+         * dia pode nem existir — manter a recusa deixava o coletor calado ate a
+         * meia-noite por causa de um ficheiro que ja nao e o dele. */
+        s_dia_recusado[0] = '\0';
         adoptar_canais();
         if (!config_identidade_completa(&s_cfg)) {
             ESP_LOGW(TAG, "sem identidade do cadastro: vigia mas nao alarma nem sela");
@@ -473,10 +532,6 @@ static void ciclo_de_leitura(void) {
 static void tarefa_coleta(void *arg) {
     (void)arg;
 
-    /* ANTES de qualquer arquivo_abrir: e este gancho que fecha os descritores
-     * quando o cartao sai, e sem ele o unmount liberta o FIL por baixo deles. */
-    armazenamento_ao_desmontar(largar_arquivos);
-
     if (leitor_iniciar(UART_MODBUS, PINO_TX, PINO_RX, -1, BAUD, 'N', 1) != 0) {
         ESP_LOGE(TAG, "UART do Modbus nao arrancou; a tarefa termina");
         vTaskDelete(NULL);
@@ -573,12 +628,18 @@ static void tarefa_coleta(void *arg) {
         }
 #endif
 
+        /* O intervalo vem do cadastro (1..86400, garantido no config_parse).
+         * Zero so seria possivel antes do primeiro instantaneo, e uma volta em
+         * falso a toda a velocidade paga-se em SPI e em cartao. */
+        unsigned intervalo_s = s_cfg.intervalo_leitura_s ? s_cfg.intervalo_leitura_s : 60;
+        int64_t intervalo_us = (int64_t)intervalo_s * 1000000;
+        /* Re-armar quando o cadastro ENCURTA o intervalo: sem isto um prazo
+         * marcado com o intervalo antigo continuava de pe, e passar de 3600 s
+         * para 30 s so tinha efeito uma hora depois. */
+        if (proxima_leitura_us > agora + intervalo_us) proxima_leitura_us = agora;
+
         if (agora >= proxima_leitura_us) {
-            /* O intervalo vem do cadastro. Zero nao acontece (o config_parse
-             * recusa < 1) mas dividir o laco por ele seria uma volta em falso a
-             * toda a velocidade, e isso paga-se em SPI e em cartao. */
-            unsigned s = s_cfg.intervalo_leitura_s ? s_cfg.intervalo_leitura_s : 60;
-            proxima_leitura_us = agora + (int64_t)s * 1000000;
+            proxima_leitura_us = agora + intervalo_us;
             ciclo_de_leitura();
         }
 
@@ -607,10 +668,34 @@ static void tarefa_coleta(void *arg) {
             /* A versao do INSTANTANEO e nao a vigente: e esta que esta mesmo a
              * governar as leituras e o cabecalho do ficheiro aberto. Uma config
              * nova que so entra em vigor a meia-noite ainda nao esta aplicada, e
-             * e por este numero que o Odoo ve esse drift. */
+             * e por este numero que o Odoo ve esse drift.
+             *
+             * DE PROPOSITO, o unico publish que NAO passa pelo
+             * config_identidade_completa(). A telemetria e o alarme sao medicao
+             * e um coletor por configurar nao tem medicao nenhuma que valha;
+             * isto e o BATIMENTO, e um coletor por configurar tem precisamente
+             * de conseguir dizer que existe e que esta por configurar. Cala-lo
+             * aqui deixava-o indistinguivel de um coletor morto — que e o
+             * problema que o batimento existe para resolver. Nao "corrigir". */
             mqtt_publicar_status(s_cfg.config_version,
                                  (unsigned long)(agora / 1000000),
                                  sd_livre, wifi_rssi());
+
+            /*
+             * A marca de agua da pilha, de 30 em 30 s e no log de sempre.
+             *
+             * O unico numero que havia (2304 bytes livres de 8192) vinha da
+             * test_target_arquivo, medida numa tarefa SEM os frames do Modbus e
+             * do leitor por baixo — um limite superior da folga, como o
+             * ARQUITETURA.md §5 diz por escrito. Agora a mesma pilha carrega o
+             * leitor, o detector, o formato, o assinador, o FatFs e a varredura
+             * de orfaos, e a alternativa a medir era continuar a citar um numero
+             * de outra coisa. Custa uma leitura de um contador que o FreeRTOS ja
+             * mantem.
+             */
+            ESP_LOGI(TAG, "batimento: config v%u, pilha livre %u B",
+                     s_cfg.config_version,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
 
         if (agora >= proxima_sonda_sd_us) {
@@ -634,6 +719,12 @@ static void tarefa_coleta(void *arg) {
 }
 
 void coleta_iniciar(void) {
+    /* ANTES do xTaskCreate, e nao dentro da tarefa: e este gancho que fecha os
+     * descritores quando o cartao sai, e o unmount liberta o FIL por baixo
+     * deles. Registado aqui nao ha janela nenhuma — nem a primeira volta do
+     * laco — em que uma remocao apanhe o arquivo sem aviso. */
+    armazenamento_ao_desmontar(largar_arquivos);
+
     /* 8192 e nao 4096, e o numero e MEDIDO. Esta tarefa percorre
      * formato_linha_* -> assinador_assinar_hash -> FatFs -> SPI numa so cadeia,
      * e so o assinador pediu ~3250 bytes de pico na T7

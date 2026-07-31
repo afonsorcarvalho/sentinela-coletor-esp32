@@ -661,6 +661,17 @@ void ui_registrar_sensor(const char *sensor_id, const char *area_id,
     ui_unlock();
 }
 
+void ui_limpar_sensores(void) {
+    ui_lock();
+    /* O `tile` aponta para objectos LVGL que o ui_dashboard_reconstruir vai
+     * deitar fora com um lv_obj_clean; zerar a lista aqui e marcar sujo deixa
+     * essa reconstrucao acontecer na tarefa do LVGL, que e onde pode acontecer. */
+    memset(ui_sensores, 0, sizeof ui_sensores);
+    ui_n_sensores = 0;
+    ui_dashboard_marcar_sujo();
+    ui_unlock();
+}
+
 void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unidade,
                           const char *status, int em_alarme,
                           int tem_min, double limite_min,

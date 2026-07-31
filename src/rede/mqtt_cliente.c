@@ -106,10 +106,24 @@ static void ler_texto(nvs_handle_t h, const char *chave, char *saida, size_t n) 
 static void carregar_identidade(void) {
     static int feito;
     if (feito) return;
-    feito = 1;
 
     nvs_handle_t h;
+    /*
+     * O `feito` so se arma DEPOIS de o NVS abrir. Se ele ainda nao estiver
+     * inicializado — ou se falhar por qualquer razao — a proxima chamada tenta
+     * outra vez, em vez de carimbar para sempre o "COL-TEST-01" de compilacao.
+     *
+     * Isto nao e teorico. O que inicializa o NVS neste arranque e o
+     * `assinador_iniciar()` do main.c, catorze linhas antes do
+     * `config_agente_iniciar()`; NAO e o ui_iniciar(), apesar do que dizia o
+     * comentario do config_agente.h. Com o `feito` armado a frente do open,
+     * bastava reordenar o main.c para o coletor latchar o id errado, recusar a
+     * propria config gravada (que nomeia o id verdadeiro), cair no fallback
+     * RDC 15 — que nao tem identidade — e nao gravar arquivo NENHUM, com um
+     * unico ESP_LOGW por sintoma.
+     */
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
+    feito = 1;
     ler_texto(h, NVS_CHAVE_COLETOR, s_coletor, sizeof s_coletor);
     ler_texto(h, NVS_CHAVE_HUB, s_hub, sizeof s_hub);
     nvs_close(h);

@@ -21,6 +21,13 @@ verificada contra o `ingestao/validador.py` real:
 --- alarmes  ---  status_validacao: valido   motivo: None   total_linhas: 0
 ```
 
+Repetido depois das correccoes da revisao, com a config v10 e um ficheiro novo:
+
+```
+--- arquivo2.txt ---  status_validacao: valido   motivo: None   total_linhas: 32
+--- alarmes2.txt ---  status_validacao: valido   motivo: None   total_linhas: 0
+```
+
 Os ids, os canais e os limiares vêm agora do cadastro (`config_copiar_vigente`),
 não de tabela nenhuma no código. Já não há valores inventados em `coleta.c`.
 
@@ -83,44 +90,69 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ### Deixado em aberto pela ligacao coleta<->arquivo (2026-07-30)
 
-Os nove riscos que a task recebeu por escrito estao todos fechados e verificados
-(ver "Feito"). O que fica em aberto e o que so apareceu ao fazer a ligacao:
+Os nove riscos que a task recebeu por escrito estao todos fechados e
+verificados, e a revisao fechou mais quatro por cima deles (ver "Feito"). O que
+fica em aberto:
 
-- [ ] **Um REINICIO a meio do dia solta o congelamento do instantaneo.** A regra
-  e "config nova so na viragem do dia", e ela vale enquanto o processo vive: o
-  instantaneo congela quando o ficheiro abre. Depois de um reinicio nao ha como
-  saber com que config o `.parcial` que esta no cartao foi criado — o cabecalho
-  nao regista a `config_version` — portanto o arranque adopta a config corrente
-  e retoma o mesmo ficheiro. **Observado na bancada:** v7 (16 canais) escreveu
-  ate a linha 290, reiniciou-se, e a v8 (2 canais) continuou a partir da 291 no
-  MESMO ficheiro. A cadeia esta intacta e o validador aceita — o cabecalho nao
-  contem cadastro de canais — mas o dia fica com dois conjuntos de `sensor_id`.
-  **Caso pior, e este e que e mau:** se o `coletor_id` ou o `hub_id` mudarem, o
-  NOME do ficheiro muda, o arranque cria um `.parcial` novo para o mesmo dia, e
-  o antigo fica orfao com um nome que a varredura — que monta os nomes a partir
-  dos ids CORRENTES — nunca mais consegue formar. Fica no cartao para sempre.
+- [ ] **Um REINICIO a meio do dia solta o congelamento do instantaneo.** A
+  variante SEM reinicio esta fechada — o congelamento passou a estar preso ao
+  DIA (`s_cfg_dia`) e nao ao "ha ficheiro aberto", portanto uma falha de
+  gravacao ou o cartao a sair ja nao abrem a porta a config nova. O que sobra e
+  o reinicio: o `s_cfg_dia` vive em RAM, e depois de arrancar nao ha como saber
+  com que config o `.parcial` que esta no cartao foi criado — o cabecalho nao
+  regista a `config_version`. O arranque adopta a config corrente e retoma o
+  mesmo ficheiro.
+  **Observado na bancada:** v7 (16 canais) escreveu ate a linha 290, reiniciou-se,
+  e a v8 (2 canais) continuou a partir da 291 no MESMO ficheiro. A cadeia esta
+  intacta e o validador aceita — o cabecalho nao contem cadastro de canais — mas
+  o dia fica com dois conjuntos de `sensor_id`, e o servidor ingere ids que o
+  cabecalho assinado nunca declarou.
+  **Caso pior:** se o `coletor_id` ou o `hub_id` mudarem, o NOME do ficheiro
+  muda, o arranque cria um `.parcial` novo para o mesmo dia, e o antigo fica
+  orfao com um nome que a varredura — que monta os nomes a partir dos ids
+  CORRENTES — nunca mais consegue formar. Fica no cartao para sempre.
   Fechar isto exige comparar o cabecalho do `.parcial` existente com o
   instantaneo antes de retomar, ou varrer por padrao em vez de por nome.
 
-- [ ] **O `timezone_offset` da config nao chega ao relogio.** O `relogio.c` tem
-  o fuso fixo em `TZ_COLETOR "<-03>3"` e e dele que sai o offset dos timestamps;
-  o `tz_offset` da config so entra no CABECALHO. Enquanto o cadastro disser
-  `-03:00` os dois concordam, e num cliente noutro fuso passam a mentir um sobre
-  o outro dentro do mesmo ficheiro assinado. Ja estava previsto no `relogio.c`
-  ("se um dia for preciso outro fuso, vem da config"); agora ha config.
+- [ ] **Passar o `timezone_offset` da config ao `relogio.c`.** O risco imediato
+  esta TAPADO pela porta da frente: o `config_parse` recusa agora qualquer
+  `timezone_offset` que nao seja `-03:00`, com teste de host. A razao e que o
+  campo entra no cabecalho ASSINADO mas nao chega ao relogio — o `relogio.c` tem
+  o fuso fixo em `TZ_COLETOR "<-03>3"` e e de la que sai o offset de CADA LINHA.
+  Um cadastro com `-05:00` produzia um ficheiro cujo cabecalho diz -05:00 e
+  cujas linhas dizem todas -03:00, e como o validador do servidor e puramente
+  criptografico esse ficheiro VALIDAVA. Uma hora errada que valida e a pior
+  coisa que uma trilha de auditoria pode conter.
+  **O que falta e o arranjo de verdade:** o `relogio_iniciar()` passar a receber
+  o fuso da config (e a re-aplica-lo na viragem do dia, nunca a meio), e so
+  entao levantar a recusa no `config_parse`. Ate la, um cliente fora de
+  `-03:00` nao arranca — e isso e melhor do que arrancar a mentir.
 
-- [ ] **A marca de agua da pilha nao foi RE-medida com o laco completo.** O
-  numero que ha (2304 bytes livres de 8192) e da `test_target_arquivo`, medido
-  numa tarefa SEM os frames do Modbus/leitor por baixo — e um limite superior da
-  folga, como o proprio ARQUITETURA.md §5 diz. O laco real correu 300+ linhas
-  assinadas sem estourar, o que e evidencia mas nao e medicao. Um
-  `uxTaskGetStackHighWaterMark` uma vez por hora no log de diagnostico fechava
-  isto por dez linhas.
+- [x] ~~**A marca de agua da pilha nao foi RE-medida com o laco completo.**~~ —
+  MEDIDA 2026-07-30, e agora e medida sozinha: o batimento loga
+  `uxTaskGetStackHighWaterMark` de 30 em 30 s. Na bancada, mesma placa, mesma
+  tarefa `coleta` de 8192 bytes:
+  **4580 bytes livres sem arquivo aberto, 2724 com o arquivo a assinar** — ou
+  seja ~5,5 kB de pico com a cadeia inteira (leitor -> detector -> formato ->
+  assinador -> FatFs -> SPI) e a varredura de orfaos por baixo. Os 4096 antigos
+  nao chegavam, e os 8192 tem 33% de folga. O numero antigo (2304 livres) era da
+  `test_target_arquivo` e incluia o Unity e os buffers do teste; ja nao e ele que
+  se cita.
 
 - [ ] **As `linhas_descartadas` continuam so no log.** O DESIGN §"Regra de ouro"
   manda leva-las ao diagnostico E ao MQTT. A ligacao ja tem o cliente MQTT a
   mao; nao foi feito porque nao estava nos nove riscos e nao ha campo no
   payload de status para isso.
+
+- [ ] **CROSS-REPO `odoo_sentinela`: as agregacoes contam as leituras offline.**
+  Uma leitura `sensor_offline` leva `valor = 0.0`, e as continuous aggregates do
+  hub nao filtram por estado — `timescale/init.sql:34-44` e `51-60` fazem
+  `min/max/avg(valor)` agrupado so por sensor e bucket. As 318 linhas offline
+  que esta bancada gravou hoje sao 318 zeros nos rollups horario e diario.
+  **Precisa de `WHERE status_leitura = 'ok'` nas duas vistas ANTES de aparecer
+  dado de transdutor a serio**, senao as primeiras leituras verdadeiras caem
+  dentro de agregados ja poluidos. Nao e deste repositorio; e consequencia
+  directa de gravarmos a linha offline, que o DESIGN §172 manda gravar.
 
 - [ ] **`ARQUITETURA.md` §4 esta desactualizado por esta task** — descreve o
   `montar_canais()` com a tabela fixa, o batimento a contar ciclos, e diz que
@@ -612,8 +644,42 @@ so a task de ligacao a coleta pode fechar:
   ser criado — o `arquivo_abrir` precisa do fingerprint e do `hdr_sig` logo na
   primeira linha do cabecalho.
 
-  199 testes de host (4 novos: 3 do `coletor_id` cruzado, 1 da varredura de
-  orfaos), 3 mutacoes com o teste pretendido a ficar vermelho.
+  **A revisao fechou mais quatro por cima disto**, e o primeiro era critico:
+
+  1. **O congelamento do instantaneo estava preso ao `s_arquivando`.** O
+     `largar_arquivos()` poe-no a zero em tres sitios que NAO sao a viragem do
+     dia — cartao desmontado e as duas falhas de gravacao — portanto UM fsync
+     falhado a meio do dia abria a porta a uma config nova. Com outro `hub_id`
+     isso criava um segundo `.parcial` para o mesmo dia, cadeia a recomecar em
+     seq=1, e o primeiro ficheiro — cheio de linhas assinadas — ficava com um
+     nome que a varredura nunca mais consegue formar. Agora prende-se ao DIA
+     (`s_cfg_dia`).
+  2. **Uma selagem falhada, ou o cartao a sair, deixavam a varredura de orfaos
+     carimbada como feita** para o resto do arranque, com a data de ontem ja
+     esquecida pelo `preparar()`. O `s_varreu_orfaos` volta a zero nos dois
+     caminhos.
+  3. **O `timezone_offset` chegava ao cabecalho assinado mas nao ao relogio**
+     (o `relogio.c` tem o fuso fixo). Um cadastro `-05:00` produzia um ficheiro
+     com cabecalho a -05:00 e 300 linhas a -03:00 — e o validador, sendo
+     puramente criptografico, ACEITAVA-O. Recusado a entrada ate o relogio
+     aprender o fuso.
+  4. **O `mqtt_coletor_id()` carimbava o id de compilacao se o NVS nao
+     abrisse**, e o comentario que dizia porque e que isso nao acontece nomeava
+     o `ui_iniciar()`, que nao faz `nvs_flash_init` nenhum — quem o faz e o
+     `assinador_iniciar()` que esta catorze linhas acima no main.c. Corrigidos
+     os dois: o latch e o comentario.
+
+  E, apanhado na propria bancada ao re-fazer a aceitacao: o `s_dia_recusado`
+  guardava "este dia ja esta selado", mas isso e um facto sobre um NOME de
+  ficheiro, e o nome vem dos ids. Identidade nova, nome novo — a recusa tinha de
+  cair, senao o coletor ficava calado ate a meia-noite por causa de um ficheiro
+  que ja nao era o dele.
+
+  **215 testes de host**, 20 novos. Os 14 do `test_coleta_arquivo` sao a
+  primeira cobertura que o `coleta.c` alguma vez teve, e foi exactamente onde os
+  dois defeitos caros viviam: o `manter_arquivo` e uma funcao pura de cinco
+  entradas e nunca precisou de placa. 5 mutacoes, cada uma a derrubar o teste
+  pretendido.
 
 - 2026-07-30 — **T11: agente de configuracao** (ramo `feat/agente-config`).
   `src/rede/config_agente.{c,h}` + `test/test_config/` (55 testes de host) +

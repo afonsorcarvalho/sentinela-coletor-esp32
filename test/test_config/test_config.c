@@ -559,14 +559,35 @@ void test_timezone_vazio_fica_no_default(void) {
     TEST_ASSERT_EQUAL_STRING("-03:00", c.tz_offset);
 }
 
-void test_timezone_positivo_e_aceite(void) {
+/*
+ * Um fuso BEM FORMADO que nao seja "-03:00" e recusado — e a recusa e o ponto.
+ *
+ * O campo entra no cabecalho ASSINADO mas nao chega ao relogio: o relogio.c tem
+ * o fuso fixo em TZ_COLETOR e e de la que sai o offset de cada linha. Aceitar
+ * "+05:30" produzia um ficheiro cujo cabecalho diz +05:30 e cujas 300 linhas
+ * dizem todas -03:00, e como o validador do servidor e puramente criptografico
+ * esse ficheiro VALIDA. Uma hora errada que valida e a pior coisa que uma
+ * trilha de auditoria pode conter.
+ *
+ * Levantar esta recusa exige primeiro passar o fuso da config ao relogio.c.
+ */
+void test_timezone_bem_formado_mas_diferente_de_03_e_recusado(void) {
     static const char *j =
         "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
         "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
         "\"timezone_offset\":\"+05:30\",\"canais\":[]}";
     config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
+void test_timezone_03_explicito_e_aceite(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"timezone_offset\":\"-03:00\",\"canais\":[]}";
+    config_t c;
     TEST_ASSERT_EQUAL_INT(0, parse(j, &c));
-    TEST_ASSERT_EQUAL_STRING("+05:30", c.tz_offset);
+    TEST_ASSERT_EQUAL_STRING("-03:00", c.tz_offset);
 }
 
 /*
@@ -869,7 +890,8 @@ int main(void) {
     RUN_TEST(test_cert_ver_fora_da_gama_e_rejeitado);
     RUN_TEST(test_timezone_sem_forma_valida_e_rejeitado);
     RUN_TEST(test_timezone_vazio_fica_no_default);
-    RUN_TEST(test_timezone_positivo_e_aceite);
+    RUN_TEST(test_timezone_bem_formado_mas_diferente_de_03_e_recusado);
+    RUN_TEST(test_timezone_03_explicito_e_aceite);
     RUN_TEST(test_id_de_47_cabe_inteiro);
     RUN_TEST(test_id_de_48_e_rejeitado);
     RUN_TEST(test_parse_falhado_zera_a_saida);

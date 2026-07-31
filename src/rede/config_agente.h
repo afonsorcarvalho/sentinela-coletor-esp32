@@ -205,7 +205,14 @@ int config_carregar_nvs(config_t *c);
  * Arranque: carrega do NVS, e se nao houver nada usa o fallback regulatorio.
  * Regista o callback de config no cliente MQTT — chamar ANTES de mqtt_iniciar,
  * senao a config retida pode chegar antes de haver quem a ouca.
- * Precisa do NVS ja inicializado (o ui_iniciar faz nvs_flash_init).
+ *
+ * Precisa do NVS ja inicializado. Quem o faz no arranque e o
+ * `assinador_iniciar()`, chamado logo acima no main.c — NAO o ui_iniciar(),
+ * como este comentario dizia e nunca foi verdade (o ui_iniciar so trata do
+ * I2C, do painel, do toque e do LVGL). A ordem no main.c e portanto carga
+ * util: assinador -> config -> wifi/mqtt. Sem NVS, o mqtt_coletor_id() nao le
+ * o id gravado, a config gravada e recusada por nomear "outro" coletor, e o
+ * coletor cai no fallback sem identidade — ou seja, sem arquivo nenhum.
  */
 void config_agente_iniciar(void);
 #endif
