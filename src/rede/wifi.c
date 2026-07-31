@@ -111,6 +111,20 @@ int wifi_iniciar(void) {
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return -2;
     if (esp_wifi_set_config(WIFI_IF_STA, &wcfg) != ESP_OK) return -2;
     if (esp_wifi_start() != ESP_OK) return -2;
+    /*
+     * Poupanca de energia DESLIGADA. O projecto irmao (esp32-Fitadigital,
+     * `net_services.cpp:104-105`) faz o mesmo nesta mesma placa, e chegou la
+     * pela mesma estrada: com `pm start, type: 1` o modem dorme entre DTIMs e
+     * uma transferencia TCP grande fica a meio sem erro nenhum — o `send`
+     * aceita, o cliente nao recebe, e nao ha FIN nem RST para explicar.
+     *
+     * ATENCAO ao que isto NAO e: na bancada de 2026-07-31 desligar a poupanca
+     * NAO curou as transferencias, porque a causa era outra (heap interna
+     * esgotada — ver o batimento da coleta e o TODO). Fica porque e a decisao
+     * certa para um coletor ligado a corrente e porque tira uma variavel do
+     * caminho, nao porque tenha resolvido alguma coisa.
+     */
+    (void)esp_wifi_set_ps(WIFI_PS_NONE);
 
     ESP_LOGI(TAG, "a tentar \"%s\"", ssid);
     return 0;

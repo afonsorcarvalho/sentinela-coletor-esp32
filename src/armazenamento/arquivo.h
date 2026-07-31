@@ -43,11 +43,15 @@
 #define ARQUIVO_ERRO_SEM_CABECALHO (-3)
 
 /*
- * SERIALIZACAO: nada aqui protege o SPI nem o expansor I2C que comanda o CS.
- * Hoje isso e seguro porque quem escreve e quem chama armazenamento_reavaliar()
- * sao a MESMA tarefa (coleta), logo estao serializados por construcao — ver o
- * aviso em sd.h. Nao criar uma tarefa de escrita separada sem por uma trava a
- * volta das duas coisas.
+ * SERIALIZACAO: nada aqui protege o SPI nem o expansor I2C que comanda o CS —
+ * e ja nao precisa, o sd.c passou a travar o barramento por baixo (ver ORDEM
+ * DAS TRAVAS em sd.c). Por isso um LEITOR noutra tarefa nao e problema deste
+ * modulo.
+ *
+ * O que continua sem trava nenhuma e o ESTADO daqui: os descritores abertos
+ * entre linhas e a cadeia de hash. Hoje e seguro porque quem escreve e quem
+ * chama armazenamento_reavaliar() sao a MESMA tarefa (coleta). Uma segunda
+ * tarefa a ESCREVER obriga a por uma trava aqui.
  */
 
 typedef struct {

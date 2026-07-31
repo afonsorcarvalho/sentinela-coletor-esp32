@@ -5,7 +5,95 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
-- (nada)
+### T12 — Servidor FTP read-only (2026-07-31, ramo `feat/ftpd-read-only`)
+
+Plano expandido em
+[docs/superpowers/plans/2026-07-31-t12-ftp-read-only.md](docs/superpowers/plans/2026-07-31-t12-ftp-read-only.md).
+O plano original (`3-PLANO-IMPLEMENTACAO.md:1606`) tem quatro passos e assume que
+basta escrever o `ftpd.c`. Nao basta: o servidor e a **segunda tarefa a tocar no
+cartao**, e o cartao so tinha um dono.
+
+- [x] **T12.1** — barramento do SD serializado e segundo dono admitido
+  (`d7c9958`, `6da765a`, `cce9243`). O CS vive atras do expansor I2C e e escrito
+  a volta de CADA comando; o FatFs do IDF ja e reentrante, mas o
+  `armazenamento_reavaliar()` fala sdmmc por FORA dele. A trava e **leaf**, so
+  dentro do `transaccao_com_cs` — travar por fora invertia a ordem contra o
+  mutex de volume do FatFs e dava AB-BA (medido: 10 s de paragem e uma linha
+  perdida do arquivo por colisao, nao deadlock eterno, porque
+  `CONFIG_FATFS_TIMEOUT_MS` = 10000). `armazenamento_ao_desmontar` passou a
+  lista de 2.
+- [x] **T12.2** — `ftpd_proto.{c,h}`: parser e resolucao de caminho em jaula, C
+  puro, testado no host (`fdc5ada`, `be87e1c`). A jaula e **estrutural** —
+  constroi o caminho a partir da raiz e nao compara prefixos, portanto
+  `/sdcardX` nao existe como ataque.
+- [x] **T12.3** — `ftpd.c`: sockets lwip, PASV, sessao unica, tarefa dedicada
+  (`674e9b5`). Em correccao pela revisao.
+- [x] **T12.4** — a tela grava a credencial FTP no NVS, com botao proprio
+  ("Gravar FTP") e os dois campos obrigatorios; aviso "falta a T12" removido do
+  `ui_config.c`, `MANUAL-USUARIO.md` e `UI.md` corrigidos.
+- [ ] **T12.5 — BLOQUEADA POR FALTA DE MEMORIA INTERNA, e este e agora o
+  problema principal do projecto (bancada 2026-07-31).** O protocolo passou:
+  autenticacao (`530` com senha errada), `LIST`/`NLST`, `SIZE`, `421` na segunda
+  ligacao, e o `425` ao fim de 20 s quando ninguem liga o canal de dados. **O
+  `RETR` nao entrega:** o servidor responde `150` com o tamanho certo, o `send`
+  do lwip aceita todos os bytes, responde `226` — e o cliente recebe ZERO.
+  Reproduzido com `ftplib`, com `curl` no Windows e com `curl` no Pi.
+
+  **Causa medida, e nao e do FTP:**
+  ```
+  batimento: heap int 4763 (min 1955), DMA 1103 (min 91)
+  batimento: heap int 2359 (min 23),   DMA 567  (min 19)
+  E dma_utils: esp_dma_capable_malloc(181): Not enough heap memory
+  E diskio_sdmmc: sdmmc_read_blocks failed (0x101)
+  E arquivo: nao consegui reparar ..._alarmes.parcial
+  W coleta: arquivo do dia fechado sem selar
+  ```
+  Com 19 bytes de minimo em memoria capaz de DMA, o driver do cartao nao aloca
+  o buffer de sector: **o cartao deixa de ler, o arquivo do dia deixa de abrir,
+  o Wi-Fi cai (`wifi:m f null`, `motivo 2`) e o MQTT diz `Host is unreachable`.**
+  Tudo o que parecia bug do FTP e o mesmo sintoma. E a armadilha que o
+  FITADIGITAL ja tinha registado: heap interna esfomeada poe o Wi-Fi em ciclo.
+
+  **O que o FTP acrescentou ao orcamento:** tarefa de 8192 B (RAM interna, e a
+  marca de agua medida diz que so usa ~3,9 kB — sobram ~4 kB para cortar),
+  `s_bloco` de 4096 B, `s_caminho` 416 B, `s_linha_lst` 480 B, mais o que o lwip
+  gasta por ligacao e os PCB em TIME_WAIT (`TCP_MSL` 60 s, `MAX_ACTIVE_TCP` 16).
+
+  **Caminhos a avaliar, do mais barato ao mais estrutural:**
+  1. `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` — manda buffers do Wi-Fi/lwip para
+     a PSRAM. E o remedio classico e nao mexe em codigo. **Cuidado com a
+     armadilha do `sdkconfig.coletor`: apagar e reconstruir, e conferir no
+     ficheiro GERADO.**
+  2. Baixar a pilha do ftpd de 8192 para ~5120 (medido: 4284 B livres no pior
+     caso) e o `BLOCO` de 4096 para 1440 (um MSS).
+  3. Rever `LWIP_MAX_SOCKETS`/`TCP_SND_BUF`/`TCP_MSL` — 10 sockets e 5760 B de
+     buffer por ligacao saem todos da interna.
+  4. Se nada chegar: o modelo do FITADIGITAL (uma tarefa dona do cartao com fila
+     de pedidos) poupa uma pilha inteira de FatFs+SPI, que e o unico ganho de
+     memoria estrutural que sobra.
+
+  **Antes de qualquer conclusao nova, medir:** o batimento da coleta passou a
+  imprimir heap interna e DMA, com minimos. E esse o instrumento.
+
+- [ ] **T12.5 — o resto da verificacao, depois de a memoria estar resolvida.**
+  **Ferramenta pronta:**
+  `python tools/ftp_prova.py <ip> --senha <senha> --guardar ./baixados` corre as
+  cinco provas (credencial errada recusada, `.parcial` visivel na listagem,
+  SIZE a bater com o RETR byte a byte, os sete comandos de escrita a darem 550,
+  e a segunda ligacao a levar 421). O que falta e so o que a ferramenta nao
+  pode fazer sozinha: gravar a credencial pelo painel e reiniciar, tirar o
+  cartao a MEIO de um RETR (tem de dar `426` e a placa nao pode reiniciar),
+  confirmar que o `seq` do arquivo nao ganha buracos durante uma descarga
+  grande, ler a linha `pilha livre` que a sessao imprime no fim (a pilha de
+  8192 e HERDADA da coleta, nao medida para esta tarefa), e passar o que
+  baixou pelo `ingestao/validador.py` do hub.
+
+**`-fsanitize=address` passou a estar ligado no `env:native`** (`platformio.ini`),
+e nao so para o FTP: a suite inteira corre com ele, custo medido ~0,1 s por
+modulo, e o build do alvo nao e tocado. Entrou porque 43 testes verdes estavam
+a passar por cima de um `stack-buffer-overflow` — o "teste verde pode nao
+conseguir falhar" outra vez, agora com ferramenta em vez de disciplina. Tirar e
+uma linha, e o proprio `platformio.ini` diz como.
 
 ## Onde isto está
 
@@ -130,6 +218,61 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   - Do lado do Odoo o campo tem de nascer no cadastro do sensor e sair no
     `api/config_publisher.py`, senao o firmware valida um campo que ninguem
     envia.
+
+### Apanhado a tirar o cartao a meio de um RETR (2026-07-31)
+
+- [ ] **`spi_bus_initialize(814): SPI bus already initialized` a cada tentativa
+  de remontagem.** O `armazenamento_reavaliar` desmonta com
+  `esp_vfs_fat_sdcard_unmount` mas **nao liberta o barramento SPI**, portanto a
+  montagem seguinte volta a chamar `spi_bus_initialize` e leva `ESP_ERR_INVALID_STATE`.
+  **Nao e fatal** — provado na bancada: o cartao voltou, montou, e o dia reabriu
+  em `seq=595`. E ruido, mas e ruido de nivel ERROR no caminho da prova, repetido
+  a cada sonda de 5 s enquanto o cartao estiver fora. Um log que grita sem haver
+  fogo treina quem o le a ignora-lo. Ou libertar o barramento na desmontagem, ou
+  tratar `ESP_ERR_INVALID_STATE` como "ja estava, segue" e nao o registar.
+
+- [x] **A remocao a meio de um RETR esta PROVADA em hardware** (2026-07-31):
+  `sd: cartao deixou de responder ??? desmontado`, `ftpd: cartao removido a meio
+  de uma transferencia`, o cliente parou com `transfer closed with 1324020 bytes
+  remaining` depois de 290 816 bytes, **a placa NAO reiniciou**, e a coleta
+  largou o dia em vez de escrever por um descritor morto (`gravacao de leitura
+  falhou; a largar o dia`). Ao repor o cartao, a geracao de montagem reabriu o
+  servidor sozinha — que e exactamente o caso que, com o flag booleano da
+  primeira versao, deixava o FTP a responder 550 ate ao reboot.
+
+### Apanhado na revisao da T12 — o caminho de ESCRITA nao segue a regra nova (2026-07-31)
+
+- [ ] **O `sd.h` passou a exigir uma disciplina que so o FTP cumpre.** Desde a
+  T12.1 o header diz por escrito que `armazenamento_montado()` e uma
+  **fotografia, nao uma reserva**: entre o teste e o `fopen` seguinte o cartao
+  pode ter sido desmontado, e por isso cada dono de ficheiros tem de marcar-se
+  "fechado para o negocio" no proprio gancho, sob trava propria, para que a
+  ABERTURA seguinte falhe. O `ftpd.c` cumpre (guarda de geracao + trava). O
+  caminho da prova **nao**: `arquivo.c:364` e `coleta.c:361` continuam a
+  guardar-se so com `armazenamento_montado()`, e a coleta nao tem trava nenhuma
+  a volta da abertura. A janela e real — abrir o ficheiro do dia entre o
+  `largar_arquivos()` devolver e o `esp_vfs_fat_sdcard_unmount` acabar da um
+  `FIL` libertado por baixo do descritor.
+  **Nao e regressao da T12** (era assim antes, e antes havia um dono so); o que
+  a T12 fez foi escrever a regra no header e cumpri-la de um lado. Fechar do
+  outro e a mesma correccao que ja esta feita no `ftpd.c` — copiar-lhe a forma.
+
+- [ ] **Um cartao tirado a meio de um `LIST` pode dar listagem truncada com
+  `226 OK`.** O `readdir` a devolver NULL nao se distingue de fim de directorio,
+  e o `montado` fica 1 ate a sonda seguinte (ate 5 s). O `RETR` nao tem o
+  problema porque sabe o tamanho anunciado e uma leitura curta vira `426`.
+  Uma listagem a menos e um dia de prova que o Hub nunca vai buscar.
+
+- [ ] **A tabela de ganchos ficou CHEIA:** `MAX_GANCHOS 2`, ocupados pela coleta
+  e pelo ftpd. Um terceiro dono de ficheiros leva `ESP_LOGE` no arranque e fica
+  com descritores pendurados no desmontar. Subir o numero e trivial; sabe-lo
+  antes de precisar e que interessa.
+
+- [ ] **Corrida que nenhum contador fecha, e que nao tem arranjo em software:**
+  cartao tirado e reposto mais depressa do que a sonda de 5 s nao gera gancho,
+  nem desmontagem, nem viragem de geracao — e o modulo continua a servir um
+  volume FatFs velho. A placa nao tem pino de deteccao de cartao
+  (`docs/HARDWARE.md` §6). E observacao de bancada, nao correccao.
 
 ### Deixado em aberto pela ligacao coleta<->arquivo (2026-07-30)
 

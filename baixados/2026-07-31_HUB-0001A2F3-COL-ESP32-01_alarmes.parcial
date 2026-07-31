@@ -1,0 +1,12 @@
+# schema_version: 3
+# tipo_arquivo: alarmes
+# cliente_id: CLI-000123
+# site_id: SITE-0001
+# coletor_id: COL-ESP32-01
+# hub_id: HUB-0001A2F3
+# coletor_pubkey_fingerprint: C0:6C:D0:85:2E:C9:ED:BE:49:59:D0:8A:AC:4C:71:1D:1A:F4:69:FD:37:51:8B:68:97:D4:E1:0F:00:AC:4D:BD
+# data_referencia: 2026-07-31
+# timezone_offset: -03:00
+# firmware_version: 0.1.0
+# colunas: seq|timestamp|sensor_id|area_id|tipo_medida|tipo_evento|tipo_violacao|valor|limite_min_vigente|limite_max_vigente|hash|sig
+# hdr_sig: MEUCIQCUpXibxu6CUDbKBCavoukgx/PwWCojVS6cwr9NyozGegIgTJdmyPSCxrHAKcIGhJuuV+7vSPvpiwDdf6F30UR/L20=

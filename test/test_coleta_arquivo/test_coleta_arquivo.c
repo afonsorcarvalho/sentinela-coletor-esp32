@@ -237,6 +237,10 @@ int xTaskCreate(void (*fn)(void *), const char *n, uint32_t p, void *a, unsigned
 }
 uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 4096; }
 int64_t esp_timer_get_time(void) { return g_agora_us; }
+/* Ver stubs_host/esp_heap_caps.h: no host nao ha heap com capacidades e nao ha
+ * nada que valha a pena fingir — o numero so tem significado no alvo. */
+size_t heap_caps_get_free_size(unsigned caps) { (void)caps; return 100000; }
+size_t heap_caps_get_minimum_free_size(unsigned caps) { (void)caps; return 100000; }
 
 /*
  * #include do .c, como o test_arquivo_cauda faz: e o que da acesso ao

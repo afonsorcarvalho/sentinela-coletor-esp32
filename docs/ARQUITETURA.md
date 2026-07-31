@@ -32,9 +32,25 @@ Topologia:
 sensores (4-20 mA) → transdutor Modbus RTU → COLETOR ESP32-S3
     → escala/calibração → detector de alarme
     → [tela LCD] + [cartão SD, arquivo assinado] + [MQTT]
-    → Hub Raspberry Pi (puxa arquivos por FTP, publica MQTT, encaminha por SFTP)
+    → Hub Raspberry Pi (publica MQTT, encaminha por SFTP)
     → servidor (ingestão, TimescaleDB, Odoo)
 ```
+
+A telemetria segue as setas acima. **A prova não**: ninguém a empurra, e é o
+Hub que vem buscá-la (D2/D3).
+
+```
+    Hub Raspberry Pi ──── LIST / RETR ────▶  COLETOR ESP32-S3
+                                             servidor FTP :21, SOMENTE LEITURA
+                    ◀──── bytes do dia ────  [cartão SD, arquivo assinado]
+```
+
+Essa seta ao contrário é a única forma de o arquivo assinado sair do coletor, e
+o sentido dela é deliberado: um Hub comprometido consegue *ler* tudo o que está
+no cartão e **não consegue escrever lá nada** — nem apagar, nem renomear, nem
+acrescentar (§5.2). O servidor existe desde a T12; o cliente do outro lado
+(`hub/coletores_externos.py`, no repositório `odoo_sentinela`) **ainda não
+existe**, portanto hoje o coletor serve e ninguém consome.
 
 Este design inverte a arquitetura anterior do projeto (RS-485 lido por um Hub
 Pi central via `hub/*.py`): o coletor passa a ser o ponto de leitura do
@@ -60,6 +76,15 @@ O que ainda não foi visto: uma leitura de **transdutor real** dentro de um
 ficheiro assinado. O caminho está provado com 318 linhas, mas todas com
 `status_leitura = sensor_offline`, porque o barramento da placa de teste
 estava mudo. O número lá dentro ainda não veio de um sensor.
+
+**A entrega da prova (T12) está escrita e revista, por correr em hardware.**
+Existe servidor FTP read-only, existe a trava que admite um segundo dono do
+cartão, e a tela grava a credencial. O que existe como evidência é: build do
+alvo a passar com `ftpd_iniciar` presente no ELF depois do `--gc-sections`, 265
+testes de host verdes (50 deles do protocolo do FTP) e três rondas de revisão
+por leitura. **Nada disto correu numa placa** — a verificação de bancada é a
+T12.5, a ferramenta está pronta (`tools/ftp_prova.py`) e ainda não foi corrida.
+Ler §5.2 com isso na cabeça.
 
 ---
 
@@ -118,12 +143,14 @@ câmara.
 | Cliente MQTT | `rede/mqtt_cliente.{c,h}` | Telemetria, alarme, status retido (heartbeat) com LWT. MQTT é conveniência, não prova — falha nunca propaga para o ciclo de leitura. |
 | Payload MQTT | `rede/mqtt_payload.{c,h}` | Montagem pura dos JSONs, testável no host, nunca trunca em silêncio. |
 | Agente de config | `rede/config_agente.{c,h}` | Config retida do Odoo → validação → NVS. Metade pura (parse, regra de versão, fallback RDC 15) testada no host; metade atrás de `#ifdef ESP_PLATFORM` (NVS, MQTT). É a **fronteira de confiança** do firmware: toda string que chega ao cabeçalho assinado é validada aqui. Esquema em §5.1. |
+| Protocolo FTP | `rede/ftpd_proto.{c,h}` | Gramática dos doze comandos e resolução de caminho em jaula. C puro — sem sockets, sem FreeRTOS, sem lwip, sem `esp_*` — 50 testes de host. É a **segunda fronteira de confiança**: uma linha de texto vinda da rede vira um caminho no cartão. Ver §5.2. |
+| Servidor FTP | `rede/ftpd.{c,h}` | Sockets, PASV, sessão única e a tarefa que serve. Só isto: a gramática não se repete aqui. Cumpre o contrato do cartão do `armazenamento/sd.h` (§4.2). |
 
 ### 3.4 Armazenamento e avisos
 
 | Módulo | Arquivos | Responsabilidade |
 |---|---|---|
-| SD | `armazenamento/sd.{c,h}` | Monta via SPI (CS pelo CH422G), sonda presença nos dois sentidos (sem pino dedicado), append com flush obrigatório por linha. SD é arquivo permanente — nunca formatado em falha de montagem. |
+| SD | `armazenamento/sd.{c,h}` | Monta via SPI (CS pelo CH422G), sonda presença nos dois sentidos (sem pino dedicado), append com flush obrigatório por linha. SD é arquivo permanente — nunca formatado em falha de montagem. Desde a T12 tem **dois donos** (a coleta escreve, o servidor FTP lê) e é isso que desenha o módulo: trava de barramento, lista de ganchos de desmontagem e contador de geração. Ver §4.2. |
 | Arquivo diário | `armazenamento/arquivo.{c,h}` | O `.parcial` com cabeçalho e `hdr_sig`, uma linha assinada por leitura, retoma da cadeia, reparação de cauda e selagem para `.txt`. Verifica CADA linha ao retomar, ao contrário do `hub/arquivo_diario.py`, que confia no ficheiro — no FatFs um corte de energia deixa cauda truncada ou lixo. **Nunca apaga um ficheiro que não consegue provar que não vale nada:** um `.parcial` ilegível vai para `.corrompido`, não é escrito por cima. Ver §4.1 e §5. |
 | Padrão de aviso | `aviso/padrao.{c,h}` | Módulo puro (sem hardware/FreeRTOS/LVGL): decide *quando* soar, por origem (sensor/sistema) e política de silêncio. |
 | Buzzer | `aviso/buzzer.{c,h}` | Aciona DO0 conforme `padrao.c`; é aqui que vive a inversão de polaridade. |
@@ -137,7 +164,8 @@ Detalhe completo em [docs/UI.md](UI.md). Resumo dos arquivos em `src/ui/`:
 sensor via `lv_chart`), `ui_diag.c` (diagnóstico do barramento Modbus),
 `ui_alarmes.c` (esteira de alarmes ativos), `ui_historico.c` +
 `ui_historico_dados.c` (anel de 50 episódios em RAM), `ui_config.c`
-(provisionamento: PIN, WiFi, broker, `coletor_id`, QR da chave pública),
+(provisionamento: PIN, WiFi, broker, `coletor_id`, `hub_id`, credencial FTP,
+QR da chave pública — tudo em NVS, namespace `coletor`),
 `ui_gaveta.c` (menu lateral), `ui_calc.c` (geometria pura, testável no host),
 `ui_mock.c` (gerador de dados falsos — órfão desde que `coleta.c` assumiu,
 mantido como ferramenta de bancada), `ui_tema.h`, `fonte_valor_96.c`.
@@ -164,6 +192,14 @@ mantido como ferramenta de bancada), `ui_tema.h`, `fonte_valor_96.c`.
 4. `wifi_iniciar()` — se há SSID em NVS, encadeia `relogio_iniciar()` (SNTP) e
    `mqtt_iniciar()`. Tudo não bloqueante: o coletor tem de arrancar e medir
    mesmo sem rede.
+   - No mesmo ramo, e por último, `ftpd_iniciar(21, ...)` com a credencial lida
+     do NVS (`coletor`/`ftp_user`, `ftp_senha`). Aqui porque precisa da pilha IP
+     e do cartão já montado, e dentro do ramo do WiFi porque sem rede não há a
+     quem servir. **Falhar não é fatal e não é silencioso**: o coletor continua
+     a medir e a assinar, e o log diz que o Hub não vai conseguir puxar o
+     arquivo deste coletor — sem essa linha o sintoma aparecia só do outro lado,
+     como ligações recusadas sem explicação. Senha vazia é uma das formas de
+     falhar, de propósito (§5.2).
 5. Estado inicial do aviso de "sem cartão" (UI + buzzer), antes do primeiro
    ciclo de coleta.
 6. `buzzer_iniciar()`.
@@ -238,9 +274,65 @@ encontrado em revisão ou na bancada:
   18–22 °C. `config_identidade_completa()` nomeia esse estado e a UI mostra
   "por configurar" em vez de um número que não quer dizer nada.
 
-Tudo isto corre na **tarefa de coleta**, e tem de continuar assim: a sonda do
-cartão e a escrita partilham o SPI e o expansor I2C do CS, e nada as
-serializa a não ser estarem na mesma tarefa.
+Tudo isto corre na **tarefa de coleta**, e tem de continuar assim — mas a razão
+mudou na T12. **Já não é o barramento**: o `sd.c` passou a serializá-lo, e é
+por isso que um *leitor* noutra tarefa é seguro (§4.2). É a cadeia de hash e os
+descritores do arquivo diário, que não têm trava nenhuma. Não criar uma segunda
+tarefa de **escrita**.
+
+### 4.2 O cartão com dois donos
+
+Até à T12 o cartão tinha um dono só, e a serialização era um efeito lateral de
+tudo viver na tarefa de coleta. O servidor FTP é a segunda tarefa a tocar-lhe, e
+isso mudou o `armazenamento/sd.{c,h}` mais do que mudou o resto. É a parte deste
+lote que alguém viola sem saber, portanto está escrita aqui e não só no header.
+
+- **A trava do barramento é uma folha, e tem de continuar a ser.** É tomada
+  **só** dentro do `transaccao_com_cs()`, o degrau mais baixo, e **nunca** à
+  volta de uma chamada de ficheiros. O CS do cartão não viaja no SPI: vive atrás
+  do expansor I2C e é escrito antes e depois de cada comando SD, portanto uma
+  sonda a cair no meio da leitura de outra tarefa desmarca o cartão a meio do
+  comando dela. O FatFs do IDF já é reentrante (`FF_FS_REENTRANT 1`) e serializa
+  quem passa pela API de ficheiros; o que não estava coberto era o
+  `armazenamento_reavaliar()`, que fala sdmmc **por fora** do FatFs.
+  **Travar por fora — à volta do `anexar_linha`, do `espaco_kb`, do
+  `reavaliar` — inverteria a ordem contra o mutex de volume do FatFs.** Não dá
+  deadlock eterno, e é por isso que é pior: o lado do FatFs desiste ao fim do
+  `CONFIG_FATFS_TIMEOUT_MS` (10 s) enquanto este espera com `portMAX_DELAY`. O
+  preço por colisão é uma paragem de 10 s e **uma linha do arquivo do dia
+  perdida** — uma linha que já foi assinada. É a decisão menos óbvia do lote.
+- **Os ganchos de desmontagem passaram de um para uma lista** (`MAX_GANCHOS 2`,
+  hoje ambos ocupados: a coleta e o ftpd). Correm imediatamente antes do
+  `esp_vfs_fat_sdcard_unmount`, na tarefa de quem chamou o `reavaliar`, para que
+  cada dono largue os descritores que tem abertos — o unmount liberta o `FIL`
+  por baixo de qualquer `FILE*` que sobreviva. Registar **no arranque**: a lista
+  não tem trava, e escrevê-la enquanto o `reavaliar` a percorre noutra tarefa é
+  uma corrida. Um terceiro dono leva `ESP_LOGE` e fica de fora.
+- **`armazenamento_montado()` é uma fotografia, não uma reserva.** Entre o `1`
+  que ele devolve e o `fopen` da linha seguinte, o cartão pode já ter sido
+  desmontado. Não se resolve consultando-o melhor: cada dono de ficheiros tem de
+  se marcar "fechado para o negócio" **no próprio gancho, sob trava dele**, e
+  correr toda a *abertura* (`fopen`, `opendir`, `stat`) sob essa mesma trava.
+  Assim ou o gancho chega primeiro e a abertura seguinte falha, ou a abertura
+  chega primeiro e o gancho espera por ela — e esperar é o que se quer, porque
+  desmontar por cima de um descritor aberto é que não pode.
+- **Geração de montagem** (`armazenamento_geracao()`): um contador que sobe a
+  cada montagem, e é o que torna o ponto anterior accionável sem um estado
+  pegajoso. O gancho guarda a geração em que fechou e a guarda da abertura é
+  `geracao() == a_geracao_em_que_fechei → recusar`. Substituiu um booleano
+  "estou fechado", que precisa de alguém que o venha limpar e não tem instante
+  seguro para isso: a primeira versão limpava-o num tique do `accept`, que **não
+  corre durante uma sessão** — bastava o cartão saltar e voltar enquanto o Hub
+  puxava para o servidor ficar a responder `550` a tudo até ao reboot, com prova
+  a bordo que ninguém conseguia levar. Com a geração não há nada para limpar: a
+  remontagem incrementa-a e reabre o módulo sozinha.
+
+**O `ftpd.c` cumpre esta disciplina; o caminho da escrita ainda não.** O
+`arquivo.c` e o `coleta.c` continuam a guardar-se só com
+`armazenamento_montado()`, sem trava à volta da abertura. Não é regressão da
+T12 — era assim antes, quando havia um dono só. O que a T12 fez foi escrever a
+regra no header e cumpri-la de um lado; fechar o outro está em
+[TODO.md](../TODO.md).
 
 ---
 
@@ -492,6 +584,101 @@ privada que não se recupera. Nenhum caminho deste módulo chama
 aproximar do teto de 8 KB (12,5% da partição de 64 KB), mover a configuração
 para partição própria **antes** do enrolment.
 
+### 5.2 Entrega do arquivo (FTP read-only) — por onde a prova sai
+
+Se o §5.1 é o contrato de entrada — o que desce do Odoo e entra no cabeçalho
+assinado —, isto é o de **saída**. O coletor serve; o Hub puxa (D2/D3). O
+firmware é `src/rede/ftpd_proto.{c,h}` (protocolo puro) e `src/rede/ftpd.{c,h}`
+(sockets e tarefa), e a divisão entre os dois não é arrumação: o protocolo é
+onde uma linha de texto vinda da rede vira um caminho no cartão, e essa é a
+parte que se quer testável no host — o que só acontece se ela não arrastar
+sockets, FreeRTOS, lwip ou `esp_*`.
+
+**Doze comandos, e nunca mais:** `USER`, `PASS`, `SYST`, `TYPE`, `PWD`, `CWD`,
+`PASV`, `LIST`, `NLST`, `RETR`, `SIZE`, `QUIT`.
+
+**As duas propriedades que interessam são estruturais, não verificações.** É a
+diferença entre "não deixa passar" e "não tem por onde passar":
+
+- **A jaula.** O caminho é construído a partir da raiz, segmento a segmento, e
+  um `..` a mais **devolve erro em vez de subir**. Não há
+  `strncmp(saida, raiz, n)` em lado nenhum — nunca se produz um caminho para
+  depois se perguntar se ele está dentro —, e é por isso que o ataque clássico
+  do prefixo (`/sdcardX` contra a raiz `/sdcard`) não existe como ataque aqui. O
+  que não se consegue nomear não precisa de ser recusado. Uma revisão tentou 44
+  fugas — `....//`, `%2e%2e`, `..\`, absolutos, transbordo ao byte — e nenhuma
+  passou. Fecham a gramática, pela mesma lógica, quatro recusas em bloco: `\` e
+  `:` porque o FatFs os lê como separador de caminho e de volume (uma **segunda
+  gramática** que este resolvedor não vê é por onde a fuga sairia), `"` porque o
+  `257` do `PWD` devolve o caminho entre aspas, e `|`/`\n`/`\r`, que já são o
+  piso comum a todo o texto do projeto.
+- **O read-only.** O tipo de ação que o parser produz **não tem membro de
+  escrita nenhum** — não há verbo de escrita "por implementar", há um vocabulário
+  que não os contém. `STOR`, `DELE`, `RNFR`, `RNTO`, `MKD`, `RMD` e `APPE`
+  respondem `550 Permission denied` **mesmo autenticado**, e há um teste com
+  esse nome que quem acrescentar um deles parte. `PORT` responde `502`: passivo
+  apenas, senão era o coletor a ligar-se para fora.
+
+**O que o `ftpd.c` acrescenta, e porquê assim:**
+
+- **Tarefa própria, prioridade 2 — abaixo da coleta, que é 3.** Servir ficheiros
+  nunca pode atrasar quem produz a prova. Pela mesma razão o `RETR` corre em
+  blocos de 4 KB com um `vTaskDelay(1)` entre blocos: a 1000 Hz o tecto teórico
+  são 4 KB/ms, muito acima do que um SD por SPI atrás de um expansor I2C
+  entrega, portanto o tique não custa débito e garante que a coleta não passa
+  fome. A pilha (8192) é **herdada** da coleta e não medida para esta tarefa —
+  a sessão imprime a marca de água no fim, e é na bancada que se corrige.
+- **Sessão única.** Uma segunda ligação leva `421` e é fechada na hora, em vez
+  de ficar em fila atrás de um cliente que pode ter morrido. E é drenada também
+  *durante* uma transferência: sem isso o "não enfileira" só valia entre
+  comandos, porque durante um `RETR` ninguém olha para o socket de escuta.
+- **A ligação de dados só é aceite do mesmo endereço do canal de controlo.** Sem
+  isso, qualquer um na LAN que apanhe a porta efémera do `PASV` dentro da janela
+  recebe a listagem — ou o ficheiro — destinados ao Hub autenticado. É a
+  exposição clássica do FTP passivo, e o que sai por esta porta é prova
+  regulatória. A espera pela ligação de dados tem **prazo absoluto**: uma
+  ligação recusada não compra tempo novo, senão um vizinho prendia a tarefa aqui
+  o tempo que quisesse só a reconectar-se.
+- **`LIST` em formato UNIX**, que é o que o `ftplib` do Python vai parsear, e
+  **o `.parcial` aparece na listagem**. Não é descuido: o FTP não carrega
+  metadado nenhum, e é pelo sufixo do nome que o Hub distingue um dia ainda
+  aberto de um dia selado (D5). Pela mesma razão uma entrada com `stat` falhado
+  continua a aparecer com tamanho errado em vez de desaparecer — um tamanho
+  errado faz o Hub puxar na mesma, uma entrada em falta é um dia de prova que
+  ele nunca vai buscar.
+- **O `SIZE` e o `150` do `RETR` anunciam o tamanho congelado na abertura**, e
+  é exatamente esse que se serve. Com `CONFIG_FATFS_FS_LOCK=0` o `f_size` vem do
+  `FIL` e não cresce mais, o que para um download é uma virtude — o arquivo do
+  dia continua a receber linhas por baixo, e anunciar um tamanho e entregar
+  outro seria indistinguível de um download truncado.
+- **`fopen` próprio, nunca o descritor do `arquivo.c`**, que mantém os dois
+  ficheiros do dia abertos entre linhas. Partilhar a posição de leitura com quem
+  está a escrever prova estragava as duas coisas.
+
+**Credencial: `coletor`/`ftp_user` e `ftp_senha` no NVS**, lidas uma vez no
+arranque pelo `main.c`. **Senha vazia não arranca o servidor**, e a recusa está
+em dois sítios de propósito: o `ftpd_iniciar` não abre a porta, e o parser
+recusa autenticar mesmo que ela abrisse. Um FTP sem senha por cima do cartão da
+prova é pior do que não haver FTP. A tela de provisionamento grava o par com
+botão próprio e exige os dois campos (`ui_config.c`) — hoje é a **única** origem
+que existe, porque o `api/config_publisher.py` do Odoo ainda não envia campo FTP
+nenhum. Continua a valer o aviso do design §5.2: quando passar a enviar, a
+credencial da tela **é sobrescrita** pela que vier do Odoo.
+
+**Estado de implementação: escrito e revisto, por correr em hardware.** O que
+existe: `pio run -e coletor` a passar com `ftpd_iniciar`, `ftp_processar` e
+`ftp_resolver` presentes no ELF depois do `--gc-sections`; 265 testes de host
+verdes, 50 deles em `test/test_ftpd_proto`; três rondas de revisão por leitura.
+**Nenhuma placa correu isto.** A verificação de bancada é a T12.5 e a ferramenta
+está pronta — `python tools/ftp_prova.py <ip> --senha <senha>` corre as cinco
+provas (credencial errada recusada, `.parcial` visível, `SIZE` a bater com o
+`RETR` byte a byte, os sete verbos de escrita a darem `550`, segunda ligação a
+levar `421`) — mas ainda não foi corrida. Falta também o que ela não pode fazer
+sozinha: tirar o cartão a meio de um `RETR` (tem de dar `426` sem reiniciar a
+placa), confirmar que o `seq` do arquivo não ganha buracos durante uma descarga
+grande, ler a marca de água da pilha, e passar o que baixou pelo
+`ingestao/validador.py`. Ver [TODO.md](../TODO.md).
+
 ---
 
 ## 6. Decisões arquiteturais e armadilhas relevantes
@@ -504,7 +691,16 @@ e [docs/ARMADILHAS-ESP32-LVGL.md](ARMADILHAS-ESP32-LVGL.md).
   anterior (RS-485 lido pelo Pi); autonomia exigiria SFTP+VPN+control-plane
   completos no firmware.
 - **Pull, FTP read-only no coletor** (D2/D3) — o Pi puxa os arquivos;
-  read-only para que um Pi comprometido não corrompa a prova no SD.
+  read-only para que um Pi comprometido não corrompa a prova no SD. Implementado
+  na T12 (§5.2): o read-only e a jaula de caminhos são **estruturais** — o
+  vocabulário do parser não tem escrita e o caminho constrói-se a partir da
+  raiz, em vez de se validar depois de construído. O cliente do outro lado
+  (`hub/coletores_externos.py`) ainda não existe.
+- **O cartão tem dois donos desde a T12** (§4.2) — a trava do barramento do SD é
+  uma **folha**, tomada só no `transaccao_com_cs`. Travar por fora inverte a
+  ordem contra o mutex de volume do FatFs: 10 s de paragem
+  (`CONFIG_FATFS_TIMEOUT_MS`) e uma linha assinada perdida por colisão, sem
+  deadlock que se veja.
 - **Selado + parcial, por extensão** (D4/D5) — dia em curso é `.parcial`,
   vira `.txt` por rename atômico ao selar; única forma do Pi distinguir
   aberto/fechado via `LIST` do FTP.
@@ -537,6 +733,13 @@ e [docs/ARMADILHAS-ESP32-LVGL.md](ARMADILHAS-ESP32-LVGL.md).
   `wpa_supplicant`, quebrando `sae.c`. Lição institucionalizada: qualquer PR
   que crie subdiretório novo em `src/` roda `pio run -e coletor` antes de
   fechar, não só `pio test -e native`.
+- **`-fsanitize=address,undefined` no `[env:native]`** (T12) — a suite inteira
+  corre com ele, o build do alvo não é tocado. Entrou porque testes verdes
+  estavam a passar por cima de um `stack-buffer-overflow`: um transbordo de
+  pilha não muda nenhuma resposta observável, e tirando o limite ao laço que
+  copia o verbo do FTP a suite passava na mesma. Sem isto, os testes de
+  fronteira assertam sintomas em vez da causa. Com `-fno-sanitize-recover=all`,
+  para que um UB **falhe** o teste em vez de imprimir e seguir.
 - **Cache de linha a 64 bytes** (`CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y`) —
   resolveu escorregamento de imagem no painel RGB (bounce buffer prefere
   64B; sem bounce buffer seria 32B).
@@ -569,8 +772,12 @@ e [docs/ARMADILHAS-ESP32-LVGL.md](ARMADILHAS-ESP32-LVGL.md).
 Ver [docs/BUILD.md](BUILD.md) para o ambiente completo. Resumo de comandos:
 
 ```sh
-pio test -e native      # testes de host (contrato, medição, alarme, aviso)
+pio test -e native      # testes de host (contrato, medição, alarme, aviso,
+                          # config, protocolo FTP) — 265, sob ASAN/UBSan
 pio run -e coletor       # build do firmware real (obrigatório após criar
                           # subdiretório novo em src/ — ver §6)
 pio run -e coletor -t upload
+
+# prova de bancada do servidor de ficheiros (exige coletor na rede, T12.5)
+python tools/ftp_prova.py <ip> --senha <senha> --guardar ./baixados
 ```
