@@ -79,9 +79,35 @@ int armazenamento_reavaliar(void);
  * que e exactamente o que se quer — desmontar por cima dela e que nao pode.
  *
  * Fechar nao chega: ver o aviso do armazenamento_montado() sobre a janela da
- * ABERTURA seguinte.
+ * ABERTURA seguinte, e a geracao abaixo, que e como se fecha essa janela sem
+ * ficar com um flag pegajoso.
  */
 void armazenamento_ao_desmontar(void (*cb)(void));
+
+/*
+ * Contador que sobe a cada montagem. Nao e informativo: e a peca que torna o
+ * aviso do armazenamento_montado() accionavel.
+ *
+ * O gancho de desmontagem tem de recusar as aberturas SEGUINTES, senao a que
+ * corre logo a seguir entra no unmount. Um booleano "estou fechado" resolve
+ * isso e cria um problema pior: alguem tem de o vir limpar quando o cartao
+ * voltar, e nao ha instante seguro para o fazer — limpa-lo cedo reabre a
+ * janela, e quem so o limpa quando lhe calha esquece-se de o fazer e fica
+ * fechado para sempre, sem nada partido a vista.
+ *
+ * Com a geracao nao ha nada para limpar. O gancho guarda a geracao em que
+ * fechou, e a guarda da abertura e:
+ *
+ *     if (armazenamento_geracao() == a_geracao_em_que_fechei) recusar;
+ *
+ * Enquanto o cartao estiver fora o numero nao muda e a guarda recusa; a
+ * remontagem incrementa-o e reabre o modulo sozinha. Monotono, sem dono, e sem
+ * caminho nenhum que precise de correr para o estado voltar ao normal.
+ *
+ * Comeca em 0 e a primeira montagem poe 1, portanto um dono que inicialize o
+ * seu "fechei na geracao 0" fica correctamente fechado ate haver cartao.
+ */
+unsigned armazenamento_geracao(void);
 
 /*
  * DUAS COISAS QUE O FatFs AQUI NAO FAZ, para quem vier ler ficheiros deste

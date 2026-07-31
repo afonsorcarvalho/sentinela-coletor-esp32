@@ -27,6 +27,7 @@ static const char *TAG = "sd";
 
 static sdmmc_card_t *cartao;
 static int montado;
+static unsigned geracao;
 
 /*
  * Trava do barramento, para quando houver mais do que uma tarefa a tocar no
@@ -205,11 +206,17 @@ int armazenamento_montar_sd(void) {
     }
 
     montado = 1;
+    /* Sobe a CADA montagem, e so aqui. E o que permite a quem abre ficheiros
+     * distinguir "o cartao que eu tinha" de "um cartao montado agora" sem
+     * guardar um flag que alguem tenha de vir limpar — ver o sd.h. */
+    geracao++;
     sdmmc_card_print_info(stdout, cartao);
     return 0;
 }
 
 int armazenamento_montado(void) { return montado; }
+
+unsigned armazenamento_geracao(void) { return geracao; }
 
 int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb) {
     if (!montado) return -1;

@@ -21,9 +21,14 @@
  *
  * As credenciais sao copiadas; o chamador nao precisa de as manter vivas.
  *
- * Devolve 0 se a tarefa arrancou, -1 se as credenciais nao servem (senha vazia
- * NAO arranca nada: um FTP sem senha por cima do cartao da prova e pior do que
- * nao haver FTP) e -2 se o socket de escuta nao subiu.
+ * Devolve 0 so quando o servidor esta MESMO de pe — socket a escutar na porta e
+ * tarefa criada. -1 se as credenciais nao servem (senha vazia NAO arranca nada:
+ * um FTP sem senha por cima do cartao da prova e pior do que nao haver FTP), -2
+ * se nao subiu (sem mutex, porta ocupada, ou sem memoria para a tarefa).
+ *
+ * O socket abre-se AQUI e nao dentro da tarefa, precisamente para que a porta
+ * ocupada chegue a quem chamou em vez de virar um log num contexto que ja
+ * ninguem observa.
  */
 int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha);
 

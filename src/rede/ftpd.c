@@ -44,15 +44,14 @@ static const char *TAG = "ftpd";
 #define INACTIVIDADE_S 60
 /* Depois do 227 o cliente liga-se em milissegundos; 20 s e ja generoso. */
 #define ESPERA_DADOS_S 20
-/* Ritmo do accept em vazio. Nao e por causa das ligacoes — e o unico sitio onde
- * o s_fechado se pode limpar em seguranca (ver "estado partilhado"). Tem de ser
- * bem mais curto do que os 5 s da sonda do sd.c, que e o tempo minimo que o
- * cartao passa desmontado, senao a reinsercao podia passar-nos ao lado. */
-#define TICK_ACCEPT_S 1
 
 static char s_user[33];
 static char s_senha[65];
-static uint16_t s_porta;
+/* Um so socket de escuta em todo o modulo, aberto no ftpd_iniciar e nunca
+ * fechado. Estatico e nao passado de funcao em funcao porque e mesmo um
+ * singleton, e quem precisa dele (o drenar das segundas ligacoes) esta no fundo
+ * dos lacos de transferencia. */
+static int s_escuta = -1;
 
 /* ---------------------------------------------------------------------------
  * Estado partilhado com o gancho de desmontagem — o contrato do sd.h
@@ -61,39 +60,43 @@ static uint16_t s_porta;
  * (transaccao_com_cs) e o FatFs do IDF e reentrante, portanto ler enquanto a
  * coleta escreve nao precisa de trava nenhuma.
  *
- * O s_fechado e a peca que carrega o peso. O armazenamento_montado() e uma
- * FOTOGRAFIA: entre o 1 que devolve e o fopen da linha seguinte o cartao pode
- * ja ter sido desmontado. Por isso:
+ * O armazenamento_montado() e uma FOTOGRAFIA: entre o 1 que devolve e o fopen
+ * da linha seguinte o cartao pode ja ter sido desmontado. Por isso:
  *
- *   - o gancho poe s_fechado = 1 e larga o que estiver aberto, SOB ESTA TRAVA;
- *   - toda a ABERTURA (fopen, opendir) corre SOB ESTA MESMA TRAVA e recusa se
- *     s_fechado estiver posto.
+ *   - o gancho larga o que estiver aberto e guarda a GERACAO em que fechou,
+ *     SOB ESTA TRAVA;
+ *   - toda a ABERTURA (fopen, opendir, stat) corre SOB ESTA MESMA TRAVA e
+ *     recusa enquanto a geracao for a mesma em que se fechou.
  *
  * Isso fecha a janela dos dois lados: ou o gancho chega primeiro e a abertura
  * seguinte falha, ou a abertura chega primeiro e o gancho espera por ela — e
  * espera e o que se quer, porque desmontar por cima de um descritor aberto e
  * que nao pode.
  *
- * Quem limpa o s_fechado e o tique do accept, e SO depois de ver o
- * armazenamento_montado() a ZERO. Esse zero e o instante em que o unmount ja se
- * consumou (o sd.c escreve montado = 0 depois do esp_vfs_fat_sdcard_unmount);
- * limpar o flag mal o cartao volte, sem ter visto o zero, reabria exactamente a
- * janela que ele existe para fechar. Enquanto uma sessao decorre o tique nao
- * corre: um cartao que sai e volta a meio de uma sessao da 550/426 ate a sessao
- * acabar, o que e a resposta certa — quem esta a puxar prova de um cartao que
- * saltou tem de saber que saltou.
+ * A geracao (sd.h) em vez de um booleano porque um booleano precisa de alguem
+ * que o venha limpar, e nao ha instante seguro para isso. A primeira versao
+ * disto limpava-o num tique do accept ao ver o cartao desmontado — e o tique
+ * NAO CORRE durante uma sessao. Bastava o cartao saltar e voltar enquanto o Hub
+ * puxava para o modulo ficar a responder 550 a tudo ate ao reboot, com prova a
+ * bordo que ninguem conseguia levar. Com a geracao nao ha nada para limpar: a
+ * remontagem incrementa-a e reabre isto sozinha.
  * ------------------------------------------------------------------------ */
 static SemaphoreHandle_t s_trava;
 static FILE *s_f;   /* ficheiro em transferencia */
 static DIR *s_dir;  /* directorio em listagem */
-static int s_fechado;
+static unsigned s_ger_fechada; /* 0 = fechado ate haver primeira montagem */
 
 static void trancar(void) { xSemaphoreTake(s_trava, portMAX_DELAY); }
 static void destrancar(void) { xSemaphoreGive(s_trava); }
 
+/* So com a trava na mao. */
+static int aberto_ao_negocio(void) {
+    return armazenamento_geracao() != s_ger_fechada && armazenamento_montado();
+}
+
 static void ao_desmontar(void) {
     trancar();
-    s_fechado = 1;
+    s_ger_fechada = armazenamento_geracao();
     if (s_f) {
         ESP_LOGW(TAG, "cartao removido a meio de uma transferencia");
         fclose(s_f);
@@ -129,9 +132,9 @@ static char s_linha_lst[FTP_CAMINHO_MAX + 320];
 static long abrir_leitura(const char *caminho) {
     long tam = -1;
     trancar();
-    /* O montado() e so o atalho barato para o caso comum "nao ha cartao"; quem
-     * carrega o peso e o s_fechado, e e por isso que o fopen fica aqui dentro. */
-    if (!s_fechado && armazenamento_montado()) {
+    /* O fopen fica DENTRO da trava: e isso que impede o gancho de correr entre
+     * a guarda e a abertura. */
+    if (aberto_ao_negocio()) {
         s_f = fopen(caminho, "rb");
         if (s_f) {
             if (fseek(s_f, 0, SEEK_END) == 0 && (tam = ftell(s_f)) >= 0 &&
@@ -158,11 +161,12 @@ static void fechar_leitura(void) {
 }
 
 /* Le um bloco. Devolve os bytes lidos, ou -1 se o cartao saiu — o gancho ja
- * fechou o descritor e pos o s_fechado, portanto basta ver o s_f a NULL. */
+ * fechou o descritor e avancou a geracao fechada, portanto qualquer das duas
+ * guardas apanha. */
 static int ler_bloco(size_t quanto) {
     int n = -1;
     trancar();
-    if (s_f && !s_fechado) n = (int)fread(s_bloco, 1, quanto, s_f);
+    if (s_f && aberto_ao_negocio()) n = (int)fread(s_bloco, 1, quanto, s_f);
     destrancar();
     return n;
 }
@@ -170,7 +174,7 @@ static int ler_bloco(size_t quanto) {
 static int abrir_directorio(const char *caminho) {
     int ok = 0;
     trancar();
-    if (!s_fechado && armazenamento_montado()) {
+    if (aberto_ao_negocio()) {
         s_dir = opendir(caminho);
         ok = s_dir != NULL;
     }
@@ -256,12 +260,75 @@ static void comando_pasv(int ctrl, int *dados) {
               (unsigned)(p >> 8), (unsigned)(p & 0xffu));
 }
 
-/* Aceita a ligacao de dados e larga o socket de escuta: um PASV serve uma
- * transferencia, e o cliente manda outro antes da seguinte. */
-static int aceitar_dados(int *dados) {
+static void recusar_extra(void) {
+    int c = accept(s_escuta, NULL, NULL);
+    if (c < 0) return;
+    /* Nao enfileira: uma sessao de cada vez, e quem chega a mais leva a resposta
+     * na hora em vez de esperar atras de um cliente que pode estar morto. Nao ha
+     * flag de "sessao activa" — estarmos numa sessao ja e o flag. */
+    ESP_LOGW(TAG, "segunda ligacao recusada: uma sessao de cada vez");
+    responder(c, "421 Too many connections\r\n");
+    close(c);
+}
+
+/* Drena, SEM bloquear, uma segunda ligacao chegada a meio de uma transferencia.
+ * Sem isto o "nao enfileira" so valia entre comandos: durante um RETR ninguem
+ * olha para o socket de escuta, e o segundo cliente ficava no backlog do lwip
+ * para ser promovido a sessao quando esta acabasse. */
+static void drenar_extra(void) {
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET(s_escuta, &r);
+    struct timeval zero = {0, 0};
+    if (select(s_escuta + 1, &r, NULL, NULL, &zero) > 0) recusar_extra();
+}
+
+/*
+ * Aceita a ligacao de dados e larga o socket de escuta do PASV: um PASV serve
+ * uma transferencia, e o cliente manda outro antes da seguinte.
+ *
+ * Duas coisas acontecem enquanto se espera: continua-se a recusar segundas
+ * ligacoes (a espera pode ir ate ESPERA_DADOS_S), e confirma-se que quem se
+ * ligou aos dados e o MESMO par do socket de controlo. Sem essa confirmacao,
+ * qualquer um na LAN que apanhe a porta efemera dentro da janela recebe a
+ * listagem — ou o ficheiro — destinados ao Hub autenticado. E a exposicao
+ * classica do FTP passivo, e aqui o que sai pela porta e prova regulatoria.
+ */
+static int aceitar_dados(int ctrl, int *dados) {
     if (*dados < 0) return -1;
-    tempo_limite(*dados, ESPERA_DADOS_S);
-    int c = accept(*dados, NULL, NULL);
+
+    struct sockaddr_in par_ctrl;
+    socklen_t lc = sizeof par_ctrl;
+    if (getpeername(ctrl, (struct sockaddr *)&par_ctrl, &lc) != 0) {
+        close(*dados);
+        *dados = -1;
+        return -1;
+    }
+
+    int c = -1;
+    for (;;) {
+        fd_set r;
+        FD_ZERO(&r);
+        FD_SET(*dados, &r);
+        FD_SET(s_escuta, &r);
+        struct timeval tv = {.tv_sec = ESPERA_DADOS_S, .tv_usec = 0};
+        int maior = (*dados > s_escuta ? *dados : s_escuta) + 1;
+        int pronto = select(maior, &r, NULL, NULL, &tv);
+        if (pronto <= 0) break; /* o cliente nao veio buscar os dados */
+        if (FD_ISSET(s_escuta, &r)) recusar_extra();
+        if (!FD_ISSET(*dados, &r)) continue;
+
+        struct sockaddr_in par;
+        socklen_t lp = sizeof par;
+        c = accept(*dados, (struct sockaddr *)&par, &lp);
+        if (c < 0) break;
+        if (par.sin_addr.s_addr == par_ctrl.sin_addr.s_addr) break;
+        ESP_LOGW(TAG, "ligacao de dados de outro endereco: recusada");
+        close(c);
+        c = -1;
+        /* Nao se desiste: o Hub legitimo pode ainda estar a caminho. */
+    }
+
     close(*dados);
     *dados = -1;
     if (c >= 0) tempo_limite(c, INACTIVIDADE_S);
@@ -288,22 +355,22 @@ static size_t coube(int escrito) {
                                                 : sizeof s_linha_lst - 1;
 }
 
-static size_t formatar_entrada(const char *dir, const struct dirent *e, int so_nome) {
+/* Recebe o nome JA COPIADO, e nao o struct dirent: ver o laco do comando_listar. */
+static size_t formatar_entrada(const char *dir, const char *nome, int ehdir, int so_nome) {
     int escrito;
     if (so_nome) {
-        escrito = snprintf(s_linha_lst, sizeof s_linha_lst, "%s\r\n", e->d_name);
+        escrito = snprintf(s_linha_lst, sizeof s_linha_lst, "%s\r\n", nome);
         return coube(escrito);
     }
-    int ehdir = (e->d_type == DT_DIR);
     unsigned long tam = 0;
     char data[16] = "Jan 01 00:00";
 
     struct stat st;
-    int n = snprintf(s_caminho, sizeof s_caminho, "%s/%s", dir, e->d_name);
+    int n = snprintf(s_caminho, sizeof s_caminho, "%s/%s", dir, nome);
     int tem = 0;
     if (n > 0 && (size_t)n < sizeof s_caminho) {
         trancar();
-        tem = !s_fechado && s_dir && stat(s_caminho, &st) == 0;
+        tem = s_dir && aberto_ao_negocio() && stat(s_caminho, &st) == 0;
         destrancar();
     }
     if (tem) {
@@ -318,7 +385,7 @@ static size_t formatar_entrada(const char *dir, const struct dirent *e, int so_n
 
     escrito = snprintf(s_linha_lst, sizeof s_linha_lst,
                        "%crw-r--r-- 1 ftp ftp %10lu %s %s\r\n",
-                       ehdir ? 'd' : '-', tam, data, e->d_name);
+                       ehdir ? 'd' : '-', tam, data, nome);
     return coube(escrito);
 }
 
@@ -334,7 +401,7 @@ static void comando_listar(int ctrl, int *dados, const char *caminho, int so_nom
         return;
     }
     responder(ctrl, "150 Here comes the directory listing\r\n");
-    int c = aceitar_dados(dados);
+    int c = aceitar_dados(ctrl, dados);
     if (c < 0) {
         fechar_directorio();
         responder(ctrl, "425 Cannot open data connection\r\n");
@@ -344,16 +411,29 @@ static void comando_listar(int ctrl, int *dados, const char *caminho, int so_nom
     int erro = 0;
     for (;;) {
         /* readdir sob a trava, send fora dela: o gancho de desmontagem espera no
-         * maximo por uma entrada, e nao por um cliente lento a receber. */
-        struct dirent *e;
+         * maximo por uma entrada, e nao por um cliente lento a receber.
+         *
+         * O nome e o tipo COPIAM-SE aqui dentro. O struct dirent nao e nosso —
+         * o vfs FatFs guarda-o dentro do proprio objecto DIR e o closedir do
+         * gancho liberta-o. Le-lo depois de largar a trava era ler memoria que
+         * pode ter sido devolvida entretanto. */
+        char nome[256];
+        int ehdir = 0, vivo, tem;
         trancar();
-        e = s_dir ? readdir(s_dir) : NULL;
-        int vivo = s_dir != NULL && !s_fechado;
+        struct dirent *e = s_dir ? readdir(s_dir) : NULL;
+        vivo = s_dir != NULL && aberto_ao_negocio();
+        tem = e != NULL;
+        if (tem) {
+            snprintf(nome, sizeof nome, "%s", e->d_name);
+            ehdir = (e->d_type == DT_DIR);
+        }
         destrancar();
         if (!vivo) { erro = 1; break; }
-        if (!e) break;
-        size_t bytes = formatar_entrada(caminho, e, so_nome);
+        if (!tem) break;
+        size_t bytes = formatar_entrada(caminho, nome, ehdir, so_nome);
         if (bytes && enviar_tudo(c, s_linha_lst, bytes) != 0) { erro = 1; break; }
+        /* Uma segunda ligacao nao espera pelo fim da listagem. */
+        drenar_extra();
     }
     close(c);
     fechar_directorio();
@@ -376,7 +456,7 @@ static void comando_retr(int ctrl, int *dados, const char *caminho) {
         return;
     }
     responder(ctrl, "150 Opening data connection (%ld bytes)\r\n", tam);
-    int c = aceitar_dados(dados);
+    int c = aceitar_dados(ctrl, dados);
     if (c < 0) {
         fechar_leitura();
         responder(ctrl, "425 Cannot open data connection\r\n");
@@ -395,6 +475,8 @@ static void comando_retr(int ctrl, int *dados, const char *caminho) {
          * A 1000 Hz sao 4 KB/ms de tecto teorico — muito acima do que o SD por
          * SPI atras de um expansor I2C entrega, portanto nao custa debito. */
         vTaskDelay(1);
+        /* Um download grande nao pode deixar o proximo cliente pendurado. */
+        drenar_extra();
     }
     close(c);
     fechar_leitura();
@@ -411,8 +493,7 @@ static void comando_cwd(int ctrl, ftp_sessao_t *s, const char *anterior) {
     struct stat st;
     int existe;
     trancar();
-    existe = !s_fechado && armazenamento_montado() && stat(s->pendente, &st) == 0 &&
-             S_ISDIR(st.st_mode);
+    existe = aberto_ao_negocio() && stat(s->pendente, &st) == 0 && S_ISDIR(st.st_mode);
     destrancar();
     if (existe) {
         responder(ctrl, "250 Directory changed\r\n");
@@ -446,17 +527,6 @@ static int e_nlst(const char *linha) {
         if (c != v[i]) return 0;
     }
     return linha[4] == '\0' || linha[4] == ' ';
-}
-
-static void recusar_extra(int ls) {
-    int c = accept(ls, NULL, NULL);
-    if (c < 0) return;
-    /* Nao enfileira: uma sessao de cada vez, e quem chega a mais leva a resposta
-     * na hora em vez de esperar atras de um cliente que pode estar morto. Nao ha
-     * flag de "sessao activa" — estarmos dentro desta funcao ja e o flag. */
-    ESP_LOGW(TAG, "segunda ligacao recusada: uma sessao de cada vez");
-    responder(c, "421 Too many connections\r\n");
-    close(c);
 }
 
 /* Trata uma linha ja sem CRLF. Devolve 0 para continuar, -1 para fechar. */
@@ -500,7 +570,7 @@ static int tratar(ftp_sessao_t *s, const char *linha, int ctrl, int *dados) {
     return 0;
 }
 
-static void sessao(int ctrl, int ls) {
+static void sessao(int ctrl) {
     ftp_sessao_t s;
     ftp_sessao_iniciar(&s);
     tempo_limite(ctrl, INACTIVIDADE_S);
@@ -520,16 +590,16 @@ static void sessao(int ctrl, int ls) {
         fd_set r;
         FD_ZERO(&r);
         FD_SET(ctrl, &r);
-        FD_SET(ls, &r);
+        FD_SET(s_escuta, &r);
         struct timeval tv = {.tv_sec = INACTIVIDADE_S, .tv_usec = 0};
-        int maior = (ctrl > ls ? ctrl : ls) + 1;
+        int maior = (ctrl > s_escuta ? ctrl : s_escuta) + 1;
         int pronto = select(maior, &r, NULL, NULL, &tv);
         if (pronto < 0) break;
         if (pronto == 0) {
             ESP_LOGW(TAG, "sessao sem actividade ha %d s: fechada", INACTIVIDADE_S);
             break;
         }
-        if (FD_ISSET(ls, &r)) recusar_extra(ls);
+        if (FD_ISSET(s_escuta, &r)) recusar_extra();
         if (!FD_ISSET(ctrl, &r)) continue;
 
         int lidos = recv(ctrl, buf + usado, sizeof buf - 1 - usado, 0);
@@ -578,43 +648,32 @@ static void sessao(int ctrl, int ls) {
 
 static void tarefa_ftpd(void *arg) {
     (void)arg;
+    for (;;) {
+        int c = accept(s_escuta, NULL, NULL);
+        if (c < 0) continue;
+        sessao(c);
+    }
+}
 
+/* Abre o socket de escuta. Fica no ftpd_iniciar e nao na tarefa para que uma
+ * porta ocupada seja um erro DEVOLVIDO a quem mandou o servidor subir, e nao um
+ * ESP_LOGE que passa a correr num contexto que ja ninguem observa. */
+static int abrir_escuta(uint16_t porta) {
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     if (ls < 0) {
-        ESP_LOGE(TAG, "sem socket: servidor nao sobe");
-        vTaskDelete(NULL);
-        return;
+        ESP_LOGE(TAG, "sem socket para escutar");
+        return -1;
     }
     int um = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &um, sizeof um);
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(s_porta)};
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(porta)};
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 1) != 0) {
-        ESP_LOGE(TAG, "porta %u ocupada ou indisponivel", (unsigned)s_porta);
+        ESP_LOGE(TAG, "porta %u ocupada ou indisponivel", (unsigned)porta);
         close(ls);
-        vTaskDelete(NULL);
-        return;
+        return -1;
     }
-    /* O accept desiste de segundo a segundo para o tique correr. */
-    struct timeval tv = {.tv_sec = TICK_ACCEPT_S, .tv_usec = 0};
-    setsockopt(ls, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-
-    ESP_LOGI(TAG, "a escutar na porta %u (somente leitura, utilizador \"%s\")",
-             (unsigned)s_porta, s_user);
-
-    for (;;) {
-        /* Ver "estado partilhado": o zero do montado() e a prova de que o
-         * unmount se consumou, e so depois dele e seguro voltar a abrir. */
-        if (s_fechado && !armazenamento_montado()) {
-            trancar();
-            s_fechado = 0;
-            destrancar();
-            ESP_LOGI(TAG, "cartao desmontado; volta a servir quando ele voltar");
-        }
-        int c = accept(ls, NULL, NULL);
-        if (c < 0) continue; /* tempo esgotado: so o tique */
-        sessao(c, ls);
-    }
+    return ls;
 }
 
 int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha) {
@@ -628,10 +687,12 @@ int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha) {
     }
     snprintf(s_user, sizeof s_user, "%s", usuario);
     snprintf(s_senha, sizeof s_senha, "%s", senha);
-    s_porta = porta;
 
     s_trava = xSemaphoreCreateMutex();
     if (!s_trava) return -2;
+
+    s_escuta = abrir_escuta(porta);
+    if (s_escuta < 0) return -2;
 
     /* ANTES do xTaskCreate, e nao a entrada da tarefa: a lista de ganchos do
      * sd.c nao tem trava nenhuma e quem a percorre corre noutra tarefa. Mesma
@@ -644,6 +705,13 @@ int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha) {
      *
      * Prioridade 2: abaixo da coleta (3). Servir ficheiros nunca pode atrasar
      * quem produz a prova. */
-    xTaskCreate(tarefa_ftpd, "ftpd", 8192, NULL, 2, NULL);
+    if (xTaskCreate(tarefa_ftpd, "ftpd", 8192, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "sem memoria para a tarefa: servidor NAO arranca");
+        close(s_escuta);
+        s_escuta = -1;
+        return -2;
+    }
+    ESP_LOGI(TAG, "a escutar na porta %u (somente leitura, utilizador \"%s\")",
+             (unsigned)porta, s_user);
     return 0;
 }

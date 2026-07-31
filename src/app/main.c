@@ -107,7 +107,13 @@ void app_main(void) {
          * deste ramo. Senha vazia no NVS: o ftpd_iniciar recusa e di-lo no log. */
         char ftp_user[33], ftp_senha[65];
         ftp_credenciais(ftp_user, sizeof ftp_user, ftp_senha, sizeof ftp_senha);
-        ftpd_iniciar(21, ftp_user, ftp_senha);
+        if (ftpd_iniciar(21, ftp_user, ftp_senha) != 0) {
+            /* Nao e fatal — o coletor mede e assina na mesma, so nao entrega. O
+             * que nao pode e passar despercebido: sem isto o Hub ficava a
+             * receber recusas de ligacao sem nada do lado de ca a dize-lo. */
+            ESP_LOGW(TAG, "servidor FTP em baixo: o Hub nao vai conseguir puxar "
+                          "o arquivo deste coletor");
+        }
     }
 
     /* Estado inicial do aviso, antes de a primeira sonda correr: sem isto o
