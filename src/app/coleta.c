@@ -36,10 +36,11 @@
  *     coletor nesse estado alarmaria sem parar e sem significado. E um ficheiro
  *     selado em nome de ninguem e pior do que ficheiro nenhum.
  *
- *  5. TUDO O QUE ESCREVE VIVE NESTA TAREFA. A sonda do cartao
- *     (armazenamento_reavaliar) e o arquivo partilham o SPI e o expansor I2C que
- *     comanda o CS, e nada os serializa a nao ser estarem aqui. Nao criar uma
- *     tarefa de escrita.
+ *  5. TUDO O QUE ESCREVE VIVE NESTA TAREFA. Ja nao e pelo barramento: o sd.c
+ *     passou a serializar o SPI e o expansor do CS, e e por isso que um LEITOR
+ *     noutra tarefa (o servidor de ficheiros) e seguro. E pela cadeia de hash e
+ *     pelos descritores do arquivo, que nao tem trava nenhuma. Nao criar uma
+ *     segunda tarefa de ESCRITA.
  */
 #include <stdio.h>
 #include <string.h>

@@ -39,9 +39,12 @@ int armazenamento_montado(void);
  * Pode correr em paralelo com quem le ou escreve ficheiros — uma trava interna
  * serializa o barramento comando a comando (o CS mora num expansor I2C e nao no
  * SPI, ver o sd.c) — mas com um limite: se ESTA chamada desmontar, quem tiver
- * ficheiros abertos perde-os debaixo dos pes. Por isso os ganchos abaixo. E
- * continua a querer ser rara: sem cartao segura o barramento durante a escada
- * de frequencias inteira, e quem quiser escrever nesse intervalo espera.
+ * ficheiros abertos perde-os debaixo dos pes. Por isso os ganchos abaixo.
+ *
+ * A escada de frequencias nao prende as outras tarefas: a trava larga entre
+ * comandos, incluindo por cima do vTaskDelay de cada degrau, e com o cartao
+ * fora quem tentar escrever leva -1 na hora em vez de esperar. A centena de
+ * milissegundos e tempo desta tarefa, nao das outras.
  */
 int armazenamento_reavaliar(void);
 

@@ -49,8 +49,11 @@ static int montado;
  * portanto quem le um ficheiro ja segura o volume e so depois pede esta. Se
  * alguem aqui tomasse esta primeiro e chamasse fopen/fclose a seguir — o corpo
  * inteiro do reavaliar, por exemplo, que fecha ficheiros nos ganchos — as duas
- * ordens cruzavam-se e as duas tarefas ficavam presas uma na outra, para sempre
- * e sem log. E folha; que assim continue.
+ * ordens cruzavam-se. Nao ficava preso para sempre, e o que acontece de verdade
+ * e pior de diagnosticar: o lado do FatFs desiste ao fim do FF_FS_TIMEOUT
+ * (CONFIG_FATFS_TIMEOUT_MS = 10 s) e devolve FR_TIMEOUT, enquanto este lado
+ * espera com portMAX_DELAY. Da uma paragem de 10 s e uma linha do arquivo do
+ * dia perdida em cada colisao. E folha; que assim continue.
  *
  * Recursiva porque uma transaccao pode aninhar noutra pelo caminho do IDF, e
  * porque custa o mesmo.
@@ -248,10 +251,26 @@ int armazenamento_reavaliar(void) {
      * (os ganchos) e desmonta, ou seja chama o FatFs, e travar por cima disso
      * inverte a ordem contra quem esta a ler — ver ORDEM DAS TRAVAS no topo. Os
      * comandos SD que isto emite, o CMD13 e a escada de montagem, vao todos
-     * parar ao transaccao_com_cs, portanto ja saem serializados um a um. O que
-     * fica por travar e a JANELA: outra tarefa pode entrar num ficheiro entre a
-     * sonda e o desmontar. Nao e a trava que resolve isso — sao os ganchos, que
-     * correm antes do unmount para os donos largarem o que tiverem aberto. */
+     * parar ao transaccao_com_cs, portanto saem serializados UM A UM.
+     *
+     * Um a um, note-se, e nao em sequencia: a trava e por comando e ha um par
+     * que devia ser indivisivel e nao fica. O sdmmc_send_app_cmd
+     * (sdmmc_cmd.c:40) manda o CMD55 e a ACMD como duas transaccoes, e o estado
+     * que liga uma a outra e um global do driver — s_app_cmd,
+     * sdspi_transaction.c:19, escrito em :179 e lido em :121-146 para escolher o
+     * formato da resposta. Um comando estranho a cair no meio estraga a
+     * descodificacao das duas. Alcancavel em regime, nao so na montagem: o
+     * sdmmc_write_sectors_dma pede a ACMD22 no caminho de ERRO da escrita
+     * multi-bloco (sdmmc_cmd.c:433), ou seja precisamente quando o cartao ja se
+     * esta a portar mal. As ACMDs da inicializacao escapam por outra razao, e
+     * nao pela trava: com montado == 0 mais ninguem entra. Nao se fecha daqui —
+     * a chamada e interna ao IDF, e agarra-la por fora obrigava a travar por
+     * cima do FatFs, que e a ordem proibida.
+     *
+     * O que fica por travar e a JANELA: outra tarefa pode entrar num ficheiro
+     * entre a sonda e o desmontar. Nao e a trava que resolve isso — sao os
+     * ganchos, que correm antes do unmount para os donos largarem o que tiverem
+     * aberto. */
     if (montado) {
         if (sdmmc_get_status(cartao) != ESP_OK) {
             ESP_LOGW(TAG, "cartao deixou de responder — desmontado");
