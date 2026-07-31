@@ -116,28 +116,42 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   `config_t` na pilha dela seriam 5 kB que nao controlamos. Se algum dia houver
   um segundo chamador noutra tarefa, esse `static` precisa de trava.
 
-- [ ] **A metade NVS/MQTT do agente NUNCA CORREU — e ha um caso que o host nao
-  consegue ver.** O parse, a validacao, a regra de versao e o fallback tem 55
-  testes de host e 43 mutacoes; o `config_salvar_nvs`, o `config_carregar_nvs`,
-  o `ao_config` e a guarda de fragmentacao do `mqtt_cliente.c` tem **zero** —
-  estao atras de `#ifdef ESP_PLATFORM` (ou dependem do esp-mqtt) e nao ha teste
-  de alvo. Provado: compilam e estao no ELF. Por provar, **receita de bancada**:
-  1. **Um payload de 16 canais (~5,6 kB) publicado retido, e a ver aplicar.**
-     E o caso que so a placa ve. O buffer de entrada foi subido para
-     `CONFIG_JSON_MAX + 512` exactamente por causa disto; se estiver errado, o
-     log diz `config partida em pedacos (N de M, offset X): DESCARTADA` — que e
-     a guarda a funcionar. **Antes da correccao o sintoma era MUDO:** dois
-     `config recusada` e o coletor na config velha para sempre. Uma config de
-     1-2 canais cabe num pedaco e funciona lindamente, portanto testar com duas
-     nao prova nada.
-  2. Reiniciar e confirmar que a v aplicada volta do NVS igual (log
-     `config vN do NVS`), e que o status retido leva a versao certa.
-  3. Publicar uma versao MENOR e confirmar `config ignorada`.
-  4. Publicar 200 bytes de `[` e confirmar que o coletor **recusa e continua
-     vivo** — sem a guarda de profundidade isto era reinicio em ciclo, porque a
-     mensagem e retida e o broker reentrega-a a cada reconexao.
-  Do lado do broker com o `tools/mqtt_espia.py`, que foi como a T10 se validou —
-  nao do lado do coletor.
+- [x] ~~**A metade NVS/MQTT do agente NUNCA CORREU**~~ — **corrida na bancada
+  2026-07-30**, contra o Mosquitto do hub e do lado do broker, nao do coletor.
+  Placa `COL-ESP32-02` (COM9, a que esta sem N4). Os quatro passos da receita
+  passaram, e mais um que nao estava previsto:
+  0. **Os 8 kB de heap do buffer de entrada sao alocados sem problema.** Era o
+     risco novo que a subida de `buffer.size` trazia — se falhasse, o cliente
+     MQTT nao arrancava. Nao falha: a placa liga e publica telemetria.
+  1. **16 canais, 5655 bytes, seis fragmentos: `config_version_aplicada` foi de
+     0 a 7.** E o caso que so a placa ve, e o que estava mudo antes da
+     correccao. Log: `config v7 aplicada: HUB-0001A2F3/COL-ESP32-02, 16 canais`.
+  2. **NVS confere:** `config v7 gravada (5655 bytes)`; depois **apagou-se o
+     retido do broker** e reiniciou-se por `esptool --after hard-reset`. A placa
+     voltou com `uptime_s: 106` e `config_version_aplicada: 7` sem ninguem lha
+     dizer.
+  3. **Versao 6 ignorada**, fica em 7, sem reinicio (uptime 317 -> 423 s).
+  4. **A bomba de aninhamento nao faz nada:** 200 niveis publicados, uptime
+     423 -> 528 s, versao intacta. Publicada NAO retida de proposito — se a
+     guarda falhasse era um reinicio em vez de um ciclo permanente.
+  Observado de passagem, e confirma o caminho percorrido: o status logo a
+  seguir a aplicar leva `sd_livre_kb: 0`, porque o `ao_config` passa zero para
+  nao ler o cartao na tarefa do MQTT; o batimento seguinte, vindo da coleta,
+  traz o valor real.
+
+  **Continua sem teste automatico.** O que ha e este registo. Uma regressao
+  aqui volta a ser muda — se o `mqtt_cliente.c` ou o `config_agente.c` mexerem
+  no buffer, na guarda de fragmentacao ou no NVS, repetir a receita.
+
+- [ ] **A bancada tem DUAS placas, e o TODO falava de uma.** `COL-ESP32-01` em
+  COM3 (com o N4AIB16 ligado) e `COL-ESP32-02` em COM9 (sem N4). O N4 tem de
+  sair para gravar — partilha o GPIO43/44 com a UART0 do bootloader da ROM —
+  portanto grava-se na COM9 e le-se barramento real na COM3. Distinguem-se pelo
+  `sd_livre_kb` do status retido, que difere entre os dois cartoes.
+  **Abrir a porta serie reinicia a placa** mesmo com DTR/RTS desligados no
+  .NET (armadilha 13): para reiniciar de proposito usar
+  `esptool --chip esp32s3 --port COM9 --after hard-reset chip-id`; para NAO
+  reiniciar, olhar pelo broker.
 
 - [ ] **A tela de configuracao continua sem broker/porta/`coletor_id`/FTP.**
   Fora do escopo da T11, que trata da config que desce do Odoo; o que o painel
