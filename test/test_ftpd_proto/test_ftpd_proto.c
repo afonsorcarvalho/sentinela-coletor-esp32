@@ -1,0 +1,471 @@
+/*
+ * Protocolo FTP — a fronteira de confianca, no host.
+ *
+ * Uma linha de texto que veio da rede vira um caminho no cartao. E o unico
+ * sitio do servidor onde isso acontece, e por isso e o unico que precisa de
+ * testes: o resto do ftpd.c e sockets. Tres coisas se provam aqui:
+ *
+ *  1. Que nada acontece antes de autenticar. Nao basta testar o caso bom do
+ *     USER/PASS — cada comando que toca no cartao tem o seu proprio caso a
+ *     provar que responde 530 com a sessao por autenticar.
+ *
+ *  2. Que os SETE comandos de escrita respondem 550 mesmo AUTENTICADO. E o
+ *     teste que falha no dia em que alguem acrescentar o STOR "so para
+ *     testar". Read-only nao e uma omissao, e o D3: um Hub comprometido nao
+ *     pode corromper prova ja assinada.
+ *
+ *  3. Que nenhum argumento sai da raiz. A chave privada nao esta la (vive no
+ *     NVS, assinador.c:51), portanto um `..` que passe nao a entrega — mas da
+ *     o cartao inteiro, que e onde esta a prova assinada de todos os dias.
+ */
+#include <string.h>
+#include <unity.h>
+
+#include "rede/ftpd_proto.h"
+
+#define RAIZ "/sdcard"
+#define UTILIZADOR "coletor"
+#define SENHA "s3nh4-boa"
+
+static ftp_sessao_t s;
+static char r[128];
+
+void setUp(void) {
+    ftp_sessao_iniciar(&s);
+    memset(r, 0, sizeof r);
+}
+
+void tearDown(void) {}
+
+static int cmd(const char *linha) {
+    return ftp_processar(&s, linha, RAIZ, UTILIZADOR, SENHA, r, sizeof r);
+}
+
+/* Poe a sessao autenticada sem depender do que os testes de login provam. */
+static void autenticar(void) {
+    cmd("USER " UTILIZADOR);
+    cmd("PASS " SENHA);
+    TEST_ASSERT_EQUAL_INT(FTP_AUTENTICADO, s.estado);
+}
+
+/* O codigo de resposta sao os tres primeiros bytes; o texto que vem a seguir
+ * nao e contrato nenhum (o RFC 959 deixa-o livre) e travar os testes nele so
+ * dava falsos vermelhos. Onde o texto E pedido pela task, compara-se inteiro. */
+static void assert_codigo(const char *esperado) {
+    TEST_ASSERT_EQUAL_STRING_LEN(esperado, r, 3);
+}
+
+/* --- login ---------------------------------------------------------------- */
+
+void test_user_e_pass_certos_autenticam(void) {
+    TEST_ASSERT_GREATER_THAN_INT(0, cmd("USER " UTILIZADOR));
+    assert_codigo("331");
+    TEST_ASSERT_GREATER_THAN_INT(0, cmd("PASS " SENHA));
+    assert_codigo("230");
+    TEST_ASSERT_EQUAL_INT(FTP_AUTENTICADO, s.estado);
+}
+
+void test_senha_errada_e_recusada(void) {
+    cmd("USER " UTILIZADOR);
+    cmd("PASS errada");
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+/* Uma senha que e prefixo da boa nao pode passar: e o erro classico de quem
+ * compara com strncmp do comprimento do que recebeu. */
+void test_senha_que_e_prefixo_da_boa_e_recusada(void) {
+    cmd("USER " UTILIZADOR);
+    cmd("PASS s3nh4");
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+void test_utilizador_errado_e_recusado_na_senha(void) {
+    cmd("USER intruso");
+    assert_codigo("331"); /* nao se diz quais os nomes que existem */
+    cmd("PASS " SENHA);
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+void test_pass_sem_user_e_recusado(void) {
+    cmd("PASS " SENHA);
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+/* Depois de falhar volta-se ao inicio: um PASS a seguir a um PASS falhado tem
+ * de exigir USER outra vez, senao a sessao ficava a aceitar tentativas. */
+void test_segunda_tentativa_de_senha_exige_user_de_novo(void) {
+    cmd("USER " UTILIZADOR);
+    cmd("PASS errada");
+    cmd("PASS " SENHA);
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+/*
+ * Coletor por provisionar: a credencial so chega pela tela ou pelo Odoo nas
+ * tasks seguintes, portanto ate la e "". Sem esta guarda um PASS vazio batia
+ * certo com a senha vazia e o cartao inteiro ficava aberto a rede local.
+ */
+void test_credencial_por_preencher_nao_autentica_ninguem(void) {
+    ftp_sessao_iniciar(&s);
+    ftp_processar(&s, "USER ", RAIZ, "", "", r, sizeof r);
+    ftp_processar(&s, "PASS ", RAIZ, "", "", r, sizeof r);
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+
+    ftp_sessao_iniciar(&s);
+    ftp_processar(&s, "USER", RAIZ, "", "", r, sizeof r);
+    ftp_processar(&s, "PASS", RAIZ, "", "", r, sizeof r);
+    assert_codigo("530");
+    TEST_ASSERT_EQUAL_INT(FTP_ANON, s.estado);
+}
+
+/* --- nada acontece antes de autenticar ------------------------------------ */
+
+void test_comandos_antes_de_autenticar_sao_recusados(void) {
+    const char *linhas[] = {"LIST", "NLST", "RETR x.txt", "SIZE x.txt",
+                            "PWD",  "CWD /", "PASV",      "SYST",
+                            "TYPE I"};
+    for (size_t i = 0; i < sizeof linhas / sizeof linhas[0]; i++) {
+        ftp_sessao_iniciar(&s);
+        cmd(linhas[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("530", r, 3, linhas[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(FTP_NENHUMA, s.accao, linhas[i]);
+    }
+}
+
+/* --- read-only (D3) ------------------------------------------------------- */
+
+void test_comandos_de_escrita_sao_recusados_mesmo_autenticado(void) {
+    const char *linhas[] = {"STOR x.txt",  "DELE x.txt", "RNFR x.txt",
+                            "RNTO y.txt",  "MKD sub",    "RMD sub",
+                            "APPE x.txt"};
+    for (size_t i = 0; i < sizeof linhas / sizeof linhas[0]; i++) {
+        ftp_sessao_iniciar(&s);
+        autenticar();
+        cmd(linhas[i]);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("550 Permission denied\r\n", r, linhas[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(FTP_NENHUMA, s.accao, linhas[i]);
+    }
+}
+
+/* --- comandos simples ----------------------------------------------------- */
+
+void test_port_nao_e_suportado(void) {
+    autenticar();
+    cmd("PORT 10,0,0,1,4,1");
+    assert_codigo("502");
+    TEST_ASSERT_EQUAL_INT(FTP_NENHUMA, s.accao);
+}
+
+void test_syst_responde_unix_l8(void) {
+    autenticar();
+    cmd("SYST");
+    TEST_ASSERT_EQUAL_STRING("215 UNIX Type: L8\r\n", r);
+}
+
+void test_type_i_e_aceite(void) {
+    autenticar();
+    cmd("TYPE I");
+    assert_codigo("200");
+}
+
+/* O ftplib.retrlines() (que e o que o hub/coletores_externos.py usa para o
+ * LIST) manda TYPE A antes de listar. Recusar aqui partia a listagem inteira. */
+void test_type_a_e_aceite(void) {
+    autenticar();
+    cmd("TYPE A");
+    assert_codigo("200");
+}
+
+void test_type_desconhecido_e_recusado(void) {
+    autenticar();
+    cmd("TYPE E");
+    assert_codigo("504");
+}
+
+void test_quit_fecha(void) {
+    autenticar();
+    cmd("QUIT");
+    assert_codigo("221");
+    TEST_ASSERT_EQUAL_INT(FTP_FECHAR, s.accao);
+}
+
+void test_comando_desconhecido(void) {
+    autenticar();
+    cmd("BANANAS");
+    assert_codigo("500");
+}
+
+/* Um verbo maior do que qualquer um dos que servimos nao pode transbordar o
+ * buffer do verbo — responde 500 como qualquer outro desconhecido. */
+void test_verbo_absurdamente_longo(void) {
+    autenticar();
+    cmd("ABCDEFGHIJKLMNOP argumento");
+    assert_codigo("500");
+}
+
+void test_comando_e_insensivel_a_maiusculas(void) {
+    autenticar();
+    cmd("syst");
+    TEST_ASSERT_EQUAL_STRING("215 UNIX Type: L8\r\n", r);
+}
+
+/* --- accoes que o chamador tem de completar ------------------------------- */
+
+/*
+ * O 227 do PASV leva IP e porta, o 150/226 do RETR so se sabe depois de abrir
+ * o ficheiro, e o 213 do SIZE leva o tamanho. Nada disso e conhecido aqui, e
+ * inventar meia resposta era pior: estes devolvem ZERO bytes e a `accao` diz
+ * ao ftpd.c o que fazer. So o 550 do caminho e que sai daqui — e o unico que
+ * este modulo sabe decidir sozinho.
+ */
+void test_pasv_deixa_a_resposta_ao_chamador(void) {
+    autenticar();
+    TEST_ASSERT_EQUAL_INT(0, cmd("PASV"));
+    TEST_ASSERT_EQUAL_INT(FTP_PASSIVO, s.accao);
+}
+
+void test_retr_resolve_o_caminho_e_pede_envio(void) {
+    autenticar();
+    TEST_ASSERT_EQUAL_INT(0, cmd("RETR arquivo.txt"));
+    TEST_ASSERT_EQUAL_INT(FTP_ENVIAR, s.accao);
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/arquivo.txt", s.pendente);
+}
+
+void test_size_pede_tamanho(void) {
+    autenticar();
+    TEST_ASSERT_EQUAL_INT(0, cmd("SIZE arquivo.txt"));
+    TEST_ASSERT_EQUAL_INT(FTP_TAMANHO, s.accao);
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/arquivo.txt", s.pendente);
+}
+
+void test_nlst_pede_listagem(void) {
+    autenticar();
+    TEST_ASSERT_EQUAL_INT(0, cmd("NLST"));
+    TEST_ASSERT_EQUAL_INT(FTP_LISTAR, s.accao);
+}
+
+void test_list_sem_argumento_lista_o_cwd(void) {
+    autenticar();
+    cmd("CWD /sub");
+    TEST_ASSERT_EQUAL_INT(0, cmd("LIST"));
+    TEST_ASSERT_EQUAL_INT(FTP_LISTAR, s.accao);
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/sub", s.pendente);
+}
+
+/* O verbo e insensivel a maiusculas, o ARGUMENTO nao: o FatFs guarda o nome
+ * como veio e "X.TXT" nao e o mesmo ficheiro que "x.txt". */
+void test_argumento_e_sensivel_a_maiusculas(void) {
+    autenticar();
+    cmd("retr X.TXT");
+    TEST_ASSERT_EQUAL_INT(FTP_ENVIAR, s.accao);
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/X.TXT", s.pendente);
+}
+
+void test_retr_para_fora_da_raiz_e_recusado(void) {
+    autenticar();
+    cmd("RETR ../../etc/passwd");
+    assert_codigo("550");
+    TEST_ASSERT_EQUAL_INT(FTP_NENHUMA, s.accao);
+}
+
+/* --- cwd e pwd ------------------------------------------------------------ */
+
+void test_pwd_comeca_na_raiz(void) {
+    autenticar();
+    cmd("PWD");
+    assert_codigo("257");
+    TEST_ASSERT_NOT_NULL(strstr(r, "\"/\""));
+}
+
+void test_cwd_valido_muda_o_cwd(void) {
+    autenticar();
+    cmd("CWD sub");
+    assert_codigo("250");
+    TEST_ASSERT_EQUAL_STRING("/sub", s.cwd);
+    cmd("PWD");
+    TEST_ASSERT_NOT_NULL(strstr(r, "\"/sub\""));
+}
+
+void test_cwd_para_fora_da_raiz_e_recusado_e_nao_mexe_no_cwd(void) {
+    autenticar();
+    cmd("CWD sub");
+    cmd("CWD ../..");
+    assert_codigo("550");
+    TEST_ASSERT_EQUAL_STRING("/sub", s.cwd);
+}
+
+/* --- resposta que nao cabe ------------------------------------------------ */
+
+/*
+ * Meia resposta e pior do que nenhuma: o cliente le "21" e fica a espera do
+ * resto para sempre, ou pior, casa o "5" com um erro que nao houve. -1 e o
+ * chamador fecha a ligacao. Mesma regra do mqtt_payload.
+ */
+void test_resposta_que_nao_cabe_e_um_erro_e_nao_trunca(void) {
+    autenticar();
+    char curto[8];
+    memset(curto, 'Z', sizeof curto);
+    TEST_ASSERT_EQUAL_INT(-1, ftp_processar(&s, "SYST", RAIZ, UTILIZADOR, SENHA,
+                                            curto, sizeof curto));
+    TEST_ASSERT_EQUAL_STRING("", curto);
+}
+
+/* --- ftp_resolver: o que tem de recusar ----------------------------------- */
+
+static int resolver(const char *cwd, const char *arg, char *saida, size_t max) {
+    return ftp_resolver(RAIZ, cwd, arg, saida, max);
+}
+
+void test_resolver_recusa_ponto_ponto(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "..", p, sizeof p));
+}
+
+void test_resolver_recusa_subida_a_mais(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "a/../..", p, sizeof p));
+}
+
+void test_resolver_recusa_ponto_ponto_absoluto(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "/..", p, sizeof p));
+}
+
+/* A barra invertida e recusada em bloco, nao interpretada. O FatFs aceita '\'
+ * como separador, portanto trata-la como um caracter qualquer de nome dava
+ * uma segunda gramatica de caminho que este resolvedor nao ve. */
+void test_resolver_recusa_barra_invertida(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "..\\", p, sizeof p));
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "sub\\x.txt", p, sizeof p));
+}
+
+/* Um '\n' num argumento injectava uma linha inteira na resposta de controlo
+ * (ou na listagem). E a mesma regra do formato_identificador_valido. */
+void test_resolver_recusa_caracteres_de_controlo(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x\ny.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x\ry.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x|y.txt", p, sizeof p));
+}
+
+void test_resolver_recusa_o_que_nao_cabe(void) {
+    char p[16];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "um_nome_bem_maior_do_que_cabe.txt",
+                                       p, sizeof p));
+}
+
+/* --- ftp_resolver: o que tem de aceitar ----------------------------------- */
+
+void test_resolver_aceita_ponto(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/sub", ".", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/sub", p);
+}
+
+void test_resolver_aceita_nome_simples(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "arquivo.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/arquivo.txt", p);
+}
+
+void test_resolver_aceita_subdirectorio(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "subdir/x.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/subdir/x.txt", p);
+}
+
+void test_resolver_aceita_absoluto_dentro_da_raiz(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/sub", "/x.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/x.txt", p);
+}
+
+void test_resolver_normaliza_barras_repetidas(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "a//b.txt", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/a/b.txt", p);
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "//a/", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/a", p);
+}
+
+void test_resolver_deixa_subir_ate_a_raiz_mas_nao_mais(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/a/b", "..", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/a", p);
+    TEST_ASSERT_EQUAL_INT(0, resolver("/a/b", "../..", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/", p);
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/a/b", "../../..", p, sizeof p));
+}
+
+/*
+ * O caminho ABSOLUTO do cliente e absoluto DENTRO da raiz, nunca no host: um
+ * "/etc/passwd" da "/sdcard/etc/passwd" e nao le nada de sistema. E a jaula a
+ * funcionar — o cliente nao tem gramatica nenhuma para nomear o que esta fora.
+ */
+void test_resolver_prende_absoluto_de_fora_dentro_da_raiz(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "/etc/passwd", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/etc/passwd", p);
+}
+
+/* Raiz vazia da o caminho VIRTUAL, que e o que o CWD guarda na sessao. */
+void test_resolver_com_raiz_vazia_da_o_caminho_virtual(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, ftp_resolver("", "/a", "b", p, sizeof p));
+    TEST_ASSERT_EQUAL_STRING("/a/b", p);
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_user_e_pass_certos_autenticam);
+    RUN_TEST(test_senha_errada_e_recusada);
+    RUN_TEST(test_senha_que_e_prefixo_da_boa_e_recusada);
+    RUN_TEST(test_utilizador_errado_e_recusado_na_senha);
+    RUN_TEST(test_pass_sem_user_e_recusado);
+    RUN_TEST(test_segunda_tentativa_de_senha_exige_user_de_novo);
+    RUN_TEST(test_credencial_por_preencher_nao_autentica_ninguem);
+    RUN_TEST(test_comandos_antes_de_autenticar_sao_recusados);
+    RUN_TEST(test_comandos_de_escrita_sao_recusados_mesmo_autenticado);
+    RUN_TEST(test_port_nao_e_suportado);
+    RUN_TEST(test_syst_responde_unix_l8);
+    RUN_TEST(test_type_i_e_aceite);
+    RUN_TEST(test_type_a_e_aceite);
+    RUN_TEST(test_type_desconhecido_e_recusado);
+    RUN_TEST(test_quit_fecha);
+    RUN_TEST(test_comando_desconhecido);
+    RUN_TEST(test_verbo_absurdamente_longo);
+    RUN_TEST(test_comando_e_insensivel_a_maiusculas);
+    RUN_TEST(test_pasv_deixa_a_resposta_ao_chamador);
+    RUN_TEST(test_retr_resolve_o_caminho_e_pede_envio);
+    RUN_TEST(test_size_pede_tamanho);
+    RUN_TEST(test_nlst_pede_listagem);
+    RUN_TEST(test_list_sem_argumento_lista_o_cwd);
+    RUN_TEST(test_argumento_e_sensivel_a_maiusculas);
+    RUN_TEST(test_retr_para_fora_da_raiz_e_recusado);
+    RUN_TEST(test_pwd_comeca_na_raiz);
+    RUN_TEST(test_cwd_valido_muda_o_cwd);
+    RUN_TEST(test_cwd_para_fora_da_raiz_e_recusado_e_nao_mexe_no_cwd);
+    RUN_TEST(test_resposta_que_nao_cabe_e_um_erro_e_nao_trunca);
+    RUN_TEST(test_resolver_recusa_ponto_ponto);
+    RUN_TEST(test_resolver_recusa_subida_a_mais);
+    RUN_TEST(test_resolver_recusa_ponto_ponto_absoluto);
+    RUN_TEST(test_resolver_recusa_barra_invertida);
+    RUN_TEST(test_resolver_recusa_caracteres_de_controlo);
+    RUN_TEST(test_resolver_recusa_o_que_nao_cabe);
+    RUN_TEST(test_resolver_aceita_ponto);
+    RUN_TEST(test_resolver_aceita_nome_simples);
+    RUN_TEST(test_resolver_aceita_subdirectorio);
+    RUN_TEST(test_resolver_aceita_absoluto_dentro_da_raiz);
+    RUN_TEST(test_resolver_normaliza_barras_repetidas);
+    RUN_TEST(test_resolver_deixa_subir_ate_a_raiz_mas_nao_mais);
+    RUN_TEST(test_resolver_prende_absoluto_de_fora_dentro_da_raiz);
+    RUN_TEST(test_resolver_com_raiz_vazia_da_o_caminho_virtual);
+    return UNITY_END();
+}
