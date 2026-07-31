@@ -18,6 +18,13 @@
  *     comprometido nao pode corromper prova ja assinada no cartao.
  *   - RAIZ TRAVADA. Nenhum argumento pode nomear nada fora da raiz.
  *   - PASSIVO apenas. PORT responde 502.
+ *
+ * A jaula e ESTRUTURAL, e nao uma verificacao a posteriori: o caminho e
+ * construido segmento a segmento a partir da raiz e um '..' a mais devolve
+ * erro em vez de subir. Nao ha comparacao de prefixo em lado nenhum — nao ha
+ * `strncmp(saida, raiz, n)` — e e por isso que o classico "/sdcardX" nao tem
+ * por onde entrar: nunca se produz um caminho para depois se perguntar se ele
+ * esta dentro. O que nao se consegue nomear nao precisa de ser recusado.
  */
 
 /* Cabe o "/sdcard" + subdirectorio + o nome mais longo que o coletor gera
@@ -43,6 +50,20 @@ typedef enum {
     FTP_ENVIAR,   /* RETR — `pendente` e o ficheiro */
     FTP_TAMANHO,  /* SIZE — `pendente` e o ficheiro */
     FTP_PASSIVO,  /* PASV — abrir o socket de dados e responder 227 */
+    /*
+     * CWD — `pendente` e o directorio a confirmar. O chamador faz `stat` e
+     * responde 250 ou 550; aqui so se sabe que o caminho e SINTACTICAMENTE
+     * valido e que nao foge da raiz, nao que existe. Nao e cosmetico: um CWD
+     * que mente leva a um LIST vazio, e um LIST vazio faz o Hub concluir que
+     * nao ha prova para levar.
+     *
+     * O `cwd` ja foi escrito quando esta accao sai — optimisticamente, para
+     * nao guardar aqui um estado "por confirmar" que so o chamador resolve.
+     * QUEM CHAMA TEM DE guardar uma copia do `cwd` ANTES da chamada e repo-la
+     * se o `stat` falhar. Sao 128 bytes na pilha dele e e a unica coisa que
+     * este modulo lhe pede.
+     */
+    FTP_MUDAR_DIR,
     FTP_FECHAR    /* QUIT — a resposta ja esta escrita, fechar depois de a enviar */
 } ftp_accao_t;
 
@@ -69,6 +90,13 @@ void ftp_sessao_iniciar(ftp_sessao_t *s);
  * a `resposta` fica VAZIA e o chamador fecha a ligacao: meia resposta e pior
  * do que nenhuma, porque o cliente fica a espera do resto ou casa o primeiro
  * digito com um erro que nao houve. Mesma regra do mqtt_payload.h.
+ *
+ * A `resposta` fica sempre com uma string valida, INCLUINDO quando o retorno e
+ * 0 ou -1: nesses dois casos fica vazia. Sem isso, um chamador que fizesse
+ * `send(resposta, strlen(resposta))` em vez de usar o valor devolvido mandava
+ * o lixo da pilha para a rede nos caminhos que nao escrevem nada (PASV, LIST,
+ * NLST, RETR, SIZE, CWD). Usar o retorno continua a ser o certo; isto e para
+ * que a alternativa errada tambem nao seja perigosa.
  */
 int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
                   const char *utilizador, const char *senha,

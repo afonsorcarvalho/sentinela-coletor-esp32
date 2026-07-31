@@ -33,6 +33,12 @@ int ftp_resolver(const char *raiz, const char *cwd, const char *arg,
      * uma SEGUNDA gramatica de caminho que este resolvedor nao ve — e e por
      * essa que a fuga sairia. */
     if (strchr(arg, '\\')) return -1;
+    /* A aspa vai pelo mesmo caminho, e pela mesma razao: o 257 do PWD devolve
+     * o caminho ENTRE ASPAS, portanto uma aspa embebida fecha a string a meio
+     * e o cliente le outra coisa. O RFC 959 resolve-o duplicando-a na
+     * resposta; recusa-la a entrada e uma linha em vez de dez e tira o
+     * problema em vez de o tratar. Nenhum nome que o coletor gera a leva. */
+    if (strchr(arg, '"')) return -1;
 
     /* Caminho virtual, sem barra final. A raiz e a string VAZIA (nao "/"),
      * para que ".." no fundo do buffer seja simplesmente "n == 0". */
@@ -121,6 +127,10 @@ int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
                   const char *utilizador, const char *senha,
                   char *resposta, size_t max) {
     s->accao = FTP_NENHUMA;
+    /* Nunca deixar a `resposta` por tocar. Os caminhos que devolvem 0 nao
+     * escrevem nada, e um chamador que se enganasse a usar strlen() em vez do
+     * valor devolvido mandava lixo da pilha para a rede. Ver o header. */
+    if (max) resposta[0] = '\0';
 
     char verbo[8];
     size_t i = 0;
@@ -169,9 +179,10 @@ int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
 
     if (strcmp(verbo, "SYST") == 0) return resp(resposta, max, "215 UNIX Type: L8");
     if (strcmp(verbo, "TYPE") == 0) {
-        /* 'A' entra tao aceite como 'I' porque o ftplib.retrlines() do
-         * hub/coletores_externos.py manda TYPE A antes de LIST; enviamos
-         * bytes crus nos dois casos, que e o que o Pi espera. */
+        /* 'A' entra tao aceite como 'I' porque o ftplib.retrlines() manda
+         * TYPE A antes de LIST, e o cliente do Pi vai ser ftplib (o
+         * hub/coletores_externos.py ainda esta por escrever, no repo
+         * odoo_sentinela). Enviamos bytes crus nos dois casos. */
         char t = maiuscula(arg[0]);
         if ((t == 'I' || t == 'A') && (arg[1] == '\0' || arg[1] == ' ')) {
             return resp(resposta, max, "200 Type set");
@@ -179,19 +190,29 @@ int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
         return resp(resposta, max, "504 Type not supported");
     }
     if (strcmp(verbo, "PWD") == 0) {
+        /* Sem duplicar aspas: o ftp_resolver ja nao deixa entrar nenhuma, e o
+         * cwd so vem de la. */
         char linha_resp[FTP_CAMINHO_MAX + 32];
         snprintf(linha_resp, sizeof linha_resp, "257 \"%s\"", s->cwd);
         return resp(resposta, max, linha_resp);
     }
     if (strcmp(verbo, "CWD") == 0) {
-        /* Raiz VAZIA: o cwd guarda-se virtual. E resolve-se para um buffer a
-         * parte para que um caminho recusado nao deixe o cwd a meio. */
+        /* Sem argumento e erro de sintaxe, nao "fica onde estas": um 250 a um
+         * CWD vazio dizia ao cliente que a mudanca aconteceu. */
+        if (!arg[0]) return resp(resposta, max, "501 Syntax error in parameters");
+        /* Raiz VAZIA: o cwd guarda-se virtual. Buffer a parte para que um
+         * caminho recusado nao deixe o cwd a meio. */
         char novo[FTP_CAMINHO_MAX];
         if (ftp_resolver("", s->cwd, arg, novo, sizeof novo) != 0) {
             return resp(resposta, max, "550 Permission denied");
         }
-        strcpy(s->cwd, novo);
-        return resp(resposta, max, "250 Directory changed");
+        /* O caminho REAL vai no pendente pela mesma porta que o RETR usa; e o
+         * ftpd.c que faz stat e responde 250 ou 550. Aqui nao se sabe o que
+         * existe no cartao, e um CWD que mente da um LIST vazio — que o Hub le
+         * como "nao ha prova para levar". */
+        int n = pedir(s, raiz, arg, FTP_MUDAR_DIR, resposta, max);
+        if (n == 0) strcpy(s->cwd, novo); /* optimista; ver o contrato no header */
+        return n;
     }
     if (strcmp(verbo, "PASV") == 0) {
         s->accao = FTP_PASSIVO;

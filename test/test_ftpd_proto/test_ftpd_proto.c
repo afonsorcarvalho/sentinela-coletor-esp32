@@ -201,12 +201,40 @@ void test_comando_desconhecido(void) {
     assert_codigo("500");
 }
 
-/* Um verbo maior do que qualquer um dos que servimos nao pode transbordar o
- * buffer do verbo — responde 500 como qualquer outro desconhecido. */
-void test_verbo_absurdamente_longo(void) {
+/*
+ * O verbo copia-se para um buffer de 8. Um verbo maior tem de parar a copia,
+ * e o que se assere NAO e o codigo de resposta: um verbo lixado da 500 de
+ * qualquer maneira, portanto tirar o limite do laco deixava esta prova verde
+ * a transbordar a pilha. Assere-se o ESTADO a seguir — que a sessao continua
+ * inteira e utilizavel — porque e isso que uma copia a mais estraga.
+ *
+ * Note-se que nem isto e prova completa: `verbo` vive na pilha do
+ * ftp_processar e o `s` na do teste, portanto o estrago fica na moldura de la.
+ * Quem quiser a prova a serio corre esta suite com -fsanitize=address, que
+ * apanha o stack-buffer-overflow na hora; ficou por default fora do
+ * platformio.ini porque nao ha ASAN no clang deste toolchain (ver o commit).
+ */
+void test_verbo_longo_nao_corrompe_a_sessao(void) {
     autenticar();
     cmd("ABCDEFGHIJKLMNOP argumento");
     assert_codigo("500");
+    TEST_ASSERT_EQUAL_INT(FTP_AUTENTICADO, s.estado);
+    TEST_ASSERT_EQUAL_INT(FTP_NENHUMA, s.accao);
+    TEST_ASSERT_EQUAL_STRING("/", s.cwd);
+    /* E continua a servir: o comando seguinte responde como sempre. */
+    cmd("SYST");
+    TEST_ASSERT_EQUAL_STRING("215 UNIX Type: L8\r\n", r);
+}
+
+/* A fronteira exacta: 7 chars ainda e verbo (cabe no buffer com o NUL), 8 ja
+ * nao. E o par que fixa o `sizeof verbo - 1` do laco. */
+void test_verbo_na_fronteira_do_buffer(void) {
+    autenticar();
+    cmd("ABCDEFG x");   /* 7 chars: verbo completo, desconhecido */
+    assert_codigo("500");
+    cmd("ABCDEFGH x");  /* 8 chars: nao cabe, tambem desconhecido */
+    assert_codigo("500");
+    TEST_ASSERT_EQUAL_INT(FTP_AUTENTICADO, s.estado);
 }
 
 void test_comando_e_insensivel_a_maiusculas(void) {
@@ -228,6 +256,24 @@ void test_pasv_deixa_a_resposta_ao_chamador(void) {
     autenticar();
     TEST_ASSERT_EQUAL_INT(0, cmd("PASV"));
     TEST_ASSERT_EQUAL_INT(FTP_PASSIVO, s.accao);
+}
+
+/*
+ * Devolver 0 nao pode deixar a `resposta` por tocar. O ftpd.c deve usar o
+ * valor devolvido, mas se se enganar e fizer send(resposta, strlen(resposta))
+ * o que ia para a rede era a pilha — e a pilha desta tarefa tem a senha. Cada
+ * caminho de zero bytes tem de deixar a resposta VAZIA.
+ */
+void test_zero_bytes_deixa_a_resposta_vazia(void) {
+    const char *linhas[] = {"PASV", "LIST", "NLST", "RETR x.txt",
+                            "SIZE x.txt", "CWD sub"};
+    for (size_t i = 0; i < sizeof linhas / sizeof linhas[0]; i++) {
+        ftp_sessao_iniciar(&s);
+        autenticar();
+        memset(r, 'Z', sizeof r); /* lixo, como estaria na pilha do chamador */
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, cmd(linhas[i]), linhas[i]);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("", r, linhas[i]);
+    }
 }
 
 void test_retr_resolve_o_caminho_e_pede_envio(void) {
@@ -283,13 +329,30 @@ void test_pwd_comeca_na_raiz(void) {
     TEST_ASSERT_NOT_NULL(strstr(r, "\"/\""));
 }
 
-void test_cwd_valido_muda_o_cwd(void) {
+/*
+ * O 250 nao sai daqui: um caminho pode ser sintacticamente valido e nao
+ * existir no cartao, e um CWD que mente da um LIST vazio — que o Hub le como
+ * "nao ha prova para levar". Sai a accao e o caminho REAL para o ftpd.c fazer
+ * stat e decidir entre 250 e 550.
+ */
+void test_cwd_valido_pede_confirmacao_ao_chamador(void) {
     autenticar();
-    cmd("CWD sub");
-    assert_codigo("250");
-    TEST_ASSERT_EQUAL_STRING("/sub", s.cwd);
+    TEST_ASSERT_EQUAL_INT(0, cmd("CWD sub"));
+    TEST_ASSERT_EQUAL_INT(FTP_MUDAR_DIR, s.accao);
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/sub", s.pendente);
+    TEST_ASSERT_EQUAL_STRING("/sub", s.cwd); /* optimista: o ftpd.c repoe se falhar */
     cmd("PWD");
     TEST_ASSERT_NOT_NULL(strstr(r, "\"/sub\""));
+}
+
+/* Sem argumento e erro de sintaxe. Um 250 dizia ao cliente que a mudanca
+ * aconteceu, e o cwd ficava onde estava. */
+void test_cwd_sem_argumento_e_erro_de_sintaxe(void) {
+    autenticar();
+    cmd("CWD");
+    assert_codigo("501");
+    TEST_ASSERT_EQUAL_STRING("/", s.cwd);
+    TEST_ASSERT_EQUAL_INT(FTP_NENHUMA, s.accao);
 }
 
 void test_cwd_para_fora_da_raiz_e_recusado_e_nao_mexe_no_cwd(void) {
@@ -355,10 +418,39 @@ void test_resolver_recusa_caracteres_de_controlo(void) {
     TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x|y.txt", p, sizeof p));
 }
 
-void test_resolver_recusa_o_que_nao_cabe(void) {
-    char p[16];
-    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "um_nome_bem_maior_do_que_cabe.txt",
-                                       p, sizeof p));
+/*
+ * Na FRONTEIRA, que e onde o off-by-one vive: "/sdcard" + "/x.txt" sao 13
+ * bytes, portanto 14 e o primeiro `max` que chega (13 + o NUL) e 13 tem de
+ * recusar. Um teste com 33 chars contra um buffer de 16 nunca tocava nisto.
+ */
+void test_resolver_recusa_o_que_nao_cabe_por_um_byte(void) {
+    char p[32];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x.txt", p, 13));
+    TEST_ASSERT_EQUAL_STRING("", p); /* e nao deixa metade escrita */
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", "x.txt", p, 14));
+    TEST_ASSERT_EQUAL_STRING(RAIZ "/x.txt", p);
+}
+
+/*
+ * A aspa e recusada a entrada em vez de duplicada na saida. O 257 do PWD
+ * devolve o caminho ENTRE ASPAS, portanto uma aspa embebida fechava a string
+ * a meio e o cliente lia outro caminho. Recusar e uma linha; o
+ * RFC 959 duplica-a, mas duplicar e tratar o problema e nao o tirar, e nenhum
+ * nome que o coletor gera leva aspas.
+ */
+void test_resolver_recusa_aspas(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "a\"b.txt", p, sizeof p));
+}
+
+/* E por isso o PWD nunca tem uma aspa para escapar: o cwd so vem do
+ * resolvedor. Esta e a prova de que as duas pontas casam. */
+void test_pwd_nunca_emite_aspas_a_mais(void) {
+    autenticar();
+    cmd("CWD a\"b");
+    assert_codigo("550");
+    cmd("PWD");
+    TEST_ASSERT_EQUAL_STRING("257 \"/\"\r\n", r);
 }
 
 /* --- ftp_resolver: o que tem de aceitar ----------------------------------- */
@@ -440,9 +532,11 @@ int main(void) {
     RUN_TEST(test_type_desconhecido_e_recusado);
     RUN_TEST(test_quit_fecha);
     RUN_TEST(test_comando_desconhecido);
-    RUN_TEST(test_verbo_absurdamente_longo);
+    RUN_TEST(test_verbo_longo_nao_corrompe_a_sessao);
+    RUN_TEST(test_verbo_na_fronteira_do_buffer);
     RUN_TEST(test_comando_e_insensivel_a_maiusculas);
     RUN_TEST(test_pasv_deixa_a_resposta_ao_chamador);
+    RUN_TEST(test_zero_bytes_deixa_a_resposta_vazia);
     RUN_TEST(test_retr_resolve_o_caminho_e_pede_envio);
     RUN_TEST(test_size_pede_tamanho);
     RUN_TEST(test_nlst_pede_listagem);
@@ -450,15 +544,18 @@ int main(void) {
     RUN_TEST(test_argumento_e_sensivel_a_maiusculas);
     RUN_TEST(test_retr_para_fora_da_raiz_e_recusado);
     RUN_TEST(test_pwd_comeca_na_raiz);
-    RUN_TEST(test_cwd_valido_muda_o_cwd);
+    RUN_TEST(test_cwd_valido_pede_confirmacao_ao_chamador);
+    RUN_TEST(test_cwd_sem_argumento_e_erro_de_sintaxe);
     RUN_TEST(test_cwd_para_fora_da_raiz_e_recusado_e_nao_mexe_no_cwd);
+    RUN_TEST(test_pwd_nunca_emite_aspas_a_mais);
     RUN_TEST(test_resposta_que_nao_cabe_e_um_erro_e_nao_trunca);
     RUN_TEST(test_resolver_recusa_ponto_ponto);
     RUN_TEST(test_resolver_recusa_subida_a_mais);
     RUN_TEST(test_resolver_recusa_ponto_ponto_absoluto);
     RUN_TEST(test_resolver_recusa_barra_invertida);
     RUN_TEST(test_resolver_recusa_caracteres_de_controlo);
-    RUN_TEST(test_resolver_recusa_o_que_nao_cabe);
+    RUN_TEST(test_resolver_recusa_o_que_nao_cabe_por_um_byte);
+    RUN_TEST(test_resolver_recusa_aspas);
     RUN_TEST(test_resolver_aceita_ponto);
     RUN_TEST(test_resolver_aceita_nome_simples);
     RUN_TEST(test_resolver_aceita_subdirectorio);
