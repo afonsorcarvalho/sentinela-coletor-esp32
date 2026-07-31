@@ -51,17 +51,23 @@ static int montado;
  * inteiro do reavaliar, por exemplo, que fecha ficheiros nos ganchos — as duas
  * ordens cruzavam-se. Nao ficava preso para sempre, e o que acontece de verdade
  * e pior de diagnosticar: o lado do FatFs desiste ao fim do FF_FS_TIMEOUT
- * (CONFIG_FATFS_TIMEOUT_MS = 10 s) e devolve FR_TIMEOUT, enquanto este lado
+ * (CONFIG_FATFS_TIMEOUT_MS = 10 s, sdkconfig.coletor:1377) e devolve
+ * FR_TIMEOUT, enquanto este lado
  * espera com portMAX_DELAY. Da uma paragem de 10 s e uma linha do arquivo do
  * dia perdida em cada colisao. E folha; que assim continue.
  *
- * Recursiva porque uma transaccao pode aninhar noutra pelo caminho do IDF, e
- * porque custa o mesmo.
+ * NAO recursiva de proposito, sendo folha: nao ha nada para aninhar. E se
+ * alguem um dia aninhar, encrava aqui em vez de passar em silencio — o que ja
+ * seria a segunda trava a encravar, porque o proprio
+ * sdspi_host_do_transaction segura um _lock_t nao recursivo durante o corpo
+ * inteiro (sdspi_transaction.c:98 e :183, _lock_acquire em newlib/locks.c:155),
+ * portanto uma transaccao dentro de outra parava no IDF antes de chegar aqui.
  */
 static SemaphoreHandle_t trava;
 
-/* Quatro chega: hoje sao a coleta e o servidor de ficheiros. */
-#define MAX_GANCHOS 4
+/* Dois: a coleta e o servidor de ficheiros. Sobe quando aparecer um terceiro
+ * dono — o ramo de excesso abaixo existe para ser alcancavel, nao para enfeitar. */
+#define MAX_GANCHOS 2
 static void (*ganchos[MAX_GANCHOS])(void);
 static size_t n_ganchos;
 
@@ -70,7 +76,13 @@ void armazenamento_ao_desmontar(void (*cb)(void)) {
         ESP_LOGE(TAG, "ganchos de desmontagem cheios; %p fica de fora", (void *)cb);
         return;
     }
-    ganchos[n_ganchos++] = cb;
+    /* Os dois stores separados, e nesta ordem: o leitor corre NOUTRA tarefa
+     * (reavaliar) e sem isto o compilador pode publicar o n_ganchos antes do
+     * ponteiro, deixando-o chamar uma entrada ainda vazia. Registar no arranque
+     * — ver o contrato no sd.h — torna isto quase teorico; "quase" nao chega
+     * para o custo, que e uma linha. */
+    ganchos[n_ganchos] = cb;
+    n_ganchos++;
 }
 
 /*
@@ -87,11 +99,11 @@ void armazenamento_ao_desmontar(void (*cb)(void)) {
  * microssegundos poupados. Se o debito vier a incomodar, e aqui que se mexe.
  */
 static esp_err_t transaccao_com_cs(int slot, sdmmc_command_t *cmd) {
-    xSemaphoreTakeRecursive(trava, portMAX_DELAY);
+    xSemaphoreTake(trava, portMAX_DELAY);
     ui_exio_sd_cs(1);
     esp_err_t err = sdspi_host_do_transaction(slot, cmd);
     ui_exio_sd_cs(0);
-    xSemaphoreGiveRecursive(trava);
+    xSemaphoreGive(trava);
     return err;
 }
 
@@ -129,7 +141,7 @@ int armazenamento_montar_sd(void) {
      * transaccao_com_cs conta com a trava criada. Sem ela nao se monta — servir
      * o cartao sem serializar o barramento e pior do que nao o ter. Esta e a
      * unica porta de entrada do modulo que faz comandos SD sem ser por aqui. */
-    if (!trava) trava = xSemaphoreCreateRecursiveMutex();
+    if (!trava) trava = xSemaphoreCreateMutex();
     if (!trava) { ESP_LOGE(TAG, "sem memoria para a trava do cartao"); return -1; }
 
     if (montado) return 0;

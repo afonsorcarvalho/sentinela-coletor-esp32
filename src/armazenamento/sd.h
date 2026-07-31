@@ -21,6 +21,14 @@
  * ui_iniciar(), que e quem cria o barramento I2C e o expansor do CS. */
 int armazenamento_montar_sd(void);
 
+/*
+ * FOTOGRAFIA, nao reserva. Entre o 1 que isto devolve e o fopen da linha
+ * seguinte, o armazenamento_reavaliar noutra tarefa pode ter corrido os ganchos
+ * e estar ja dentro do unmount. Quem abre ficheiros nao se defende com isto: o
+ * seu gancho tem de, alem de fechar o que tem aberto, marcar-se como fechado
+ * para o negocio sob a trava DELE, para que a abertura seguinte falhe em vez de
+ * correr. Isto serve para acender avisos no ecra, nao para decidir abrir.
+ */
 int armazenamento_montado(void);
 
 /*
@@ -59,14 +67,34 @@ int armazenamento_reavaliar(void);
  * (reabrir custa reler e re-verificar o dia inteiro), portanto nao havia como
  * ele adivinhar o instante da remocao a tempo.
  *
- * Ate 4 ganchos, chamados por ordem de registo, na tarefa de quem chamou
- * reavaliar e sincronamente. Um gancho de outra tarefa fecha os ficheiros DELA
- * a partir daqui: pode bloquear enquanto essa tarefa acaba a leitura que tem em
- * curso, o que e exactamente o que se quer — desmontar por cima dela e que nao
- * pode. Registar de mais e erro de programacao: o excedente e recusado com log,
- * e o seu dono ficaria com descritores pendurados no desmontar.
+ * REGISTAR NO ARRANQUE, antes de existir a tarefa que chama o reavaliar. Nao na
+ * entrada da tarefa que vai usar o cartao, que e o sitio onde apetece po-lo:
+ * esta lista nao tem trava nenhuma, e escreve-la enquanto o reavaliar a percorre
+ * noutra tarefa e uma corrida. Ate 2 ganchos; o excedente e recusado com log, e
+ * o seu dono ficaria com descritores pendurados no desmontar.
+ *
+ * Correm por ordem de registo, na tarefa de quem chamou reavaliar e
+ * sincronamente. Um gancho de outra tarefa fecha os ficheiros DELA a partir
+ * daqui: pode bloquear enquanto essa tarefa acaba a leitura que tem em curso, o
+ * que e exactamente o que se quer — desmontar por cima dela e que nao pode.
+ *
+ * Fechar nao chega: ver o aviso do armazenamento_montado() sobre a janela da
+ * ABERTURA seguinte.
  */
 void armazenamento_ao_desmontar(void (*cb)(void));
+
+/*
+ * DUAS COISAS QUE O FatFs AQUI NAO FAZ, para quem vier ler ficheiros deste
+ * cartao enquanto a coleta escreve (sdkconfig.coletor:1376, FS_LOCK=0):
+ *
+ *  - Nao controla abertura duplicada. Abrir o arquivo do dia para leitura
+ *    enquanto ele esta aberto para escrita passa sem uma queixa.
+ *  - O tamanho congela na abertura. O f_size vem do FIL, que so aprende o que
+ *    havia no momento do open: quem servir o arquivo do dia serve o tamanho de
+ *    entao, enquanto a coleta continua a acrescentar linhas por baixo. Para um
+ *    download isso e uma virtude (o ficheiro nao cresce a meio da transferencia)
+ *    desde que o tamanho anunciado seja o mesmo que se serve.
+ */
 
 /* Espaco do volume. Devolve 0 em sucesso; nao mexe nas saidas em erro. */
 int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb);
