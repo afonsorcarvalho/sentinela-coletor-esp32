@@ -5,11 +5,13 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "sd_protocol_defs.h"   /* MMC_APP_CMD; nao vem pelo sdmmc_cmd.h */
 #include "sdmmc_cmd.h"
 
 #include "armazenamento/sd.h"
@@ -57,14 +59,23 @@ static unsigned geracao;
  * espera com portMAX_DELAY. Da uma paragem de 10 s e uma linha do arquivo do
  * dia perdida em cada colisao. E folha; que assim continue.
  *
- * NAO recursiva de proposito, sendo folha: nao ha nada para aninhar. E se
- * alguem um dia aninhar, encrava aqui em vez de passar em silencio — o que ja
- * seria a segunda trava a encravar, porque o proprio
- * sdspi_host_do_transaction segura um _lock_t nao recursivo durante o corpo
- * inteiro (sdspi_transaction.c:98 e :183, _lock_acquire em newlib/locks.c:155),
- * portanto uma transaccao dentro de outra parava no IDF antes de chegar aqui.
+ * NAO recursiva de proposito, sendo folha: so ha uma sequencia para aninhar, o
+ * par CMD55+ACMD, e essa resolve-se saltando o take de quem ja tem a trava e
+ * nao tornando a trava recursiva (ver PAR CMD55+ACMD abaixo). Fora dela, quem
+ * aninhar encrava aqui em vez de passar em silencio — o que ja seria a segunda
+ * trava a encravar, porque o proprio sdspi_host_do_transaction segura um
+ * _lock_t nao recursivo durante o corpo inteiro (sdspi_transaction.c:98 e :183,
+ * _lock_acquire em newlib/locks.c:155), portanto uma transaccao dentro de outra
+ * parava no IDF antes de chegar aqui.
  */
 static SemaphoreHandle_t trava;
+
+/*
+ * Quem tem um par CMD55+ACMD a meio — e portanto ja tem a trava na mao. NULL
+ * quando nao ha par aberto, que e o estado esmagadoramente comum. Ver PAR
+ * CMD55+ACMD, abaixo.
+ */
+static TaskHandle_t dono_do_par;
 
 /* Dois: a coleta e o servidor de ficheiros. Sobe quando aparecer um terceiro
  * dono — o ramo de excesso abaixo existe para ser alcancavel, nao para enfeitar. */
@@ -98,12 +109,72 @@ void armazenamento_ao_desmontar(void (*cb)(void)) {
  * porque alguns cartoes precisam de ver o CS subir para libertar o estado de
  * ocupado, e uma falha intermitente na escrita da prova custa mais do que os
  * microssegundos poupados. Se o debito vier a incomodar, e aqui que se mexe.
+ *
+ * PAR CMD55+ACMD — a unica excepcao ao "uma trava por comando".
+ *
+ * O cartao tem comandos de aplicacao cujos numeros chocam com os normais. O
+ * CMD55 anuncia "o proximo e de aplicacao" e o cartao guarda esse estado
+ * durante exactamente UM comando: o par e indivisivel. Mas o IDF emite-o em
+ * duas chamadas separadas a sdmmc_send_cmd (sdmmc_cmd.c:47 e :56, dentro do
+ * sdmmc_send_app_cmd de :40), logo duas passagens por aqui — e a trava, sendo
+ * por comando, largava no meio. Desde a T12 ha duas tarefas a emitir comandos
+ * (coleta.c:739, prio 3; ftpd.c:783, prio 2), nenhuma fixada a um nucleo, ou
+ * seja no S3 correm mesmo em paralelo. Um comando da outra tarefa a cair no
+ * buraco e o cartao trata-o como o comando de aplicacao, e a ACMD verdadeira
+ * chega orfa; em espelho, o s_app_cmd do driver (sdspi_transaction.c:19,
+ * escrito em :179 e lido em :121-146 para escolher o formato da resposta) fica
+ * trocado e as duas respostas saem mal descodificadas. Nao e so na montagem: a
+ * ACMD22 e pedida no caminho de ERRO da escrita multi-bloco (sdmmc_cmd.c:433),
+ * isto e, precisamente quando se esta a apurar o que se perdeu de uma linha ja
+ * assinada.
+ *
+ * A cura nao e uma fila nem travar por fora — travar por fora invertia a ordem
+ * contra o volume do FatFs (ver ORDEM DAS TRAVAS). E a trava reconhecer que a
+ * sequencia e uma so transaccao: depois de um CMD55 que passou, nao se larga.
+ *
+ * PORQUE o dono e um TaskHandle_t e nao um mero "ha par aberto": com um
+ * sinalizador global, a OUTRA tarefa tambem o via ligado, saltava o take, e
+ * entrava no barramento sem trava nenhuma — pior do que o defeito que isto
+ * corrige. Comparando com o handle de quem chama, so o dono do par passa; outra
+ * tarefa bloqueia como sempre, e qualquer outro aninhamento (que continua
+ * proibido) encrava alto em vez de passar em silencio.
+ *
+ * Sem volatile e sem atomico, de proposito: so o dono escreve isto, e sempre
+ * com a trava na mao; e o unico valor que altera a decisao de quem le e o
+ * handle do proprio leitor, que mais ninguem consegue la escrever. Um volatile
+ * nao acrescentava nada.
+ *
+ * O par NAO pode ficar aberto — verificado no IDF instalado, nao suposto. Entre
+ * os dois comandos o sdmmc_send_app_cmd tem uma unica saida antecipada, o CMD55
+ * falhar (sdmmc_cmd.c:48); ai err != ESP_OK e larga-se aqui. A outra guarda, a
+ * do bit APP_CMD (sdmmc_cmd.c:52), esta atras de !host_is_spi e nos somos SPI.
+ * E o nosso err == ESP_OK cobre mesmo o que o IDF ve: o sdmmc_send_cmd devolve
+ * cmd->error quando a transaccao passa (sdmmc_cmd.c:37) e o caminho SPI nunca
+ * escreve esse campo, que nasce a zero no initializer de :42. Por fim, o CMD55
+ * so nasce naquele sitio: em todo o IDF, MMC_APP_CMD so e emitido em
+ * sdmmc_cmd.c:43 (os outros dois usos — sdspi_transaction.c:179 e
+ * sdmmc_transaction.c:177 — sao os drivers a LER o opcode). Se um dia aparecer
+ * uma saida no meio do par, esta trava fica presa ate ao reboot: e esta a
+ * primeira linha a rever.
  */
 static esp_err_t transaccao_com_cs(int slot, sdmmc_command_t *cmd) {
-    xSemaphoreTake(trava, portMAX_DELAY);
+    /* So pegar se ainda nao a tivermos: o mutex nao e recursivo, e no segundo
+     * comando do par ela ja e nossa. */
+    if (dono_do_par != xTaskGetCurrentTaskHandle()) {
+        xSemaphoreTake(trava, portMAX_DELAY);
+    }
+
     ui_exio_sd_cs(1);
     esp_err_t err = sdspi_host_do_transaction(slot, cmd);
     ui_exio_sd_cs(0);
+
+    if (cmd->opcode == MMC_APP_CMD && err == ESP_OK) {
+        /* Metade de um par. Sair sem largar; larga o comando de aplicacao que
+         * vem a seguir, seja qual for o resultado dele. */
+        dono_do_par = xTaskGetCurrentTaskHandle();
+        return err;
+    }
+    dono_do_par = NULL;
     xSemaphoreGive(trava);
     return err;
 }
@@ -146,6 +217,15 @@ int armazenamento_montar_sd(void) {
     if (!trava) { ESP_LOGE(TAG, "sem memoria para a trava do cartao"); return -1; }
 
     if (montado) return 0;
+
+    /* Depois do return acima, e nao antes: aqui nao ha volume montado, portanto
+     * ninguem devia ter um par a meio, e limpar a marca nao pode roubar a trava
+     * a um par legitimo (roubava-la punha o dono a pedir um mutex que ja tem).
+     * Serve so para um estado rasgado por um erro anterior nao sobreviver a
+     * remontagem — e note-se o que NAO faz: se o par ficasse mesmo aberto, a
+     * trava continuava presa na tarefa que o abriu, e isto nao a solta. Ver PAR
+     * CMD55+ACMD: essa saida nao existe no IDF, esta linha e o cinto. */
+    dono_do_par = NULL;
 
     spi_bus_config_t bus = {
         .mosi_io_num = PINO_MOSI,
@@ -272,19 +352,12 @@ int armazenamento_reavaliar(void) {
      * comandos SD que isto emite, o CMD13 e a escada de montagem, vao todos
      * parar ao transaccao_com_cs, portanto saem serializados UM A UM.
      *
-     * Um a um, note-se, e nao em sequencia: a trava e por comando e ha um par
-     * que devia ser indivisivel e nao fica. O sdmmc_send_app_cmd
-     * (sdmmc_cmd.c:40) manda o CMD55 e a ACMD como duas transaccoes, e o estado
-     * que liga uma a outra e um global do driver — s_app_cmd,
-     * sdspi_transaction.c:19, escrito em :179 e lido em :121-146 para escolher o
-     * formato da resposta. Um comando estranho a cair no meio estraga a
-     * descodificacao das duas. Alcancavel em regime, nao so na montagem: o
-     * sdmmc_write_sectors_dma pede a ACMD22 no caminho de ERRO da escrita
-     * multi-bloco (sdmmc_cmd.c:433), ou seja precisamente quando o cartao ja se
-     * esta a portar mal. As ACMDs da inicializacao escapam por outra razao, e
-     * nao pela trava: com montado == 0 mais ninguem entra. Nao se fecha daqui —
-     * a chamada e interna ao IDF, e agarra-la por fora obrigava a travar por
-     * cima do FatFs, que e a ordem proibida.
+     * Um a um, com uma excepcao que conta como um: o par CMD55+ACMD do
+     * sdmmc_send_app_cmd (sdmmc_cmd.c:40) sai daqui indivisivel, porque a trava
+     * o reconhece e nao larga no meio dele — ver PAR CMD55+ACMD, junto ao
+     * transaccao_com_cs. Fecha-se la em baixo e nao aqui: a chamada e interna ao
+     * IDF, e agarra-la por fora obrigava a travar por cima do FatFs, que e a
+     * ordem proibida.
      *
      * O que fica por travar e a JANELA: outra tarefa pode entrar num ficheiro
      * entre a sonda e o desmontar. Nao e a trava que resolve isso — sao os
