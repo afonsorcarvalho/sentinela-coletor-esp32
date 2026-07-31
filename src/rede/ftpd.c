@@ -774,13 +774,26 @@ int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha) {
      * chama isto uma vez e nao tenta outra vez. */
     armazenamento_ao_desmontar(ao_desmontar);
 
-    /* 8192 como a coleta, e pela mesma razao dela: esta pilha desce ao FatFs e
-     * ao SPI. NAO e um numero medido para ESTA tarefa — mede-se na bancada pela
-     * linha "pilha livre" que a sessao imprime no fim, e corrige-se ai.
+    /*
+     * 6144, e agora e um numero MEDIDO — era 8192 herdado da coleta.
+     *
+     * Bancada 2026-07-31, sessoes reais com LIST e RETR: a marca de agua no fim
+     * da sessao deu 5772, 5276, 4668 e 4284 bytes LIVRES dos 8192. O pior caso
+     * gastou portanto 3908 bytes, e 6144 deixa ~36% de folga por cima disso —
+     * a mesma margem com que a pilha da coleta foi dimensionada.
+     *
+     * Os 2048 bytes que isto larga NAO sao cosmetica: saem da RAM INTERNA, que
+     * e o recurso que se esgotou nesta bancada (heap DMA com 19 bytes de minimo,
+     * o driver do cartao sem conseguir alocar um buffer de sector, e o Wi-Fi a
+     * cair por arrasto). Ver o batimento da coleta e o TODO.
+     *
+     * Continua a medir-se sozinha: a linha "pilha livre" sai no fim de CADA
+     * sessao. Se algum dia descer abaixo de ~1,5 kB, subir isto outra vez.
      *
      * Prioridade 2: abaixo da coleta (3). Servir ficheiros nunca pode atrasar
-     * quem produz a prova. */
-    if (xTaskCreate(tarefa_ftpd, "ftpd", 8192, NULL, 2, NULL) != pdPASS) {
+     * quem produz a prova.
+     */
+    if (xTaskCreate(tarefa_ftpd, "ftpd", 6144, NULL, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "sem memoria para a tarefa: servidor NAO arranca");
         close(s_escuta);
         s_escuta = -1;

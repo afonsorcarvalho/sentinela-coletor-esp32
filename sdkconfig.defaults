@@ -19,6 +19,23 @@ CONFIG_SPIRAM_MODE_OCT=y
 # a flash va tambem a 120 — mais risco do que precisamos agora.
 CONFIG_SPIRAM_SPEED_80M=y
 
+# Buffers do Wi-Fi e do lwip na PSRAM, e nao na RAM interna.
+#
+# MEDIDO na bancada de 2026-07-31, com o servidor FTP a correr: a heap interna
+# capaz de DMA chegou a **19 bytes** de minimo. Nessa altura o driver do cartao
+# deixa de conseguir `esp_dma_capable_malloc` para um buffer de sector, e o que
+# se ve nao e um erro de memoria — e o cartao a nao ler, o arquivo do dia a nao
+# abrir, o Wi-Fi a cair (`m f null`) e o MQTT a dizer que o broker esta
+# inalcancavel. Quatro sintomas, uma causa.
+#
+# A interna e o recurso escasso desta placa: o painel RGB ja la tem os bounce
+# buffers (que TEM de ser internos, sao DMA), e o Wi-Fi e o lwip somam-se por
+# cima. Estes buffers, ao contrario dos do painel, NAO precisam de ser internos.
+#
+# Baixar a pilha da tarefa do ftpd de 8192 para 6144 tentou-se ANTES disto e
+# nao chegou: o minimo de DMA passou de 91 para 103 bytes. O peso nao estava la.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_FREERTOS_HZ=1000
 
