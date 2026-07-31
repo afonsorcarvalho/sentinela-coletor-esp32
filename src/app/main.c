@@ -1,14 +1,18 @@
+#include <stdio.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "app/coleta.h"
 #include "armazenamento/sd.h"
 #include "aviso/buzzer.h"
 #include "aviso/padrao.h"
 #include "crypto/assinador.h"
 #include "rede/config_agente.h"
+#include "rede/ftpd.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
 #include "rede/wifi.h"
@@ -27,6 +31,27 @@ void ui_marcar_toque(void);
  * teste. O env:coletor precisa de test_build_src = yes para o src/ entrar no
  * link — sem isto, os dois app_main colidem e nada compila. */
 #if !defined(UNIT_TEST) && !defined(PIO_UNIT_TESTING)
+
+/* Mesmo padrao do wifi.c:66 — namespace "coletor", chave a chave, e nada se
+ * apaga no ramo de erro (este namespace guarda a chave privada EC).
+ *
+ * A senha nao tem omissao nenhuma de proposito: um coletor por provisionar fica
+ * sem servidor de ficheiros, e nao com um servidor aberto. Quem decide isso e o
+ * ftpd_iniciar, que recusa arrancar com a senha vazia. */
+static void ftp_credenciais(char *user, size_t un, char *senha, size_t sn) {
+    snprintf(user, un, "hub");
+    senha[0] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open("coletor", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = un;
+    if (nvs_get_str(h, "ftp_user", user, &n) != ESP_OK || !user[0]) {
+        snprintf(user, un, "hub");
+    }
+    n = sn;
+    if (nvs_get_str(h, "ftp_senha", senha, &n) != ESP_OK) senha[0] = '\0';
+    nvs_close(h);
+}
 
 void app_main(void) {
     ui_iniciar();
@@ -76,6 +101,13 @@ void app_main(void) {
         /* O cliente MQTT arranca aqui e liga-se sozinho quando houver IP; nao
          * espera pelo WiFi de proposito, para nao atrasar o arranque da coleta. */
         mqtt_iniciar();
+
+        /* Depois do WiFi (precisa da pilha IP) e depois da montagem do SD, que e
+         * o que ele serve. Sem WiFi nao ha a quem servir, portanto fica dentro
+         * deste ramo. Senha vazia no NVS: o ftpd_iniciar recusa e di-lo no log. */
+        char ftp_user[33], ftp_senha[65];
+        ftp_credenciais(ftp_user, sizeof ftp_user, ftp_senha, sizeof ftp_senha);
+        ftpd_iniciar(21, ftp_user, ftp_senha);
     }
 
     /* Estado inicial do aviso, antes de a primeira sonda correr: sem isto o
