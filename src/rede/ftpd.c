@@ -45,6 +45,11 @@ static const char *TAG = "ftpd";
 /* Depois do 227 o cliente liga-se em milissegundos; 20 s e ja generoso. */
 #define ESPERA_DADOS_S 20
 
+/* 33 e 65 sao o FTP_USER_MAX (32) e o FTP_SENHA_MAX (64) do ui_config.c mais o
+ * terminador — sao esses os limites que a tela de provisionamento impoe ao que
+ * chega ao NVS. Alargar o campo na UI sem alargar isto nao parte nada de forma
+ * visivel: o snprintf do ftpd_iniciar trunca calado e o sintoma e um login que
+ * falha sem uma linha a dizer porque. Os dois numeros andam juntos. */
 static char s_user[33];
 static char s_senha[65];
 /* Um so socket de escuta em todo o modulo, aberto no ftpd_iniciar e nunca
@@ -205,8 +210,19 @@ static int enviar_tudo(int s, const char *b, size_t n) {
     return 0;
 }
 
-/* Todas as respostas de controlo deste ficheiro cabem folgadamente em 128 (a
- * maior e o 150 com o nome truncado pelo proprio snprintf). */
+/*
+ * As respostas deste ficheiro sao TODAS de formato fixo e nenhuma leva nome de
+ * ficheiro: a maior e o 220 do arranque, com 41 bytes. Os 128 sao folga para
+ * quem acrescentar texto, nao um limite disputado.
+ *
+ * A truncagem silenciosa abaixo contradiz de propria a regra que o `tratar`
+ * aplica a serio no n < 0 ("meia resposta e pior do que nenhuma"), e fica assim
+ * de proposito: la os formatos vem do ftp_processar e podem levar um caminho do
+ * cliente, aqui sao todos conhecidos em tempo de compilacao e o unico modo de
+ * chegar a 128 e alguem escrever uma resposta nova longa demais — que se ve na
+ * hora, no ecra do cliente, e nao em producao seis meses depois. Quem
+ * acrescentar aqui uma resposta com conteudo variavel tem de rever esta decisao.
+ */
 static void responder(int s, const char *fmt, ...) {
     char b[128];
     va_list ap;
@@ -284,15 +300,25 @@ static void drenar_extra(void) {
 }
 
 /*
- * Aceita a ligacao de dados e larga o socket de escuta do PASV: um PASV serve
- * uma transferencia, e o cliente manda outro antes da seguinte.
+ * Aceita a ligacao de dados do PASV. Devolve o socket ligado, ou -1.
+ *
+ * CONSOME SEMPRE o `*dados`: fecha-o e poe-no a -1 em TODOS os caminhos de
+ * saida, incluindo os dois returns antecipados e o do prazo esgotado. Um PASV
+ * serve uma transferencia e o cliente manda outro antes da seguinte, portanto
+ * o socket de escuta do PASV nunca sobrevive a esta chamada.
+ *
+ * Nao e detalhe interno: e por causa disto que os ramos de erro do
+ * comando_listar e do comando_retr fazem `return` sem fechar o `*dados` e
+ * mesmo assim nao ha fuga de descritor. Quem mexer no tratamento de erro daqui
+ * parte esses dois chamadores em silencio — e uma fuga de descritores so se
+ * manifesta no quinto ou sexto pedido do Hub, muito longe da alteracao.
  *
  * Duas coisas acontecem enquanto se espera: continua-se a recusar segundas
- * ligacoes (a espera pode ir ate ESPERA_DADOS_S), e confirma-se que quem se
- * ligou aos dados e o MESMO par do socket de controlo. Sem essa confirmacao,
- * qualquer um na LAN que apanhe a porta efemera dentro da janela recebe a
- * listagem — ou o ficheiro — destinados ao Hub autenticado. E a exposicao
- * classica do FTP passivo, e aqui o que sai pela porta e prova regulatoria.
+ * ligacoes, e confirma-se que quem se ligou aos dados e o MESMO par do socket
+ * de controlo. Sem essa confirmacao, qualquer um na LAN que apanhe a porta
+ * efemera dentro da janela recebe a listagem — ou o ficheiro — destinados ao
+ * Hub autenticado. E a exposicao classica do FTP passivo, e aqui o que sai pela
+ * porta e prova regulatoria.
  */
 static int aceitar_dados(int ctrl, int *dados) {
     if (*dados < 0) return -1;
@@ -373,13 +399,16 @@ static size_t coube(int escrito) {
                                                 : sizeof s_linha_lst - 1;
 }
 
-/* Recebe o nome JA COPIADO, e nao o struct dirent: ver o laco do comando_listar. */
-static size_t formatar_entrada(const char *dir, const char *nome, int ehdir, int so_nome) {
+/* Recebe o nome JA COPIADO, e nao o struct dirent: ver o laco do comando_listar.
+ * O `dir_dirent` e o palpite do readdir; o stat, quando corre, sabe melhor. */
+static size_t formatar_entrada(const char *dir, const char *nome, int dir_dirent,
+                               int so_nome) {
     int escrito;
     if (so_nome) {
         escrito = snprintf(s_linha_lst, sizeof s_linha_lst, "%s\r\n", nome);
         return coube(escrito);
     }
+    int ehdir = dir_dirent;
     unsigned long tam = 0;
     char data[16] = "Jan 01 00:00";
 
@@ -449,7 +478,15 @@ static void comando_listar(int ctrl, int *dados, const char *caminho, int so_nom
         if (!vivo) { erro = 1; break; }
         if (!tem) break;
         size_t bytes = formatar_entrada(caminho, nome, ehdir, so_nome);
-        if (bytes && enviar_tudo(c, s_linha_lst, bytes) != 0) { erro = 1; break; }
+        if (!bytes) {
+            /* A politica deste laco e nao deixar cair entradas em silencio (ver
+             * o stat falhado, mais acima): uma entrada em falta e um dia de
+             * prova que o Hub nunca vai buscar. Inalcancavel hoje, mas se algum
+             * dia o snprintf falhar quero o nome no log e nao um dia a menos. */
+            ESP_LOGW(TAG, "entrada omitida da listagem: \"%s\"", nome);
+            continue;
+        }
+        if (enviar_tudo(c, s_linha_lst, bytes) != 0) { erro = 1; break; }
         /* Uma segunda ligacao nao espera pelo fim da listagem. */
         drenar_extra();
     }
@@ -484,6 +521,10 @@ static void comando_retr(int ctrl, int *dados, const char *caminho) {
     int erro = 0;
     long restante = tam; /* exactamente o que se anunciou, nem mais nem menos */
     while (restante > 0) {
+        /* Leitura dentro da trava (no ler_bloco), send fora dela — a mesma
+         * divisao do laco do comando_listar e pela mesma razao: o gancho de
+         * desmontagem espera no maximo por um bloco, nunca por um cliente
+         * lento a receber. */
         size_t quanto = restante < BLOCO ? (size_t)restante : (size_t)BLOCO;
         int n = ler_bloco(quanto);
         if (n <= 0) { erro = 1; break; } /* n < 0: o cartao saiu entre blocos */
@@ -536,7 +577,7 @@ static void comando_size(int ctrl, const char *caminho) {
 /* O ftp_proto colapsa LIST e NLST na mesma accao (o caminho resolve-se igual),
  * portanto o formato da listagem so se sabe olhando para o verbo da linha crua.
  * E aqui a unica leitura de comando fora do modulo testado, e fica assim em vez
- * de acrescentar um campo a um modulo que ja tem 43 testes por cima. */
+ * de acrescentar um campo a um modulo que ja tem uma suite de host por cima. */
 static int e_nlst(const char *linha) {
     static const char v[] = "NLST";
     for (int i = 0; i < 4; i++) {
