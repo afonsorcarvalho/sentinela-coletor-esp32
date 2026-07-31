@@ -99,10 +99,14 @@ static long ler(const char *p, char *out, size_t max) {
     return n;
 }
 
-static void cabecalho(int tipo, char *out, size_t max) {
+static void cabecalho_de(int tipo, const char *data, char *out, size_t max) {
     TEST_ASSERT_GREATER_THAN_INT(0, formato_montar_cabecalho(
         out, max, tipo ? "alarmes" : "leituras", "COL-TEST-01", "HUB-TEST-01",
-        "AA:BB:CC:DD", DATA, "-03:00", "0.1.0", "CLI-000123", "SITE-0001"));
+        "AA:BB:CC:DD", data, "-03:00", "0.1.0", "CLI-000123", "SITE-0001"));
+}
+
+static void cabecalho(int tipo, char *out, size_t max) {
+    cabecalho_de(tipo, DATA, out, max);
 }
 
 /* Uma linha de corpo valida encadeada a partir de `h`, que avanca. */
@@ -118,10 +122,10 @@ static void linha_boa(char *dst, size_t max, char *h, unsigned seq, const char *
 
 /* cab + hdr_sig + `n` linhas boas. Devolve a semente em `seed` e o ultimo elo
  * em `fim`. */
-static void montar_parcial(const char *caminho, int tipo, unsigned n,
-                           char *seed, char *fim) {
+static void montar_parcial_em(const char *caminho, int tipo, const char *data,
+                              unsigned n, char *seed, char *fim) {
     char cab[1024], corpo[4096] = {0}, linha[1024], h[FORMATO_HASH_HEX];
-    cabecalho(tipo, cab, sizeof cab);
+    cabecalho_de(tipo, data, cab, sizeof cab);
     formato_hash_seed(cab, seed);
     strcpy(h, seed);
     snprintf(corpo, sizeof corpo, "%s# hdr_sig: SIGDOCABECALHO\n", cab);
@@ -131,6 +135,11 @@ static void montar_parcial(const char *caminho, int tipo, unsigned n,
     }
     escrever(caminho, corpo);
     strcpy(fim, h);
+}
+
+static void montar_parcial(const char *caminho, int tipo, unsigned n,
+                           char *seed, char *fim) {
+    montar_parcial_em(caminho, tipo, DATA, n, seed, fim);
 }
 
 /* ---------------------------------------------------------------- saudavel */
@@ -442,6 +451,67 @@ void test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado(void) {
     TEST_ASSERT_NOT_NULL(strstr(guardado, "|SNR-01|"));
 }
 
+/* ------------------------------------------------- varredura de orfaos --- */
+
+#define ONTEM  "2026-07-26"
+#define O_L    DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_leituras.parcial"
+#define O_LT   DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_leituras.txt"
+#define O_A    DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_alarmes.parcial"
+#define O_AT   DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_alarmes.txt"
+/* Mesmo dia, mesmo hub, OUTRO coletor: esta no cartao mas nao e nosso. */
+#define O_X    DIR_T "/" ONTEM "_HUB-TEST-01-COL-VIZINHO_leituras.parcial"
+
+static int existe_ficheiro(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/*
+ * Uma queda de energia deixa o dia por selar, e nada mais no sistema volta a
+ * tocar-lhe: o `.parcial` diz ao Pi para nao o levar. Sem esta varredura o dia
+ * fica preso no cartao para sempre.
+ *
+ * As tres coisas que este teste prova sao as tres que se podem partir sozinhas:
+ * selar o que ficou para tras, NAO selar o dia que ainda esta a ser escrito
+ * (isso apagava a coleta do proprio dia — o arquivo_abrir passaria a devolver
+ * ARQUIVO_JA_SELADO ate a meia-noite), e nao tocar no ficheiro de outro coletor
+ * que esteja no mesmo cartao.
+ */
+void test_varredura_sela_orfaos_e_poupa_hoje_e_os_alheios(void) {
+    remove(O_L); remove(O_LT); remove(O_A); remove(O_AT); remove(O_X);
+
+    char seed[FORMATO_HASH_HEX], fim[FORMATO_HASH_HEX], buf[8192];
+    montar_parcial_em(O_L, 0, ONTEM, 2, seed, fim);
+    montar_parcial_em(O_A, 1, ONTEM, 0, seed, fim);   /* alarmes sem eventos */
+    montar_parcial_em(P_L, 0, DATA, 1, seed, fim);    /* o dia de hoje, em curso */
+    escrever(O_X, "nao e nosso\n");
+
+    arquivo_t modelo = novo(0);
+    TEST_ASSERT_EQUAL_INT(2, arquivo_selar_orfaos(&modelo, DATA));
+
+    /* Ontem: selado, com o rodape certo para cada tipo. */
+    TEST_ASSERT_EQUAL_INT(0, existe_ficheiro(O_L));
+    TEST_ASSERT_EQUAL_INT(0, existe_ficheiro(O_A));
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(O_LT, buf, sizeof buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\n# total_linhas: 2\n"));
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(O_AT, buf, sizeof buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\n# total_eventos: 0\n"));
+
+    /* Hoje: intocado. */
+    TEST_ASSERT_EQUAL_INT(1, existe_ficheiro(P_L));
+    TEST_ASSERT_EQUAL_INT(0, existe_ficheiro(T_L));
+
+    /* Do vizinho: intocado, e nao conta. */
+    TEST_ASSERT_EQUAL_INT(1, existe_ficheiro(O_X));
+
+    /* Idempotente: uma segunda passagem nao tem nada para fazer. */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar_orfaos(&modelo, DATA));
+
+    remove(O_LT); remove(O_AT); remove(O_X);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_saudavel_retoma_sem_truncar);
@@ -460,5 +530,6 @@ int main(void) {
     RUN_TEST(test_ultima_linha_sem_newline_e_descartada);
     RUN_TEST(test_cr_no_cabecalho_nao_apaga_o_dia);
     RUN_TEST(test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado);
+    RUN_TEST(test_varredura_sela_orfaos_e_poupa_hoje_e_os_alheios);
     return UNITY_END();
 }

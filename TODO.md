@@ -9,23 +9,32 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Onde isto está
 
-A cadeia do sensor ao servidor está de pé e verificada com sinal real:
-**RS-485 → escala/calibração → detector de alarme → vidro, cartão SD e MQTT.**
-T4, T5, T6, T9 e T10 fechadas; cartão montado e a escrever; WiFi e hora por NTP
-no formato exacto do contrato.
+**O coletor produz prova.** A cadeia inteira está ligada ao laço de produção e
+verificada contra o `ingestao/validador.py` real:
+**RS-485 → escala/calibração → detector → vidro, MQTT e ARQUIVO DIÁRIO ASSINADO.**
 
-**O que falta para o coletor cumprir aquilo para que existe:** a prova. O ficheiro
-diário assinado — T1–T3 (SHA-256, cabeçalho canónico, linha), T7 (assinador
-ECDSA) e T8 (ficheiro com `.parcial`, cadeia de hash e reparo de cauda). Até lá o
-que há é telemetria, que é conveniência, não prova. T1–T3 correm no host, sem
-hardware, e são o caminho mais curto.
+2026-07-30, placa `COL-ESP32-02` (COM9), config v8 descida por MQTT retido, dia
+`2026-07-30` selado pelo próprio laço e levado ao hub:
 
-**Dois valores ainda inventados** (10…40 °C e −25…25 Pa em `coleta.c`): a T11
-(2026-07-30) construiu o agente que os substitui — `config_vigente()` já entrega
-ids e limiares validados — mas **a coleta ainda não os lê**. A troca pertence à
-task de ligação, junto com arquivo e assinador; ver "Deixado em aberto pela T11"
-abaixo. Até lá, um alarme deste coletor continua a provar que a cadeia funciona,
-não que houve desvio real.
+```
+--- leituras ---  status_validacao: valido   motivo: None   total_linhas: 318
+--- alarmes  ---  status_validacao: valido   motivo: None   total_linhas: 0
+```
+
+Repetido depois das correccoes da revisao, com a config v10 e um ficheiro novo:
+
+```
+--- arquivo2.txt ---  status_validacao: valido   motivo: None   total_linhas: 32
+--- alarmes2.txt ---  status_validacao: valido   motivo: None   total_linhas: 0
+```
+
+Os ids, os canais e os limiares vêm agora do cadastro (`config_copiar_vigente`),
+não de tabela nenhuma no código. Já não há valores inventados em `coleta.c`.
+
+**O que o laço ainda não prova é um VALOR:** o RS-485 da COM9 não tem
+dispositivo, portanto as 318 linhas são todas `sensor_offline`. O caminho está
+provado ponta a ponta; o número lá dentro é que ainda não veio de um transdutor.
+Repetir na `COL-ESP32-01` (COM3, com o N4AIB16) quando ela puder ser gravada.
 
 ### Armadilha recorrente: `sdkconfig.coletor` ignora o `sdkconfig.defaults`
 O ficheiro gerado **persiste** e não reflecte alterações posteriores aos defaults.
@@ -79,9 +88,84 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Deixado em aberto pela ligacao coleta<->arquivo (2026-07-30)
+
+Os nove riscos que a task recebeu por escrito estao todos fechados e
+verificados, e a revisao fechou mais quatro por cima deles (ver "Feito"). O que
+fica em aberto:
+
+- [ ] **Um REINICIO a meio do dia solta o congelamento do instantaneo.** A
+  variante SEM reinicio esta fechada — o congelamento passou a estar preso ao
+  DIA (`s_cfg_dia`) e nao ao "ha ficheiro aberto", portanto uma falha de
+  gravacao ou o cartao a sair ja nao abrem a porta a config nova. O que sobra e
+  o reinicio: o `s_cfg_dia` vive em RAM, e depois de arrancar nao ha como saber
+  com que config o `.parcial` que esta no cartao foi criado — o cabecalho nao
+  regista a `config_version`. O arranque adopta a config corrente e retoma o
+  mesmo ficheiro.
+  **Observado na bancada:** v7 (16 canais) escreveu ate a linha 290, reiniciou-se,
+  e a v8 (2 canais) continuou a partir da 291 no MESMO ficheiro. A cadeia esta
+  intacta e o validador aceita — o cabecalho nao contem cadastro de canais — mas
+  o dia fica com dois conjuntos de `sensor_id`, e o servidor ingere ids que o
+  cabecalho assinado nunca declarou.
+  **Caso pior:** se o `coletor_id` ou o `hub_id` mudarem, o NOME do ficheiro
+  muda, o arranque cria um `.parcial` novo para o mesmo dia, e o antigo fica
+  orfao com um nome que a varredura — que monta os nomes a partir dos ids
+  CORRENTES — nunca mais consegue formar. Fica no cartao para sempre.
+  Fechar isto exige comparar o cabecalho do `.parcial` existente com o
+  instantaneo antes de retomar, ou varrer por padrao em vez de por nome.
+
+- [ ] **Passar o `timezone_offset` da config ao `relogio.c`.** O risco imediato
+  esta TAPADO pela porta da frente: o `config_parse` recusa agora qualquer
+  `timezone_offset` que nao seja `-03:00`, com teste de host. A razao e que o
+  campo entra no cabecalho ASSINADO mas nao chega ao relogio — o `relogio.c` tem
+  o fuso fixo em `TZ_COLETOR "<-03>3"` e e de la que sai o offset de CADA LINHA.
+  Um cadastro com `-05:00` produzia um ficheiro cujo cabecalho diz -05:00 e
+  cujas linhas dizem todas -03:00, e como o validador do servidor e puramente
+  criptografico esse ficheiro VALIDAVA. Uma hora errada que valida e a pior
+  coisa que uma trilha de auditoria pode conter.
+  **O que falta e o arranjo de verdade:** o `relogio_iniciar()` passar a receber
+  o fuso da config (e a re-aplica-lo na viragem do dia, nunca a meio), e so
+  entao levantar a recusa no `config_parse`. Ate la, um cliente fora de
+  `-03:00` nao arranca — e isso e melhor do que arrancar a mentir.
+
+- [x] ~~**A marca de agua da pilha nao foi RE-medida com o laco completo.**~~ —
+  MEDIDA 2026-07-30, e agora e medida sozinha: o batimento loga
+  `uxTaskGetStackHighWaterMark` de 30 em 30 s. Na bancada, mesma placa, mesma
+  tarefa `coleta` de 8192 bytes:
+  **4580 bytes livres sem arquivo aberto, 2724 com o arquivo a assinar** — ou
+  seja ~5,5 kB de pico com a cadeia inteira (leitor -> detector -> formato ->
+  assinador -> FatFs -> SPI) e a varredura de orfaos por baixo. Os 4096 antigos
+  nao chegavam, e os 8192 tem 33% de folga. O numero antigo (2304 livres) era da
+  `test_target_arquivo` e incluia o Unity e os buffers do teste; ja nao e ele que
+  se cita.
+
+- [ ] **As `linhas_descartadas` continuam so no log.** O DESIGN §"Regra de ouro"
+  manda leva-las ao diagnostico E ao MQTT. A ligacao ja tem o cliente MQTT a
+  mao; nao foi feito porque nao estava nos nove riscos e nao ha campo no
+  payload de status para isso.
+
+- [ ] **CROSS-REPO `odoo_sentinela`: as agregacoes contam as leituras offline.**
+  Uma leitura `sensor_offline` leva `valor = 0.0`, e as continuous aggregates do
+  hub nao filtram por estado — `timescale/init.sql:34-44` e `51-60` fazem
+  `min/max/avg(valor)` agrupado so por sensor e bucket. As 318 linhas offline
+  que esta bancada gravou hoje sao 318 zeros nos rollups horario e diario.
+  **Precisa de `WHERE status_leitura = 'ok'` nas duas vistas ANTES de aparecer
+  dado de transdutor a serio**, senao as primeiras leituras verdadeiras caem
+  dentro de agregados ja poluidos. Nao e deste repositorio; e consequencia
+  directa de gravarmos a linha offline, que o DESIGN §172 manda gravar.
+
+- [ ] **`ARQUITETURA.md` §4 esta desactualizado por esta task** — descreve o
+  `montar_canais()` com a tabela fixa, o batimento a contar ciclos, e diz que
+  "gravação em arquivo assinado ainda não está integrada a este loop". As tres
+  frases deixaram de ser verdade. §5 tambem ganha o `arquivo_selar_orfaos` e a
+  regra do instantaneo. **Perguntar ao user antes de mexer** (CLAUDE.md do
+  projecto).
+
 ### Deixado em aberto pela T11 — agente de configuracao (2026-07-30)
 
-- [ ] **A coleta ainda NAO le a config.** O `config_vigente()` ja devolve uma
+- [x] ~~**A coleta ainda NAO le a config.**~~ — FEITO 2026-07-30. O
+  `montar_canais()` e a tabela `PADRAO[]` foram apagados; canais, ids, fuso,
+  `alarme_n` e `alarme_margem` vem de `config_copiar_vigente()`. Antigo: O `config_vigente()` ja devolve uma
   config validada (do NVS, do broker ou o fallback RDC 15) e o batimento de
   status ja publica a `config_version` verdadeira, mas o `montar_canais()` do
   `coleta.c` continua com a tabela fixa de dois canais e os limiares
@@ -93,7 +177,9 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   assinado). Fazer isto sozinho aqui trocaria dois canais que funcionam na
   bancada por quatro canais de fallback que ninguem mediu.
 
-- [ ] **O fallback RDC 15 nao tem escala nem faixa, de proposito, e isso
+- [x] ~~**Decidir o que mostrar no vidro em fallback.**~~ — FEITO 2026-07-30:
+  status `por_configurar` (o tile fica cinzento e o valor congela), sem alarme,
+  sem publicacao e sem ficheiro. Antigo: **O fallback RDC 15 nao tem escala nem faixa, de proposito, e isso
   significa que os seus valores nao sao leituras.** Nao se sabe que transdutor
   esta ligado, portanto `tem_map = 0` e o valor que sai e o bruto do ADC
   comparado com 18-22 C. Ou seja: um coletor em fallback vai alarmar quase de
@@ -158,7 +244,10 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   grava sao os campos de bootstrap (o `mqtt_cliente` le `mqtt_host`,
   `mqtt_porta`, `coletor_id` e `hub_id` do NVS).
 
-- [ ] **OS DOIS `coletor_id`, e a recomendacao para os reconciliar.** O
+- [x] ~~**OS DOIS `coletor_id`.**~~ — FEITO 2026-07-30: o `config_aplicar` leva o
+  id do topico (`mqtt_coletor_id()`) e devolve `CONFIG_ERRO_OUTRO_COLETOR` se
+  nao bater; o `config_carregar_nvs` faz a mesma comparacao ao arrancar. Tres
+  testes de host e confirmado na bancada. Antigo: O
   `s_coletor` do `mqtt_cliente.c` (NVS, com `"COL-TEST-01"` por omissao) decide
   TODOS os topicos; o `coletor_id` da config decide o nome do ficheiro e o
   cabecalho assinado. Nada os compara, e uma discordancia nao tem sintoma
@@ -171,7 +260,9 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   passar o id de referencia pertence a task de ligacao, que ja vai mexer nesta
   fronteira.
 
-- [ ] **Config a mudar a meio do dia com um `.parcial` aberto.** O cabecalho
+- [x] ~~**Config a mudar a meio do dia com um `.parcial` aberto.**~~ — FEITO
+  2026-07-30 pela forma preferida (instantaneo congelado ate a viragem). Nao
+  cobre o caso do REINICIO — ver a seccao nova acima. Antigo: O cabecalho
   canonico e hasheado UMA VEZ na criacao: mudar um id ou o `timezone_offset` a
   meio deixa o resto do dia debaixo de um cabecalho que ja nao o descreve, e
   mudar um `sensor_id` emite linhas para um sensor que o cadastro do cabecalho
@@ -181,7 +272,9 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
   o arquivo guardar uma COPIA em vez de aliasar a vigente, que e tambem o que
   fecha a corrida da troca de config a meio de um ciclo.
 
-- [ ] **Quando o `intervalo_leitura_s` entrar em vigor, o batimento de 30
+- [x] ~~**O batimento de 30 ciclos.**~~ — FEITO 2026-07-30: conta microssegundos
+  (`esp_timer_get_time`), como o `SD_VERIFICA_US`. Medido no broker: 31 s entre
+  publicacoes, contra os ~3 min que dava antes. Antigo:
   ciclos passa a ser um periodo de relogio que varia com o cadastro.** Ja esta
   registado abaixo que ele conta ciclos e nao tempo; com a config a mandar no
   ritmo do ciclo, o erro deixa de ser constante e passa a depender do cliente.
@@ -195,12 +288,15 @@ cabecalho ate aparecer corpo. O `# hdr_sig:` passou a ser o terminador do
 cabecalho, que e o que ele sempre foi na pratica. O que fica em aberto e o que
 so a task de ligacao a coleta pode fechar:
 
-- [ ] **A viragem do dia tem de SELAR antes de abrir o dia seguinte.** O
+- [x] ~~**A viragem do dia tem de SELAR antes de abrir o dia seguinte.**~~ —
+  FEITO 2026-07-30 (`selar_dia()` antes de `abrir_dia()`). Antigo: O
   `arquivo_abrir` fecha o descritor anterior sem selar, portanto um
   `abrir(dia_novo)` a meia-noite abandona o `.parcial` de ontem. Selar
   explicitamente primeiro, e so depois abrir.
 
-- [ ] **Ninguem varre `.parcial` orfaos no arranque.** O equivalente do
+- [x] ~~**Ninguem varre `.parcial` orfaos no arranque.**~~ — FEITO 2026-07-30:
+  `arquivo_selar_orfaos()`, com teste de host que prova que sela ontem, poupa
+  hoje e nao toca no ficheiro de outro coletor. Antigo: O equivalente do
   `recuperar_pendentes` do `hub/arquivo_diario.py`. Sem isso um dia que ficou
   por selar (queda de energia) nunca chega ao servidor — fica `incompleto` para
   sempre, se e que chega.
@@ -520,6 +616,70 @@ so a task de ligacao a coleta pode fechar:
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-07-30 — **O coletor produz prova** (ramo `feat/coletor-produz-prova`).
+  A ligacao entre `coleta.c`, `config_agente`, `arquivo` e `assinador`. Antes
+  disto o `nm` do `firmware.elf` mostrava `arquivo_*`, `assinador_*` e
+  `formato_encadear` todos deitados fora pelo `--gc-sections`, porque ninguem os
+  chamava; agora estao la e sao chamados a cada leitura.
+
+  **Criterio de aceitacao, cumprido:** um `.txt` selado pelo LACO DE PRODUCAO,
+  tirado da placa `COL-ESP32-02` e passado pelo `ingestao/validador.py` real no
+  hub — `valido`, `motivo: None`, **318 linhas** (leituras) e **0** (alarmes,
+  selado na mesma, que e a prova positiva de monitorizacao que o contrato exige
+  todos os dias).
+
+  O que a costura resolveu, e que estava escrito nas revisoes anteriores:
+  instantaneo da config em vez de alias e congelado enquanto o dia esta aberto;
+  selar antes de virar o dia; varrer `.parcial` orfaos no arranque; fechar os
+  descritores ANTES de o cartao ser desmontado (gancho novo
+  `armazenamento_ao_desmontar`); nao selar nem alarmar sem identidade do
+  cadastro; recusar config de outro `coletor_id`; batimento em microssegundos e
+  nao em ciclos; `intervalo_leitura_s` a mandar no ritmo da LEITURA sem congelar
+  o ritmo do ECRA. Tudo continua na tarefa `coleta`, que e o que serializa o SPI
+  e o expansor do CS.
+
+  Tambem aqui: o `assinador_iniciar()` **nunca era chamado** no `main.c`. Sem
+  ele as outras tres funcoes do modulo devolvem -1 e nenhum arquivo chegava a
+  ser criado — o `arquivo_abrir` precisa do fingerprint e do `hdr_sig` logo na
+  primeira linha do cabecalho.
+
+  **A revisao fechou mais quatro por cima disto**, e o primeiro era critico:
+
+  1. **O congelamento do instantaneo estava preso ao `s_arquivando`.** O
+     `largar_arquivos()` poe-no a zero em tres sitios que NAO sao a viragem do
+     dia — cartao desmontado e as duas falhas de gravacao — portanto UM fsync
+     falhado a meio do dia abria a porta a uma config nova. Com outro `hub_id`
+     isso criava um segundo `.parcial` para o mesmo dia, cadeia a recomecar em
+     seq=1, e o primeiro ficheiro — cheio de linhas assinadas — ficava com um
+     nome que a varredura nunca mais consegue formar. Agora prende-se ao DIA
+     (`s_cfg_dia`).
+  2. **Uma selagem falhada, ou o cartao a sair, deixavam a varredura de orfaos
+     carimbada como feita** para o resto do arranque, com a data de ontem ja
+     esquecida pelo `preparar()`. O `s_varreu_orfaos` volta a zero nos dois
+     caminhos.
+  3. **O `timezone_offset` chegava ao cabecalho assinado mas nao ao relogio**
+     (o `relogio.c` tem o fuso fixo). Um cadastro `-05:00` produzia um ficheiro
+     com cabecalho a -05:00 e 300 linhas a -03:00 — e o validador, sendo
+     puramente criptografico, ACEITAVA-O. Recusado a entrada ate o relogio
+     aprender o fuso.
+  4. **O `mqtt_coletor_id()` carimbava o id de compilacao se o NVS nao
+     abrisse**, e o comentario que dizia porque e que isso nao acontece nomeava
+     o `ui_iniciar()`, que nao faz `nvs_flash_init` nenhum — quem o faz e o
+     `assinador_iniciar()` que esta catorze linhas acima no main.c. Corrigidos
+     os dois: o latch e o comentario.
+
+  E, apanhado na propria bancada ao re-fazer a aceitacao: o `s_dia_recusado`
+  guardava "este dia ja esta selado", mas isso e um facto sobre um NOME de
+  ficheiro, e o nome vem dos ids. Identidade nova, nome novo — a recusa tinha de
+  cair, senao o coletor ficava calado ate a meia-noite por causa de um ficheiro
+  que ja nao era o dele.
+
+  **215 testes de host**, 20 novos. Os 14 do `test_coleta_arquivo` sao a
+  primeira cobertura que o `coleta.c` alguma vez teve, e foi exactamente onde os
+  dois defeitos caros viviam: o `manter_arquivo` e uma funcao pura de cinco
+  entradas e nunca precisou de placa. 5 mutacoes, cada uma a derrubar o teste
+  pretendido.
 
 - 2026-07-30 — **T11: agente de configuracao** (ramo `feat/agente-config`).
   `src/rede/config_agente.{c,h}` + `test/test_config/` (55 testes de host) +

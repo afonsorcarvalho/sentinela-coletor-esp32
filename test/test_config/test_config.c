@@ -42,6 +42,11 @@
 
 static const char *J_CHEIO = ENVELOPE("7", CANAL_CHEIO);
 
+/* O coletor_id do TOPICO subscrito — no alvo vem do mqtt_coletor_id(). Tem de
+ * bater com o `coletor_id` de dentro da config, senao o aparelho selava prova
+ * em nome de outro. */
+#define REF "COL-TEST-01"
+
 static int parse(const char *j, config_t *c) {
     return config_parse(j, strlen(j), c);
 }
@@ -554,14 +559,35 @@ void test_timezone_vazio_fica_no_default(void) {
     TEST_ASSERT_EQUAL_STRING("-03:00", c.tz_offset);
 }
 
-void test_timezone_positivo_e_aceite(void) {
+/*
+ * Um fuso BEM FORMADO que nao seja "-03:00" e recusado — e a recusa e o ponto.
+ *
+ * O campo entra no cabecalho ASSINADO mas nao chega ao relogio: o relogio.c tem
+ * o fuso fixo em TZ_COLETOR e e de la que sai o offset de cada linha. Aceitar
+ * "+05:30" produzia um ficheiro cujo cabecalho diz +05:30 e cujas 300 linhas
+ * dizem todas -03:00, e como o validador do servidor e puramente criptografico
+ * esse ficheiro VALIDA. Uma hora errada que valida e a pior coisa que uma
+ * trilha de auditoria pode conter.
+ *
+ * Levantar esta recusa exige primeiro passar o fuso da config ao relogio.c.
+ */
+void test_timezone_bem_formado_mas_diferente_de_03_e_recusado(void) {
     static const char *j =
         "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
         "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
         "\"timezone_offset\":\"+05:30\",\"canais\":[]}";
     config_t c;
+    TEST_ASSERT_EQUAL_INT(-1, parse(j, &c));
+}
+
+void test_timezone_03_explicito_e_aceite(void) {
+    static const char *j =
+        "{\"config_version\":7,\"coletor_id\":\"COL-TEST-01\",\"hub_id\":\"HUB-TEST-01\","
+        "\"cliente_id\":\"CLI-000123\",\"site_id\":\"SITE-0001\","
+        "\"timezone_offset\":\"-03:00\",\"canais\":[]}";
+    config_t c;
     TEST_ASSERT_EQUAL_INT(0, parse(j, &c));
-    TEST_ASSERT_EQUAL_STRING("+05:30", c.tz_offset);
+    TEST_ASSERT_EQUAL_STRING("-03:00", c.tz_offset);
 }
 
 /*
@@ -682,7 +708,7 @@ void test_id_maior_que_o_campo_e_rejeitado_sem_truncar(void) {
 void test_versao_maior_e_aplicada(void) {
     config_t vigente;
     config_padrao_rdc15(&vigente);
-    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO)));
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
     TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
     TEST_ASSERT_EQUAL_STRING("COL-TEST-01", vigente.coletor_id);
 }
@@ -690,13 +716,13 @@ void test_versao_maior_e_aplicada(void) {
 void test_versao_igual_e_ignorada_e_nao_mexe_na_vigente(void) {
     config_t vigente;
     config_padrao_rdc15(&vigente);
-    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO)));
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
 
     static const char *igual = ENVELOPE("7",
         "{\"ch\":9,\"sensor_id\":\"SNR-OUTRO\",\"area_id\":\"A\","
         "\"tipo_medida\":\"temperatura\",\"unidade\":\"C\","
         "\"protocolo_origem\":\"4-20ma\"}");
-    TEST_ASSERT_EQUAL_INT(-2, config_aplicar(&vigente, igual, strlen(igual)));
+    TEST_ASSERT_EQUAL_INT(-2, config_aplicar(&vigente, igual, strlen(igual), REF));
     TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
     TEST_ASSERT_EQUAL_STRING("SNR-EXP-TEMP-01", vigente.canais[0].sensor_id);
 }
@@ -704,10 +730,10 @@ void test_versao_igual_e_ignorada_e_nao_mexe_na_vigente(void) {
 void test_versao_menor_e_ignorada(void) {
     config_t vigente;
     config_padrao_rdc15(&vigente);
-    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO)));
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
 
     static const char *velha = ENVELOPE("6", CANAL_CHEIO);
-    TEST_ASSERT_EQUAL_INT(-2, config_aplicar(&vigente, velha, strlen(velha)));
+    TEST_ASSERT_EQUAL_INT(-2, config_aplicar(&vigente, velha, strlen(velha), REF));
     TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
 }
 
@@ -715,13 +741,13 @@ void test_versao_menor_e_ignorada(void) {
 void test_config_ma_nao_substitui_a_vigente(void) {
     config_t vigente;
     config_padrao_rdc15(&vigente);
-    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO)));
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
 
     static const char *forjada = ENVELOPE("9",
         "{\"ch\":1,\"sensor_id\":\"S1\\n# hub_id: OUTRO\",\"area_id\":\"A\","
         "\"tipo_medida\":\"temperatura\",\"unidade\":\"C\","
         "\"protocolo_origem\":\"4-20ma\"}");
-    TEST_ASSERT_EQUAL_INT(-1, config_aplicar(&vigente, forjada, strlen(forjada)));
+    TEST_ASSERT_EQUAL_INT(-1, config_aplicar(&vigente, forjada, strlen(forjada), REF));
 
     TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
     TEST_ASSERT_EQUAL_STRING("COL-TEST-01", vigente.coletor_id);
@@ -733,10 +759,58 @@ void test_config_ma_nao_substitui_a_vigente(void) {
 void test_lixo_nao_substitui_a_vigente(void) {
     config_t vigente;
     config_padrao_rdc15(&vigente);
-    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO)));
-    TEST_ASSERT_EQUAL_INT(-1, config_aplicar(&vigente, "{", 1));
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
+    TEST_ASSERT_EQUAL_INT(-1, config_aplicar(&vigente, "{", 1, REF));
     TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
     TEST_ASSERT_EQUAL_STRING("COL-TEST-01", vigente.coletor_id);
+}
+
+/* --- os DOIS coletor_id --------------------------------------------------- */
+
+/*
+ * O `coletor_id` do bootstrap decide o topico em que a config chega; o que vem
+ * dentro dela decide o nome do ficheiro no cartao e o cabecalho ASSINADO. Nada
+ * os comparava, e a discordancia so aparecia quando um auditor punha o ficheiro
+ * ao lado do broker.
+ */
+void test_config_de_outro_coletor_e_recusada(void) {
+    config_t vigente;
+    config_padrao_rdc15(&vigente);
+    TEST_ASSERT_EQUAL_INT(CONFIG_ERRO_OUTRO_COLETOR,
+                          config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), "COL-OUTRO"));
+    /* O que interessa nao e o -3: e a vigente nao ter ficado com a identidade
+     * do outro coletor. */
+    TEST_ASSERT_EQUAL_STRING("", vigente.coletor_id);
+    TEST_ASSERT_EQUAL_UINT(0, vigente.config_version);
+}
+
+/* Uma config de outro coletor com versao ALTA nao pode sequer competir: a
+ * comparacao de id corre antes da regra de versao. */
+void test_coletor_errado_com_versao_alta_nao_derruba_a_boa(void) {
+    config_t vigente;
+    config_padrao_rdc15(&vigente);
+    TEST_ASSERT_EQUAL_INT(0, config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), REF));
+
+    static const char *alheia =
+        "{\"config_version\":99,\"coletor_id\":\"COL-VIZINHO\","
+        "\"hub_id\":\"HUB-TEST-01\",\"cliente_id\":\"CLI-000123\","
+        "\"site_id\":\"SITE-0001\"}";
+    TEST_ASSERT_EQUAL_INT(CONFIG_ERRO_OUTRO_COLETOR,
+                          config_aplicar(&vigente, alheia, strlen(alheia), REF));
+    TEST_ASSERT_EQUAL_UINT(7, vigente.config_version);
+    TEST_ASSERT_EQUAL_STRING("COL-TEST-01", vigente.coletor_id);
+}
+
+/* Sem referencia nao ha como saber se a config e para este aparelho, e o lado
+ * seguro dessa duvida e nao aceitar. */
+void test_sem_referencia_nao_se_aplica_nada(void) {
+    config_t vigente;
+    config_padrao_rdc15(&vigente);
+    TEST_ASSERT_EQUAL_INT(CONFIG_ERRO_OUTRO_COLETOR,
+                          config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), NULL));
+    TEST_ASSERT_EQUAL_INT(CONFIG_ERRO_OUTRO_COLETOR,
+                          config_aplicar(&vigente, J_CHEIO, strlen(J_CHEIO), ""));
+    TEST_ASSERT_EQUAL_STRING("", vigente.coletor_id);
 }
 
 /* --- fallback regulatorio ------------------------------------------------- */
@@ -816,7 +890,8 @@ int main(void) {
     RUN_TEST(test_cert_ver_fora_da_gama_e_rejeitado);
     RUN_TEST(test_timezone_sem_forma_valida_e_rejeitado);
     RUN_TEST(test_timezone_vazio_fica_no_default);
-    RUN_TEST(test_timezone_positivo_e_aceite);
+    RUN_TEST(test_timezone_bem_formado_mas_diferente_de_03_e_recusado);
+    RUN_TEST(test_timezone_03_explicito_e_aceite);
     RUN_TEST(test_id_de_47_cabe_inteiro);
     RUN_TEST(test_id_de_48_e_rejeitado);
     RUN_TEST(test_parse_falhado_zera_a_saida);
@@ -831,6 +906,9 @@ int main(void) {
     RUN_TEST(test_versao_menor_e_ignorada);
     RUN_TEST(test_config_ma_nao_substitui_a_vigente);
     RUN_TEST(test_lixo_nao_substitui_a_vigente);
+    RUN_TEST(test_config_de_outro_coletor_e_recusada);
+    RUN_TEST(test_coletor_errado_com_versao_alta_nao_derruba_a_boa);
+    RUN_TEST(test_sem_referencia_nao_se_aplica_nada);
     RUN_TEST(test_fallback_regulatorio_tem_limiares);
     RUN_TEST(test_fallback_nao_inventa_identidade);
     RUN_TEST(test_config_do_cadastro_tem_identidade_completa);

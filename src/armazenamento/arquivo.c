@@ -7,6 +7,7 @@
  * revisao encontrou eram todos de parsing de texto, todos reproduziveis em
  * segundos sem placa nenhuma. A suite de alvo fica com o que so o alvo tem.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -429,4 +430,102 @@ int arquivo_selar(arquivo_t *a) {
     ESP_LOGI(TAG, "selado %s com %u linha(s)", txt, a->seq - 1);
     a->data_atual[0] = '\0';
     return 0;
+}
+
+/*
+ * Quantos dias por selar se levam de uma vez. Oito sao mais de uma semana de
+ * quedas de energia seguidas sem ninguem ir la; o que passar disso fica para o
+ * arranque seguinte, e o log diz que ficou.
+ */
+#define ORFAOS_MAX 8
+
+/* "AAAA-MM-DD" a olho: so a FORMA, nao o calendario. Chega para nao gastar um
+ * lugar da lista com um `.parcial` que nao e nosso. */
+static int eh_data(const char *s) {
+    for (int i = 0; i < 10; i++) {
+        if (i == 4 || i == 7) {
+            if (s[i] != '-') return 0;
+        } else if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje) {
+    if (!modelo || !data_hoje || strlen(data_hoje) != 10) return -1;
+
+    DIR *d = opendir(SD_PONTO_MONTAGEM);
+    if (!d) {
+        ESP_LOGE(TAG, "nao consegui abrir %s para varrer orfaos", SD_PONTO_MONTAGEM);
+        return -1;
+    }
+
+    /*
+     * Duas passagens, e a razao e o FatFs: selar RENOMEIA, e mexer na
+     * directoria a meio de um readdir e comportamento por conta da casa. Aqui
+     * so se recolhem DATAS; a selagem vem depois, com a directoria quieta.
+     *
+     * A data e os 10 primeiros caracteres do nome. Nao se tenta ler mais nada
+     * dele — o segmento `<hub>-<coletor>` e ambiguo porque os dois ids podem
+     * conter '-' (arquivo.h). Quem decide se o ficheiro e nosso e o
+     * montar_caminhos, na segunda passagem: se o caminho que ELE monta existir,
+     * o ficheiro e nosso; se nao, nao e, e nem se lhe toca.
+     */
+    char dias[ORFAOS_MAX][11];
+    int n_dias = 0, de_fora = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *nome = e->d_name;
+        size_t n = strlen(nome);
+        if (n < 11 || nome[10] != '_' || strcmp(nome + n - 8, ".parcial") != 0) continue;
+
+        char data[11];
+        memcpy(data, nome, 10);
+        data[10] = '\0';
+        /* Tem de PARECER uma data. Sem isto qualquer `.parcial` de outra coisa
+         * com 10 caracteres antes do '_' gastava um dos ORFAOS_MAX lugares e
+         * podia empurrar um dia mesmo por selar para o arranque seguinte. */
+        if (!eh_data(data)) continue;
+        /* O dia de hoje esta a ser escrito neste instante: sela-lo aqui punha o
+         * `.txt` no lugar e o arquivo_abrir passava a devolver ARQUIVO_JA_SELADO
+         * para o resto do dia — ou seja, a varredura de recuperacao apagava a
+         * coleta do proprio dia. */
+        if (strcmp(data, data_hoje) == 0) continue;
+
+        int repetido = 0;
+        for (int i = 0; i < n_dias; i++) {
+            if (strcmp(dias[i], data) == 0) { repetido = 1; break; }
+        }
+        if (repetido) continue;
+        if (n_dias == ORFAOS_MAX) { de_fora++; continue; }
+        memcpy(dias[n_dias++], data, 11);
+    }
+    closedir(d);
+    if (de_fora) {
+        /* FICHEIROS, nao dias: um dia com leituras e alarmes conta duas vezes
+         * aqui. O numero serve para dizer "ficou coisa por selar", nao para
+         * contar dias. */
+        ESP_LOGW(TAG, "mais de %d dias por selar; %d ficheiro(s) ficam para o "
+                      "proximo arranque", ORFAOS_MAX, de_fora);
+    }
+
+    int selados = 0;
+    for (int i = 0; i < n_dias; i++) {
+        for (int tipo = 0; tipo < 2; tipo++) {
+            arquivo_t a = *modelo;
+            a.f = NULL;                    /* nunca herdar o descritor do modelo */
+            a.tipo = tipo;
+            char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
+            if (montar_caminhos(&a, dias[i], parcial, txt) != 0) continue;
+            if (existe(parcial) != 1) continue;   /* de outro coletor, ou nao ha */
+            memcpy(a.data_atual, dias[i], 11);
+            if (arquivo_selar(&a) == 0) {
+                selados++;
+            } else {
+                ESP_LOGE(TAG, "orfao %s ficou por selar", parcial);
+            }
+        }
+    }
+    return selados;
 }

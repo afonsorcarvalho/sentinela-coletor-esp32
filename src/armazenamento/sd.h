@@ -40,6 +40,22 @@ int armazenamento_montado(void);
  */
 int armazenamento_reavaliar(void);
 
+/*
+ * Gancho chamado IMEDIATAMENTE ANTES de o armazenamento_reavaliar desmontar o
+ * cartao, e so nesse caminho. Quem tem ficheiros abertos fecha-os aqui.
+ *
+ * Existe porque o esp_vfs_fat_sdcard_unmount liberta o FIL por baixo de
+ * qualquer FILE* que continue aberto: o descritor fica com ar de valido e a
+ * escrita seguinte — ou o proprio fclose — passa por memoria que ja nao e dele.
+ * O arquivo diario mantem dois descritores abertos entre linhas de proposito
+ * (reabrir custa reler e re-verificar o dia inteiro), portanto nao havia como
+ * ele adivinhar o instante da remocao a tempo.
+ *
+ * Corre na tarefa de quem chamou reavaliar, sincronamente. Um so gancho: se
+ * algum dia houver dois donos de ficheiros, isto passa a lista.
+ */
+void armazenamento_ao_desmontar(void (*cb)(void));
+
 /* Espaco do volume. Devolve 0 em sucesso; nao mexe nas saidas em erro. */
 int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb);
 

@@ -114,6 +114,24 @@ int arquivo_selar(arquivo_t *a);
 int arquivo_fechar(arquivo_t *a);
 
 /*
+ * Sela todos os `.parcial` DESTE coletor que nao sejam de `data_hoje`.
+ * Equivale ao `recuperar_pendentes` do hub/arquivo_diario.py.
+ *
+ * Uma queda de energia deixa o dia por selar, e nada mais no sistema volta a
+ * tocar-lhe: o `.parcial` diz ao Pi para nao o levar, portanto sem esta
+ * varredura o dia fica preso no cartao para sempre. Chamar UMA VEZ no arranque,
+ * depois de haver cartao, hora e identidade — os tres sao precisos: o nome do
+ * ficheiro leva a data e os ids, e `data_hoje` e o que impede a varredura de
+ * selar o dia que ainda esta a ser escrito.
+ *
+ * `modelo` so e lido para os ids e o `tz_offset`/`firmware`; o `tipo`, a
+ * `data_atual` e o descritor sao postos por dentro. Devolve quantos selou, ou
+ * -1 se nao conseguiu sequer ler a directoria. Um `.parcial` que nao consiga
+ * selar (sem cabecalho, por exemplo) e saltado com log — nao apaga nada.
+ */
+int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje);
+
+/*
  * Recalcula a cadeia do ficheiro linha a linha e TRUNCA a partir da primeira
  * que nao bate. Devolve o hash e o seq com que se retoma, e quantas linhas
  * foram deitadas fora.

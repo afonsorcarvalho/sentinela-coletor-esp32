@@ -635,18 +635,40 @@ void ui_registrar_sensor(const char *sensor_id, const char *area_id,
                          const char *unidade, int tem_min, double limite_min,
                          int tem_max, double limite_max) {
     ui_lock();
-    if (ui_n_sensores < UI_MAX_SENSORES) {
-        ui_sensor_t *s = &ui_sensores[ui_n_sensores++];
+    /*
+     * IDEMPOTENTE por sensor_id. A coleta re-regista a tabela inteira sempre
+     * que a config muda, e sem esta busca cada nova versao acrescentava um
+     * segundo tile para a MESMA entrada fisica — o ui_buscar_sensor devolve o
+     * primeiro, portanto o duplicado nunca mais receberia leitura nenhuma e
+     * ficava para sempre em "sem_leitura" ao lado do bom. Re-registar
+     * ACTUALIZA area, unidade e limiares; nao zera o historico nem o tile.
+     */
+    ui_sensor_t *s = ui_buscar_sensor(sensor_id);
+    if (!s && ui_n_sensores < UI_MAX_SENSORES) {
+        s = &ui_sensores[ui_n_sensores++];
         memset(s, 0, sizeof *s);
         s->usado = true;
         snprintf(s->sensor_id, sizeof s->sensor_id, "%s", sensor_id);
+        snprintf(s->status, sizeof s->status, "%s", "sem_leitura");
+    }
+    if (s) {
         snprintf(s->area_id, sizeof s->area_id, "%s", area_id ? area_id : "");
         snprintf(s->unidade, sizeof s->unidade, "%s", unidade ? unidade : "");
-        snprintf(s->status, sizeof s->status, "%s", "sem_leitura");
         s->tem_min = tem_min; s->limite_min = limite_min;
         s->tem_max = tem_max; s->limite_max = limite_max;
         ui_dashboard_marcar_sujo();
     }
+    ui_unlock();
+}
+
+void ui_limpar_sensores(void) {
+    ui_lock();
+    /* O `tile` aponta para objectos LVGL que o ui_dashboard_reconstruir vai
+     * deitar fora com um lv_obj_clean; zerar a lista aqui e marcar sujo deixa
+     * essa reconstrucao acontecer na tarefa do LVGL, que e onde pode acontecer. */
+    memset(ui_sensores, 0, sizeof ui_sensores);
+    ui_n_sensores = 0;
+    ui_dashboard_marcar_sujo();
     ui_unlock();
 }
 

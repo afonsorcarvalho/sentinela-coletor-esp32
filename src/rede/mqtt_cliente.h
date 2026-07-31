@@ -22,6 +22,20 @@ int mqtt_iniciar(void);
 
 int mqtt_ligado(void);
 
+/*
+ * O `coletor_id` do BOOTSTRAP (NVS "coletor"/"coletor_id", com "COL-TEST-01"
+ * por omissao). E ele que decide todos os topicos, incluindo aquele em que a
+ * config chega — portanto e a referencia contra a qual o `coletor_id` que vem
+ * DENTRO da config tem de bater. O da config decide o nome do ficheiro no
+ * cartao e o cabecalho assinado; uma discordancia entre os dois nao tem sintoma
+ * nenhum ate um auditor por o ficheiro ao lado do broker.
+ *
+ * Le o NVS na primeira chamada, portanto e valido antes de mqtt_iniciar() — o
+ * config_agente_iniciar() corre primeiro de proposito (a config e retida) e
+ * precisa da referencia nessa altura.
+ */
+const char *mqtt_coletor_id(void);
+
 /* Vazio enquanto nao houver falha. Distingue "sem rede" de "auth recusada",
  * que o design §5.2 exige: o primeiro e erro de campo, o segundo e erro de
  * cadastro no Odoo, e um "erro" generico manda o tecnico ao sitio errado. */

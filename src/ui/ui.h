@@ -39,6 +39,14 @@ void ui_registrar_sensor(const char *sensor_id, const char *area_id,
                          const char *unidade, int tem_min, double limite_min,
                          int tem_max, double limite_max);
 
+/* Esvazia a lista de sensores. E para quem RE-REGISTA a tabela toda quando a
+ * config muda: sem isto, descer de 16 canais para 2 deixava 14 tiles no ecra
+ * congelados no ultimo valor que tiveram, indistinguiveis de sensores vivos.
+ * Nao mexe na coluna de alarmes — um alarme aceso esconde-se com
+ * ui_alarme_esconder(), que quem chama isto tem de fazer ANTES, enquanto ainda
+ * sabe os ids antigos. */
+void ui_limpar_sensores(void);
+
 /* `status` e o status_leitura do contrato: "ok", "sensor_offline", ...
  * Diferente de "ok" pinta o tile de cinza e congela o ultimo valor. */
 void ui_atualizar_leitura(const char *sensor_id, double valor, const char *unidade,

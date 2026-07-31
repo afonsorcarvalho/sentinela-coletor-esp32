@@ -1,7 +1,45 @@
 /*
- * Costura entre o barramento e o ecra: le o dispositivo, passa cada canal pelo
- * detector de alarme e empurra para a UI. E o sitio onde o mock deixou de ser
- * preciso — as telas nao dao pela diferenca porque a interface e a mesma.
+ * Costura entre o barramento, o ecra e a PROVA.
+ *
+ * Le o dispositivo, passa cada canal pelo detector de alarme, empurra para a UI
+ * e para o MQTT, e — o que faz este coletor existir — grava cada linha assinada
+ * no arquivo diario do cartao. Ate esta task, `arquivo_*`, `assinador_*` e
+ * `formato_encadear` estavam todos no binario e nenhum era chamado: o
+ * --gc-sections deitava-os fora e o que havia era telemetria.
+ *
+ * QUEM MANDA NO QUE:
+ *   - canais, ids, limiares, fuso e ritmo  -> config_agente (cadastro do Odoo)
+ *   - direccao da violacao                 -> detector (o unico que ve a serie)
+ *   - bytes da linha e da cadeia           -> contrato/formato
+ *   - se ha ficheiro para escrever         -> este ficheiro
+ *
+ * REGRAS QUE ESTE FICHEIRO TEM DE CUMPRIR, e que nao sao obvias a ler o codigo:
+ *
+ *  1. O INSTANTANEO DA CONFIG NAO SE ALIASA. A tarefa do esp-mqtt substitui a
+ *     vigente por uma copia de 4 968 bytes sem atomicidade nenhuma; ler por
+ *     ponteiro daria, uma vez por muitas, meia tabela de canais velha e meia
+ *     nova — leituras atribuidas ao sensor errado. Por isso nao existe
+ *     config_vigente(): so config_copiar_vigente().
+ *
+ *  2. O INSTANTANEO CONGELA ENQUANTO HOUVER FICHEIRO ABERTO. O cabecalho
+ *     canonico e hasheado UMA VEZ na criacao e a cadeia corre dele; mudar um id
+ *     ou o fuso a meio deixa o resto do dia debaixo de um cabecalho que ja nao o
+ *     descreve, e mudar um sensor_id emite linhas para um sensor que o cadastro
+ *     do cabecalho nao contem. Config nova adopta-se na VIRAGEM DO DIA.
+ *
+ *  3. A VIRAGEM SELA PRIMEIRO. O arquivo_abrir fecha o descritor anterior sem
+ *     selar, portanto um abrir(dia_novo) a meia-noite abandonava o `.parcial` de
+ *     ontem para sempre.
+ *
+ *  4. SEM IDENTIDADE NAO SE SELA NEM SE ALARMA. O fallback RDC 15 nao tem `map`
+ *     — os seus canais comparam contagens cruas do ADC com 18-22 C, portanto um
+ *     coletor nesse estado alarmaria sem parar e sem significado. E um ficheiro
+ *     selado em nome de ninguem e pior do que ficheiro nenhum.
+ *
+ *  5. TUDO O QUE ESCREVE VIVE NESTA TAREFA. A sonda do cartao
+ *     (armazenamento_reavaliar) e o arquivo partilham o SPI e o expansor I2C que
+ *     comanda o CS, e nada os serializa a nao ser estarem aqui. Nao criar uma
+ *     tarefa de escrita.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,8 +52,10 @@
 
 #include "alarme/detector.h"
 #include "app/coleta.h"
+#include "armazenamento/arquivo.h"
 #include "armazenamento/sd.h"
 #include "aviso/padrao.h"
+#include "contrato/formato.h"
 #include "rede/config_agente.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
@@ -30,7 +70,17 @@ static const char *TAG = "coleta";
 #define PINO_RX      43
 #define BAUD       9600
 #define ENDERECO      1
+
+/*
+ * Ritmo do LACO, que nao e o ritmo da LEITURA.
+ *
+ * A barra de estado, o diagnostico e o aviso de cartao vivem neste passo; a
+ * leitura, o alarme e a linha assinada vivem no `intervalo_leitura_s` do
+ * cadastro. Amarrar os dois — que era a tentacao obvia — congelava o relogio do
+ * ecra durante o intervalo inteiro, e o default do cadastro sao 60 segundos.
+ */
 #define PERIODO_MS 1000
+
 /* 5 s: quem acaba de meter o cartao fica a olhar para o ecra, e 30 s le-se como
  * avariado. Menos do que isto paga latencia de I2C sem necessidade — o CS do
  * cartao vive no expansor.
@@ -41,88 +91,446 @@ static const char *TAG = "coleta";
  * valor que o spec diz que se le como avariado. Contar ciclos so funciona se o
  * ciclo tiver duracao fixa, e este nao tem. */
 #define SD_VERIFICA_US (5 * 1000 * 1000)
-#define HISTERESE_N   3
-#define MARGEM_SAIDA  0.0
+
+/*
+ * Batimento de 30 s, pela MESMA razao e pelo MESMO relogio que a sonda do
+ * cartao. Era `ciclos % 30`, documentado como "de 30 em 30 s", e nao era: com o
+ * RS-485 mudo o ciclo levava varios segundos e o batimento saia a cada ~3
+ * minutos. E ele que diz a SPA que o coletor existe — sem ele so o LWT falaria,
+ * e um coletor calado seria indistinguivel de um que nunca existiu — portanto
+ * um batimento seis vezes mais lento do que o anunciado e uma janela de
+ * invisibilidade seis vezes maior. Com o `intervalo_leitura_s` do cadastro a
+ * mandar no ritmo da leitura, contar ciclos passaria a ser um erro que varia com
+ * o cliente.
+ */
+#define BATIMENTO_US (30 * 1000 * 1000)
+
+#define HISTERESE_N_MIN 1
+
+/* Vai para o cabecalho canonico assinado. Nao ha outra fonte de versao no
+ * projecto; quando houver (build_flags, git describe), e daqui que sai. */
+#define FIRMWARE_VERSAO "0.1.0"
+
 /* Andaime de bring-up: custa ~43 s de arranque, por isso fica desligado. Mantido
  * no codigo porque foi o que separou "modulo mudo" de "modulo noutro endereco",
  * e a proxima instalacao vai precisar da mesma resposta. */
 #define VARRER_ENDERECOS_NO_ARRANQUE 0
 
 /*
- * ponytail: tabela fixa ate a T11 (agente de config) existir. Descreve a
- * bancada real — um N4AIB16 no endereco 1 com dois transdutores.
+ * ANDAIME DE BANCADA — sela o dia a forca N segundos depois de o abrir, para se
+ * poder ver a selagem e passar o `.txt` pelo validador sem esperar pela
+ * meia-noite.
  *
- * Os sensor_id e a area vem agora do cadastro do Odoo (coletor id 884,
- * COL-ESP32-01, area "Bancada RS-485", site Hospital Demonstracao), portanto ja
- * casam com a ingestao. O que continua inventado sao os LIMIARES DE ALARME
- * (10..40 C e -25..25 Pa): esses descem pela config, e ate ela chegar um alarme
- * daqui nao significa nada em termos regulatorios.
- *
- * `tipo_medida` do canal 2 esta como "pressao_diferencial", que e como o cadastro
- * lhe chama. Se a ingestao esperar outro token, e uma linha.
- *
- * Substituir pela config descarregada, nao acrescentar mais linhas aqui.
- *
- * ATENCAO ao 0-20 mA: ao contrario do 4-20, nao tem zero vivo. Fio partido le
- * 0 mA, que aqui e 0 C / -50 Pa — valores DENTRO da faixa. A malha nao consegue
- * distinguir sensor morto de leitura no fundo da escala, e nenhum gate de
- * plausibilidade o resolve. So o silencio do proprio N4AIB16 e detectavel.
+ * COMO E QUE SE GARANTE QUE NAO FICA LIGADO EM PRODUCAO: e uma macro que so
+ * existe se for definida na linha de comando da build (`PLATFORMIO_BUILD_FLAGS=
+ * -DCOLETA_SELAGEM_FORCADA_S=90 pio run -e coletor`). Nao esta no
+ * platformio.ini, nao esta em sdkconfig nenhum, nao esta em CMakeLists nenhum —
+ * um `pio run -e coletor` limpo NAO a tem, e `grep -rn COLETA_SELAGEM_FORCADA_S`
+ * mostra este bloco e mais nada. Nao ha caminho de execucao que a ligue: nem
+ * NVS, nem MQTT, nem ecra, portanto nenhum estado gravado a pode ressuscitar
+ * numa placa que ja foi para o campo. E quando esta ligada GRITA — um ESP_LOGE
+ * por ciclo, com o nome da macro.
  */
-#define N_CANAIS 2
+#ifdef COLETA_SELAGEM_FORCADA_S
+#warning "COLETA_SELAGEM_FORCADA_S ligado: firmware de bancada, nao de campo"
 
-static canal_cfg_t s_canais[N_CANAIS];
-static estado_sensor_t s_estado[N_CANAIS];
-static int64_t s_alarme_desde[N_CANAIS];
+#include "crypto/assinador.h"
 
-static const struct {
-    const char *id, *area, *tipo_medida, *unidade;
-    uint8_t canal;
-    double ma_min, ma_max;       /* faixa de corrente do transdutor */
-    double eng_min, eng_max;     /* grandeza correspondente */
-    double fisica_min, fisica_max; /* fora disto -> "suspeito" */
-    double lmin, lmax;           /* limiar de alarme */
-} PADRAO[N_CANAIS] = {
-    {"SNR-ESP32-01", "Bancada RS-485", "temperatura", "C",  1,
-     0.0, 20.0,   0.0, 100.0,   -1.0, 101.0,   10.0,  40.0},
-    {"SNR-ESP32-02", "Bancada RS-485", "pressao_diferencial", "Pa", 2,
-     0.0, 20.0, -50.0,  50.0,  -51.0,  51.0,  -25.0,  25.0},
-};
+/*
+ * Despeja um ficheiro selado na serial entre marcas, para o reconstruir na Pi e
+ * o passar pelo ingestao/validador.py real — a mesma receita da
+ * test_target_arquivo, mas sobre um ficheiro que saiu do LACO DE PRODUCAO e nao
+ * de uma suite. Vive dentro do mesmo #ifdef que a selagem forcada de proposito:
+ * ler ficheiros do cartao pela serial e uma porta que nao tem nada que existir
+ * num firmware de campo.
+ */
+static void despejar_selado(const char *caminho, const char *marca) {
+    FILE *f = fopen(caminho, "rb");
+    if (!f) {
+        ESP_LOGE(TAG, "despejo: %s nao abriu", caminho);
+        return;
+    }
+    char buf[256];
+    printf("\n===%s-INICIO===\n", marca);
+    while (fgets(buf, sizeof buf, f)) fputs(buf, stdout);
+    fclose(f);
+    printf("===%s-FIM===\n", marca);
+}
+#endif
 
-static void montar_canais(void) {
-    for (int i = 0; i < N_CANAIS; i++) {
-        canal_cfg_t *c = &s_canais[i];
-        memset(c, 0, sizeof *c);
-        snprintf(c->sensor_id, sizeof c->sensor_id, "%s", PADRAO[i].id);
-        snprintf(c->area_id, sizeof c->area_id, "%s", PADRAO[i].area);
-        snprintf(c->tipo_medida, sizeof c->tipo_medida, "%s", PADRAO[i].tipo_medida);
-        snprintf(c->unidade, sizeof c->unidade, "%s", PADRAO[i].unidade);
-        snprintf(c->protocolo_origem, sizeof c->protocolo_origem, "modbus_rtu");
-        c->canal = PADRAO[i].canal;
-        c->tem_map = 1;
-        c->map_in[0] = PADRAO[i].ma_min;   c->map_in[1] = PADRAO[i].ma_max;
-        c->map_out[0] = PADRAO[i].eng_min; c->map_out[1] = PADRAO[i].eng_max;
-        c->tem_faixa_min = 1; c->faixa_min = PADRAO[i].fisica_min;
-        c->tem_faixa_max = 1; c->faixa_max = PADRAO[i].fisica_max;
-        c->alpha = 0.3;
-        c->cert_ver = 0;
-        c->cal_ganho = 1.0; c->cal_offset = 0.0;
-        c->tem_min = 1; c->limite_min = PADRAO[i].lmin;
-        c->tem_max = 1; c->limite_max = PADRAO[i].lmax;
+/* ---------------------------------------------------------------------------
+ * Estado
+ * ------------------------------------------------------------------------ */
 
-        snprintf(s_estado[i].sensor_id, sizeof s_estado[i].sensor_id, "%s", PADRAO[i].id);
+/*
+ * O instantaneo. Estatico e nao na pilha: sao ~5 kB e a tarefa tem 8 kB no
+ * total, dos quais o assinador ja pede ~3,2 kB de pico.
+ */
+static config_t s_cfg;
+static int s_cfg_carregada;
+
+/*
+ * O DIA a que o instantaneo esta preso — e nao um simples "ha ficheiro aberto".
+ *
+ * O congelamento esteve preso ao `s_arquivando`, e isso estava errado: o
+ * `largar_arquivos()` poe-no a zero em tres sitios que NAO sao a viragem do dia
+ * (cartao desmontado, e as duas falhas de gravacao). Bastava um fsync a falhar
+ * num sector mau para o portao se abrir a meio do dia. Uma config nova com
+ * outro `hub_id` criava entao um SEGUNDO ficheiro para o mesmo dia, com
+ * cabecalho novo e a cadeia a recomecar em seq=1, e o primeiro — cheio de
+ * linhas assinadas — ficava com um nome que a varredura de orfaos, que monta os
+ * nomes a partir dos ids CORRENTES, nunca mais consegue formar. Perdido para
+ * sempre. Vazio quer dizer "nunca se abriu dia nenhum", e ai a config entra sem
+ * esperar por uma viragem que pode nao chegar.
+ */
+static char s_cfg_dia[11];
+
+static estado_sensor_t s_estado[CONFIG_MAX_CANAIS];
+static int64_t s_alarme_desde[CONFIG_MAX_CANAIS];
+
+/* 0 leituras, 1 alarmes — a mesma ordem do campo `tipo` do arquivo_t, e o
+ * indice e usado como tipo. Dois descritores abertos entre linhas de proposito:
+ * reabrir por linha custaria reler e re-verificar o dia inteiro. */
+static arquivo_t s_arq[2];
+static int s_arquivando;
+
+/* Um dia ja selado nao se reabre (ARQUIVO_JA_SELADO), e isso NAO e avaria.
+ * Guardar qual evita repetir a tentativa — e o log — a cada volta ate a
+ * meia-noite. */
+static char s_dia_recusado[11];
+static char s_ultimo_selado[11];
+static int s_varreu_orfaos;
+
+/* ---------------------------------------------------------------------------
+ * Arquivo diario
+ * ------------------------------------------------------------------------ */
+
+/* Os campos do arquivo_t que vem do instantaneo. O `tipo` e a `data_atual` sao
+ * de quem chama. */
+static void preparar(arquivo_t *a, int tipo) {
+    memset(a, 0, sizeof *a);
+    snprintf(a->coletor_id, sizeof a->coletor_id, "%s", s_cfg.coletor_id);
+    snprintf(a->hub_id, sizeof a->hub_id, "%s", s_cfg.hub_id);
+    snprintf(a->cliente_id, sizeof a->cliente_id, "%s", s_cfg.cliente_id);
+    snprintf(a->site_id, sizeof a->site_id, "%s", s_cfg.site_id);
+    snprintf(a->firmware, sizeof a->firmware, "%s", FIRMWARE_VERSAO);
+    snprintf(a->tz_offset, sizeof a->tz_offset, "%s", s_cfg.tz_offset);
+    a->tipo = tipo;
+}
+
+/*
+ * Fecha os dois sem selar. E tambem o gancho que o sd.c chama antes de
+ * desmontar: o esp_vfs_fat_sdcard_unmount liberta o FIL por baixo de um FILE*
+ * que continua com ar de valido.
+ */
+static void largar_arquivos(void) {
+    if (s_arq[0].f || s_arq[1].f) ESP_LOGW(TAG, "arquivo do dia fechado sem selar");
+    arquivo_fechar(&s_arq[0]);
+    arquivo_fechar(&s_arq[1]);
+    s_arquivando = 0;
+    /* Voltar a varrer. O cartao pode ter saido A MEIO da varredura, e nesse
+     * caso a contagem parcial que ela devolveu (>= 0) ficava carimbada como
+     * "ja varri" para o resto do arranque; e o cartao que volta pode ser outro,
+     * com dias por selar que este coletor nunca viu. Custa um opendir por
+     * reinsercao. */
+    s_varreu_orfaos = 0;
+}
+
+static void selar_dia(void) {
+    for (int t = 0; t < 2; t++) {
+        /* O arquivo_selar limpa a data_atual em sucesso; guardar antes. */
+        char dia[11];
+        snprintf(dia, sizeof dia, "%s", s_arq[t].data_atual);
+        if (!dia[0]) continue;
+        if (arquivo_selar(&s_arq[t]) == 0) {
+            snprintf(s_ultimo_selado, sizeof s_ultimo_selado, "%s", dia);
+        } else {
+            ESP_LOGE(TAG, "%s de %s ficou por selar", t ? "alarmes" : "leituras", dia);
+            /* O dia seguinte abre na mesma, e o `preparar()` apaga a
+             * `data_atual` — a partir daqui ninguem se lembra da data de ontem.
+             * Reagendar a varredura e o que a volta a encontrar, pelo nome no
+             * cartao, sem esperar por um reinicio que pode nunca vir. */
+            s_varreu_orfaos = 0;
+        }
+    }
+    s_arquivando = 0;
+    /* O dia acabou: o instantaneo deixa de estar preso a ele e a config nova
+     * entra na proxima abertura. E a UNICA porta por onde entra. */
+    s_cfg_dia[0] = '\0';
+}
+
+static int abrir_dia(const char *data) {
+    for (int t = 0; t < 2; t++) {
+        preparar(&s_arq[t], t);
+        int r = arquivo_abrir(&s_arq[t], data);
+        if (r != 0) {
+            /* Um dos dois abriu e o outro nao: nao se grava metade do dia. */
+            largar_arquivos();
+            return r;
+        }
+    }
+    s_arquivando = 1;
+    snprintf(s_cfg_dia, sizeof s_cfg_dia, "%s", data);   /* o instantaneo prende-se ao dia */
+    /* O `seq` DIZ SE RETOMOU. Um arranque a meio do dia tem de continuar a
+     * cadeia, nao recomecar, e as duas coisas sao indistinguiveis num log que
+     * so diga "aberto": e o numero da proxima linha que separa uma da outra. */
+    ESP_LOGI(TAG, "arquivo de %s aberto (config v%u, %u canais, %s): "
+                  "leituras retoma em seq=%u, alarmes em seq=%u",
+             data, s_cfg.config_version, (unsigned)s_cfg.n_canais, s_cfg.coletor_id,
+             s_arq[0].seq, s_arq[1].seq);
+    return 0;
+}
+
+/* Re-regista a tabela de canais na UI e zera o estado de alarme. So corre
+ * quando o instantaneo muda, ou seja nunca a meio de um dia. */
+static void adoptar_canais(void) {
+    /*
+     * Apagar o vidro ANTES de registar a tabela nova. Descer de 16 canais para 2
+     * deixava 14 tiles congelados no ultimo valor que tiveram, para sempre — e
+     * um sensor que desapareceu ESTANDO EM ALARME ficava com a faixa vermelha
+     * acesa, porque o `ui_alarme_esconder` do laco so passa pelos canais que
+     * ainda estao na tabela. Esconder primeiro, com os ids ANTIGOS, que e o que
+     * o s_estado ainda tem nesta linha.
+     */
+    for (size_t i = 0; i < CONFIG_MAX_CANAIS; i++) {
+        if (s_estado[i].sensor_id[0]) ui_alarme_esconder(s_estado[i].sensor_id);
+    }
+    ui_limpar_sensores();
+
+    memset(s_estado, 0, sizeof s_estado);
+    memset(s_alarme_desde, 0, sizeof s_alarme_desde);
+    for (size_t i = 0; i < s_cfg.n_canais; i++) {
+        const canal_cfg_t *c = &s_cfg.canais[i];
+        snprintf(s_estado[i].sensor_id, sizeof s_estado[i].sensor_id, "%s", c->sensor_id);
+        /* ui_registrar_sensor e idempotente por sensor_id — sem isso cada
+         * versao de config acrescentava um tile fantasma para a mesma entrada. */
+        ui_registrar_sensor(c->sensor_id, c->area_id, c->unidade,
+                            c->tem_min, c->limite_min, c->tem_max, c->limite_max);
     }
 }
 
+/*
+ * A maquina de estados do arquivo, uma vez por volta do laco. Tres decisoes:
+ * fechar o que ja nao serve, adoptar config nova, abrir o dia.
+ */
+static void manter_arquivo(const char *data, int tem_data) {
+    if (s_arquivando) {
+        if (!armazenamento_montado()) {
+            /* Sem cartao nao se sela: o rodape e o rename precisam do ficheiro.
+             * O dia retoma-se — cadeia e tudo — quando o cartao voltar. */
+            largar_arquivos();
+        } else if (!tem_data || strcmp(data, s_arq[0].data_atual) != 0) {
+            selar_dia();   /* viragem do dia: SELAR primeiro (regra 3) */
+        }
+    }
+    if (s_arquivando) return;
+
+    /*
+     * A adopcao de config nova (regra 2), e o portao olha para o DIA e nao para
+     * "ha ficheiro aberto" — ver o comentario do s_cfg_dia. Enquanto o dia for o
+     * mesmo a que o instantaneo se prendeu, uma config nova espera pela
+     * meia-noite, mesmo que o ficheiro tenha fechado por falha de gravacao ou
+     * por o cartao ter saido.
+     *
+     * A `config_version` e monotona (o config_aplicar so aceita estritamente
+     * maior), portanto serve de identidade do conteudo; o flag cobre a primeira
+     * volta, em que a vigente pode ser o fallback e ter versao 0 tal como o
+     * s_cfg ainda por preencher.
+     *
+     * Sem hora nao se compara data nenhuma: `tem_data` a falso com um dia ja
+     * preso mantem o instantaneo, porque nao ha como saber se o dia virou.
+     */
+    int outro_dia = !s_cfg_dia[0] || (tem_data && strcmp(data, s_cfg_dia) != 0);
+    if (!s_cfg_carregada ||
+        (s_cfg.config_version != config_versao_aplicada() && outro_dia)) {
+        config_copiar_vigente(&s_cfg);
+        s_cfg_carregada = 1;
+        /* O "este dia ja esta selado" era sobre um NOME de ficheiro, e o nome
+         * vem do hub_id e do coletor_id. Com identidade nova o nome e outro e o
+         * dia pode nem existir — manter a recusa deixava o coletor calado ate a
+         * meia-noite por causa de um ficheiro que ja nao e o dele. */
+        s_dia_recusado[0] = '\0';
+        adoptar_canais();
+        if (!config_identidade_completa(&s_cfg)) {
+            ESP_LOGW(TAG, "sem identidade do cadastro: vigia mas nao alarma nem sela");
+        }
+    }
+
+    if (!tem_data) return;                          /* relogio por sincronizar */
+    if (!armazenamento_montado()) return;
+    if (!config_identidade_completa(&s_cfg)) return;   /* regra 4 */
+
+    if (!s_varreu_orfaos) {
+        /* Uma vez por arranque, e so agora: precisa dos tres ao mesmo tempo —
+         * cartao, hora e identidade. Um dia que ficou por selar numa queda de
+         * energia nao tem mais ninguem que lhe toque. */
+        arquivo_t modelo;
+        preparar(&modelo, 0);
+        int n = arquivo_selar_orfaos(&modelo, data);
+        if (n >= 0) {
+            s_varreu_orfaos = 1;
+            if (n) ESP_LOGW(TAG, "%d arquivo(s) orfao(s) selados no arranque", n);
+        }
+    }
+
+    if (strcmp(data, s_dia_recusado) == 0) return;
+
+    int r = abrir_dia(data);
+    if (r == ARQUIVO_JA_SELADO) {
+        /* NAO e erro de cartao: o dia esta fechado e nao se reabre. Marcar para
+         * nao repetir a cada volta ate a meia-noite. */
+        snprintf(s_dia_recusado, sizeof s_dia_recusado, "%s", data);
+        ESP_LOGW(TAG, "o dia %s ja esta selado; nada mais se grava nele", data);
+    } else if (r != 0) {
+        ESP_LOGE(TAG, "arquivo de %s nao abriu (%d)", data, r);
+    }
+}
+
+/*
+ * Uma falha de gravacao larga o dia de proposito, em vez de insistir: o fprintf
+ * pode ter deixado meia linha no cartao, e a reabertura passa pelo
+ * arquivo_reparar_cauda, que e quem a corta. Insistir por cima dela punha as
+ * linhas seguintes depois de lixo, e o validador recusa o dia INTEIRO a partir
+ * da primeira que nao encadeia.
+ *
+ * ponytail: o tecto e um cartao cheio, em que cada volta paga uma reabertura
+ * (reler o dia todo) para falhar outra vez. Se isso vier a incomodar, o que
+ * falta e um recuo exponencial aqui — nao mais estado no arquivo.c.
+ */
+static void gravar_leitura(const canal_cfg_t *c, const char *ts, const leitura_t *l) {
+    /* FORMATO_LINHA_MAX e nao 512: 512 devolve -1 numa entrada longa mas
+     * perfeitamente legal, e devolve-o sem sintoma local nenhum. */
+    char linha[FORMATO_LINHA_MAX], h[FORMATO_HASH_HEX];
+    if (formato_linha_leitura(linha, sizeof linha, s_arq[0].hash, s_arq[0].seq, ts,
+                              c->sensor_id, c->area_id, c->tipo_medida, l->valor,
+                              c->unidade, c->protocolo_origem, l->status,
+                              c->cert_ver, c->cal_ganho, c->cal_offset, h) < 0) {
+        ESP_LOGE(TAG, "linha de leitura de %s recusada pelo formato", c->sensor_id);
+        return;
+    }
+    if (arquivo_registrar_linha(&s_arq[0], linha, h) != 0) {
+        ESP_LOGE(TAG, "gravacao de leitura falhou; a largar o dia");
+        largar_arquivos();
+    }
+}
+
+static void gravar_alarme(const canal_cfg_t *c, const char *ts,
+                          const evento_alarme_t *ev, double valor) {
+    char linha[FORMATO_LINHA_MAX], h[FORMATO_HASH_HEX];
+    /* Os nomes vem do contrato e a DIRECCAO vem do detector, nunca dos limites:
+     * e ele que viu a sequencia. Deduzi-la aqui era a divergencia entre o tile e
+     * o cartao de alarme que a UI ja teve, e num ficheiro assinado seria pior. */
+    if (formato_linha_alarme(linha, sizeof linha, s_arq[1].hash, s_arq[1].seq, ts,
+                             c->sensor_id, c->area_id, c->tipo_medida,
+                             ev->tipo_evento == 1 ? "entrada_alarme" : "saida_alarme",
+                             ev->tipo_violacao == 1 ? "acima_limite" : "abaixo_limite",
+                             valor, c->tem_min, c->limite_min,
+                             c->tem_max, c->limite_max, h) < 0) {
+        ESP_LOGE(TAG, "linha de alarme de %s recusada pelo formato", c->sensor_id);
+        return;
+    }
+    if (arquivo_registrar_linha(&s_arq[1], linha, h) != 0) {
+        ESP_LOGE(TAG, "gravacao de alarme falhou; a largar o dia");
+        largar_arquivos();
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Ciclo de leitura
+ * ------------------------------------------------------------------------ */
+
+static void ciclo_de_leitura(void) {
+    size_t n = s_cfg.n_canais;
+    if (n == 0) return;
+
+    leitura_t leituras[CONFIG_MAX_CANAIS];
+    leitor_ler_dispositivo(ENDERECO, s_cfg.canais, n, leituras);
+
+    /*
+     * Publicar e gravar so com hora fidedigna. Um timestamp inventado circula
+     * pela API e pela SPA como se fosse medicao, e depois nao ha como
+     * distingui-lo de um bom — pior do que o silencio. Num ficheiro assinado
+     * seria prova de uma coisa que nao aconteceu.
+     */
+    char ts[40];
+    int tem_hora = relogio_iso8601(ts, sizeof ts) == 0;
+
+    /*
+     * Sem identidade do cadastro os canais sao os do fallback RDC 15, que NAO
+     * tem `map`: o numero que sai e a contagem crua do ADC comparada com
+     * 18-22 C. Nao e leitura. Portanto nao alarma, nao publica, nao grava, e o
+     * vidro diz "por configurar" em vez de um valor com ar de certo.
+     */
+    int configurado = config_identidade_completa(&s_cfg);
+    unsigned hist = s_cfg.alarme_n < HISTERESE_N_MIN ? HISTERESE_N_MIN : s_cfg.alarme_n;
+
+    for (size_t i = 0; i < n; i++) {
+        canal_cfg_t *c = &s_cfg.canais[i];
+        const char *status = configurado ? leituras[i].status : "por_configurar";
+        int ok = configurado && strcmp(leituras[i].status, "ok") == 0;
+
+        evento_alarme_t ev = {0, 0, 0};
+        if (configurado) {
+            ev = detector_avaliar(&s_estado[i], ok, leituras[i].valor,
+                                  c->tem_min, c->limite_min, c->tem_max, c->limite_max,
+                                  hist, s_cfg.alarme_margem);
+            if (ev.houve_evento && ev.tipo_evento == 1) {
+                s_alarme_desde[i] = esp_timer_get_time();
+            }
+        }
+
+        if (configurado && tem_hora) {
+            /*
+             * O CARTAO PRIMEIRO. MQTT e conveniencia, nao prova (mqtt_cliente.h)
+             * — e nenhuma das duas publicacoes pode atrasar ou impedir a linha
+             * assinada. Publicacao falhada nunca propaga erro para aqui.
+             */
+            if (s_arquivando) {
+                /* Toda a leitura vai para o ficheiro, com o `status_leitura` que
+                 * ela tem. O DESIGN §"Dispositivo Modbus nao responde" e
+                 * explicito: "grava linha com status_leitura = sensor_offline
+                 * (linha existe, com prova)". Um dia inteiro sem linhas nenhumas
+                 * e indistinguivel de um coletor que nao correu; a coluna
+                 * `status_leitura` existe precisamente para a diferenca. */
+                gravar_leitura(c, ts, &leituras[i]);
+                if (ev.houve_evento) gravar_alarme(c, ts, &ev, leituras[i].valor);
+            }
+
+            mqtt_publicar_telemetria(c->sensor_id, ts, c->tipo_medida,
+                                     leituras[i].valor, c->unidade, c->area_id,
+                                     leituras[i].status);
+            if (ev.houve_evento) {
+                mqtt_publicar_alarme(c->sensor_id, ts, c->area_id, c->tipo_medida,
+                                     ev.tipo_evento == 1 ? "entrada_alarme" : "saida_alarme",
+                                     ev.tipo_violacao == 1 ? "acima_limite" : "abaixo_limite",
+                                     leituras[i].valor,
+                                     c->tem_min, c->limite_min, c->tem_max, c->limite_max);
+            }
+        }
+
+        ui_atualizar_leitura(c->sensor_id, leituras[i].valor, c->unidade, status,
+                             s_estado[i].em_alarme,
+                             c->tem_min, c->limite_min, c->tem_max, c->limite_max);
+
+        if (s_estado[i].em_alarme) {
+            unsigned long seg =
+                (unsigned long)((esp_timer_get_time() - s_alarme_desde[i]) / 1000000);
+            ui_alarme_mostrar(c->sensor_id, leituras[i].valor,
+                              s_estado[i].tipo_violacao == 1 ? "acima" : "abaixo", seg);
+            aviso_sensor(c->sensor_id, 1);
+        } else {
+            ui_alarme_esconder(c->sensor_id);
+            aviso_sensor(c->sensor_id, 0);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Tarefa
+ * ------------------------------------------------------------------------ */
+
 static void tarefa_coleta(void *arg) {
     (void)arg;
-    montar_canais();
-
-    for (int i = 0; i < N_CANAIS; i++) {
-        ui_registrar_sensor(s_canais[i].sensor_id, s_canais[i].area_id,
-                            s_canais[i].unidade,
-                            s_canais[i].tem_min, s_canais[i].limite_min,
-                            s_canais[i].tem_max, s_canais[i].limite_max);
-    }
 
     if (leitor_iniciar(UART_MODBUS, PINO_TX, PINO_RX, -1, BAUD, 'N', 1) != 0) {
         ESP_LOGE(TAG, "UART do Modbus nao arrancou; a tarefa termina");
@@ -135,7 +543,8 @@ static void tarefa_coleta(void *arg) {
      * "modulo noutro endereco" de "modulo mudo". Uma passagem por 1..8 custa
      * ~12 s de arranque e responde a pergunta de uma vez. Apagar quando o
      * barramento estiver a dar leituras. */
-    leitura_t descartar[N_CANAIS];
+    config_copiar_vigente(&s_cfg);
+    leitura_t descartar[CONFIG_MAX_CANAIS];
     /* Duas passagens: a atribuicao de pinos da wiki e a contraria. A wiki diz
      * RXD=43/TXD=44, mas transmitimos bem e nao recebemos nada, e a unica
      * maneira de excluir uma troca na documentacao e experimentar. */
@@ -147,7 +556,7 @@ static void tarefa_coleta(void *arg) {
             continue;
         }
         for (uint8_t a = 1; a <= 8; a++) {
-            int r = leitor_ler_dispositivo(a, s_canais, N_CANAIS, descartar);
+            int r = leitor_ler_dispositivo(a, s_cfg.canais, s_cfg.n_canais, descartar);
             ESP_LOGW(TAG, "  tx=%d rx=%d endereco %u: %s",
                      PINOS[p].tx, PINOS[p].rx, a, r == 0 ? "RESPONDE" : "sem resposta");
         }
@@ -170,108 +579,127 @@ static void tarefa_coleta(void *arg) {
     leitor_iniciar(UART_MODBUS, PINO_TX, PINO_RX, -1, BAUD, 'N', 1);
 #endif
 
-    leitura_t leituras[N_CANAIS];
-    unsigned ciclos = 0;
-    /* Zero: a primeira volta sonda logo, em vez de esperar cinco segundos por
-     * uma resposta que o main.c ja deu no arranque. */
-    int64_t proxima_sonda_sd_us = 0;
+    /* Zero: a primeira volta sonda e le logo, em vez de esperar por uma resposta
+     * que o main.c ja deu no arranque. */
+    int64_t proxima_sonda_sd_us = 0, proximo_batimento_us = 0, proxima_leitura_us = 0;
+#ifdef COLETA_SELAGEM_FORCADA_S
+    int64_t selagem_forcada_us = 0;
+#endif
+
     while (1) {
-        leitor_ler_dispositivo(ENDERECO, s_canais, N_CANAIS, leituras);
+        int64_t agora = esp_timer_get_time();
 
-        for (int i = 0; i < N_CANAIS; i++) {
-            int ok = strcmp(leituras[i].status, "ok") == 0;
-            evento_alarme_t ev = detector_avaliar(&s_estado[i], ok, leituras[i].valor,
-                                                  s_canais[i].tem_min, s_canais[i].limite_min,
-                                                  s_canais[i].tem_max, s_canais[i].limite_max,
-                                                  HISTERESE_N, MARGEM_SAIDA);
-            if (ev.houve_evento && ev.tipo_evento == 1) s_alarme_desde[i] = esp_timer_get_time();
+        char data[11] = {0};
+        int tem_data = relogio_data(data, sizeof data) == 0;
 
-            /*
-             * Publicar so com hora fidedigna. Um timestamp inventado circula
-             * pela API e pela SPA como se fosse medicao, e depois nao ha como
-             * distingui-lo de um bom — pior do que o silencio.
-             */
-            char ts[40];
-            int tem_hora = relogio_iso8601(ts, sizeof ts) == 0;
+        manter_arquivo(data, tem_data);
 
-            if (tem_hora) {
-                mqtt_publicar_telemetria(s_canais[i].sensor_id, ts,
-                                         s_canais[i].tipo_medida, leituras[i].valor,
-                                         s_canais[i].unidade, s_canais[i].area_id,
-                                         leituras[i].status);
+#ifdef COLETA_SELAGEM_FORCADA_S
+        ESP_LOGE(TAG, "COLETA_SELAGEM_FORCADA_S=%d LIGADO — firmware de bancada",
+                 COLETA_SELAGEM_FORCADA_S);
+        if (s_arquivando) {
+            if (selagem_forcada_us == 0) {
+                selagem_forcada_us = agora + (int64_t)COLETA_SELAGEM_FORCADA_S * 1000000;
+            } else if (agora >= selagem_forcada_us) {
+                char dia[11];
+                snprintf(dia, sizeof dia, "%s", s_arq[0].data_atual);
+                ESP_LOGE(TAG, "selagem FORCADA do dia %s", dia);
+                selar_dia();
 
-                if (ev.houve_evento) {
-                    /* Os nomes vem do contrato, nao do detector: ele fala em
-                     * inteiros e o payload quer as strings que a ingestao espera. */
-                    mqtt_publicar_alarme(
-                        s_canais[i].sensor_id, ts, s_canais[i].area_id,
-                        s_canais[i].tipo_medida,
-                        ev.tipo_evento == 1 ? "entrada_alarme" : "saida_alarme",
-                        ev.tipo_violacao == 1 ? "acima_limite" : "abaixo_limite",
-                        leituras[i].valor,
-                        s_canais[i].tem_min, s_canais[i].limite_min,
-                        s_canais[i].tem_max, s_canais[i].limite_max);
+                /* Calar TODOS os logs durante o despejo. Uma linha de log de
+                 * outra tarefa (o "vivo" do main, o wifi, o mqtt) no meio do
+                 * ficheiro entrava na reconstrucao e a cadeia de hash acusava —
+                 * o erro nao passaria despercebido, mas custava uma corrida. */
+                esp_log_level_t antes = esp_log_level_get("*");
+                esp_log_level_set("*", ESP_LOG_NONE);
+
+                char p[160], pem[ASSINADOR_PEM_MAX];
+                snprintf(p, sizeof p, "%s/%s_%s-%s_leituras.txt", SD_PONTO_MONTAGEM,
+                         dia, s_cfg.hub_id, s_cfg.coletor_id);
+                despejar_selado(p, "ARQUIVO");
+                snprintf(p, sizeof p, "%s/%s_%s-%s_alarmes.txt", SD_PONTO_MONTAGEM,
+                         dia, s_cfg.hub_id, s_cfg.coletor_id);
+                despejar_selado(p, "ALARMES");
+                if (assinador_pubkey_pem(pem, sizeof pem) == 0) {
+                    printf("===PEM-INICIO===\n%s===PEM-FIM===\n", pem);
                 }
+                esp_log_level_set("*", antes);
             }
+        }
+#endif
 
-            ui_atualizar_leitura(s_canais[i].sensor_id, leituras[i].valor,
-                                 s_canais[i].unidade, leituras[i].status,
-                                 s_estado[i].em_alarme,
-                                 s_canais[i].tem_min, s_canais[i].limite_min,
-                                 s_canais[i].tem_max, s_canais[i].limite_max);
+        /* O intervalo vem do cadastro (1..86400, garantido no config_parse).
+         * Zero so seria possivel antes do primeiro instantaneo, e uma volta em
+         * falso a toda a velocidade paga-se em SPI e em cartao. */
+        unsigned intervalo_s = s_cfg.intervalo_leitura_s ? s_cfg.intervalo_leitura_s : 60;
+        int64_t intervalo_us = (int64_t)intervalo_s * 1000000;
+        /* Re-armar quando o cadastro ENCURTA o intervalo: sem isto um prazo
+         * marcado com o intervalo antigo continuava de pe, e passar de 3600 s
+         * para 30 s so tinha efeito uma hora depois. */
+        if (proxima_leitura_us > agora + intervalo_us) proxima_leitura_us = agora;
 
-            if (s_estado[i].em_alarme) {
-                unsigned long seg =
-                    (unsigned long)((esp_timer_get_time() - s_alarme_desde[i]) / 1000000);
-                /* A direccao vem do detector, nunca dos limites: e ele que viu a
-                 * sequencia. Deduzi-la aqui era a divergencia entre o tile e o
-                 * cartao de alarme que a UI ja tinha. */
-                ui_alarme_mostrar(s_canais[i].sensor_id, leituras[i].valor,
-                                  s_estado[i].tipo_violacao == 1 ? "acima" : "abaixo", seg);
-                aviso_sensor(s_canais[i].sensor_id, 1);
-            } else {
-                ui_alarme_esconder(s_canais[i].sensor_id);
-                aviso_sensor(s_canais[i].sensor_id, 0);
-            }
+        if (agora >= proxima_leitura_us) {
+            proxima_leitura_us = agora + intervalo_us;
+            ciclo_de_leitura();
         }
 
         int respondendo; unsigned erros, latencia;
         leitor_estatistica(ENDERECO, &respondendo, &erros, &latencia);
         ui_diag_atualizar(ENDERECO, respondendo, erros, latencia);
 
-        /* MQTT ainda nao tem fonte (T10); os outros tres ja tem. */
         unsigned long sd_livre = 0;
         armazenamento_espaco_kb(&sd_livre, NULL);
         /* O `dia` nao e so decoracao da barra: o historico de alarmes carimba os
          * episodios com o que passar por aqui, e um episodio que atravesse a
          * meia-noite fica ambiguo so com a hora. */
-        char dia[8], hora[16];
-        relogio_dia_curto(dia, sizeof dia);
+        char dia_curto[8], hora[16];
+        relogio_dia_curto(dia_curto, sizeof dia_curto);
         relogio_hora_curta(hora, sizeof hora);
         ui_atualizar_status(wifi_ligado(), mqtt_ligado(), armazenamento_montado(),
-                            sd_livre, dia, hora);
+                            sd_livre, dia_curto, hora);
 
         ui_diag_atualizar_rede(wifi_ssid(), wifi_rssi(), mqtt_ligado(),
                                mqtt_motivo_falha(), armazenamento_montado(),
-                               sd_livre, "", 0, relogio_fonte());
+                               sd_livre, s_ultimo_selado,
+                               (int)s_cfg.config_version, relogio_fonte());
 
-        /* Status retido de 30 em 30 s. E o batimento que diz a SPA que o coletor
-         * existe; sem ele so o LWT falaria, e um coletor calado seria
-         * indistinguivel de um coletor que nunca existiu. */
-        /* Incremento fora da condicao: com dois `% n` a ler o mesmo contador, o
-         * `++ciclos` escondido dentro de um deles era duas contagens por ciclo a
-         * espera de acontecer. */
-        ciclos++;
-        if (ciclos % 30 == 0) {
-            /* A versao aplicada deixou de ser zero fixo: e por ela que o Odoo ve
-             * o drift entre a config desejada e a que este coletor tem mesmo. */
-            mqtt_publicar_status(config_versao_aplicada(),
-                                 (unsigned long)(esp_timer_get_time() / 1000000),
+        if (agora >= proximo_batimento_us) {
+            proximo_batimento_us = agora + BATIMENTO_US;
+            /* A versao do INSTANTANEO e nao a vigente: e esta que esta mesmo a
+             * governar as leituras e o cabecalho do ficheiro aberto. Uma config
+             * nova que so entra em vigor a meia-noite ainda nao esta aplicada, e
+             * e por este numero que o Odoo ve esse drift.
+             *
+             * DE PROPOSITO, o unico publish que NAO passa pelo
+             * config_identidade_completa(). A telemetria e o alarme sao medicao
+             * e um coletor por configurar nao tem medicao nenhuma que valha;
+             * isto e o BATIMENTO, e um coletor por configurar tem precisamente
+             * de conseguir dizer que existe e que esta por configurar. Cala-lo
+             * aqui deixava-o indistinguivel de um coletor morto — que e o
+             * problema que o batimento existe para resolver. Nao "corrigir". */
+            mqtt_publicar_status(s_cfg.config_version,
+                                 (unsigned long)(agora / 1000000),
                                  sd_livre, wifi_rssi());
+
+            /*
+             * A marca de agua da pilha, de 30 em 30 s e no log de sempre.
+             *
+             * O unico numero que havia (2304 bytes livres de 8192) vinha da
+             * test_target_arquivo, medida numa tarefa SEM os frames do Modbus e
+             * do leitor por baixo — um limite superior da folga, como o
+             * ARQUITETURA.md §5 diz por escrito. Agora a mesma pilha carrega o
+             * leitor, o detector, o formato, o assinador, o FatFs e a varredura
+             * de orfaos, e a alternativa a medir era continuar a citar um numero
+             * de outra coisa. Custa uma leitura de um contador que o FreeRTOS ja
+             * mantem.
+             */
+            ESP_LOGI(TAG, "batimento: config v%u, pilha livre %u B",
+                     s_cfg.config_version,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
 
-        if (esp_timer_get_time() >= proxima_sonda_sd_us) {
-            proxima_sonda_sd_us = esp_timer_get_time() + SD_VERIFICA_US;
+        if (agora >= proxima_sonda_sd_us) {
+            proxima_sonda_sd_us = agora + SD_VERIFICA_US;
             (void)armazenamento_reavaliar();
         }
         /* A faixa e o buzzer alimentam-se TODOS OS CICLOS, e nao so na transicao
@@ -291,9 +719,15 @@ static void tarefa_coleta(void *arg) {
 }
 
 void coleta_iniciar(void) {
-    /* 8192 e nao 4096, e o numero e MEDIDO. Esta tarefa vai passar a percorrer
-     * formato_linha_* -> assinador_assinar_hash -> FatFs -> SPI numa so cadeia
-     * (T8), e so o assinador pediu ~3250 bytes de pico na T7
+    /* ANTES do xTaskCreate, e nao dentro da tarefa: e este gancho que fecha os
+     * descritores quando o cartao sai, e o unmount liberta o FIL por baixo
+     * deles. Registado aqui nao ha janela nenhuma — nem a primeira volta do
+     * laco — em que uma remocao apanhe o arquivo sem aviso. */
+    armazenamento_ao_desmontar(largar_arquivos);
+
+    /* 8192 e nao 4096, e o numero e MEDIDO. Esta tarefa percorre
+     * formato_linha_* -> assinador_assinar_hash -> FatFs -> SPI numa so cadeia,
+     * e so o assinador pediu ~3250 bytes de pico na T7
      * (uxTaskGetStackHighWaterMark deu 336 livres de 3584). Com 4096 nao sobrava
      * nada para o FatFs, cujo caminho de escrita e fundo.
      *
