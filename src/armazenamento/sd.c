@@ -124,9 +124,10 @@ void armazenamento_ao_desmontar(void (*cb)(void)) {
  * chega orfa; em espelho, o s_app_cmd do driver (sdspi_transaction.c:19,
  * escrito em :179 e lido em :121-146 para escolher o formato da resposta) fica
  * trocado e as duas respostas saem mal descodificadas. Nao e so na montagem: a
- * ACMD22 e pedida no caminho de ERRO da escrita multi-bloco (sdmmc_cmd.c:433),
- * isto e, precisamente quando se esta a apurar o que se perdeu de uma linha ja
- * assinada.
+ * ACMD22 e emitida em sdmmc_cmd.c:433, a partir do ramo de ERRO da escrita
+ * multi-bloco (sdmmc_cmd.c:528-536, com o :532 a mostrar que o ramo tambem se
+ * percorre em SPI) — isto e, precisamente quando se esta a apurar o que se
+ * perdeu de uma linha ja assinada.
  *
  * A cura nao e uma fila nem travar por fora — travar por fora invertia a ordem
  * contra o volume do FatFs (ver ORDEM DAS TRAVAS). E a trava reconhecer que a
@@ -153,9 +154,26 @@ void armazenamento_ao_desmontar(void (*cb)(void)) {
  * escreve esse campo, que nasce a zero no initializer de :42. Por fim, o CMD55
  * so nasce naquele sitio: em todo o IDF, MMC_APP_CMD so e emitido em
  * sdmmc_cmd.c:43 (os outros dois usos — sdspi_transaction.c:179 e
- * sdmmc_transaction.c:177 — sao os drivers a LER o opcode). Se um dia aparecer
- * uma saida no meio do par, esta trava fica presa ate ao reboot: e esta a
- * primeira linha a rever.
+ * sdmmc_transaction.c:177 — sao os drivers a LER o opcode).
+ *
+ * E se um IDF futuro acrescentar essa saida, o que se parte NAO e o barramento.
+ * A guarda aqui em baixo e, caracter a caracter, a mesma que o driver usa para
+ * o seu s_app_cmd (sdspi_transaction.c:178-179), calculada do mesmo ret. O
+ * invariante nao depende entao do fluxo do sdmmc_cmd.c nenhum: trava na mao
+ * <=> s_app_cmd verdadeiro. Um par partido a meio deixa os dois presos juntos —
+ * encravamento visivel, nunca barramento sem trava. E isso que sustenta a
+ * decisao de nao haver salvaguarda: a degradacao e sempre para a falha
+ * barulhenta, e a primeira linha a rever num salto de IDF e o
+ * sdmmc_send_app_cmd.
+ *
+ * NAO "resolver" isto largando a trava noutro sitio — na remontagem, por
+ * exemplo. Um give de FreeRTOS E roubavel: o queue.c poe o xMutexHolder a NULL
+ * incondicionalmente (queue.c:2469-2470) e os asserts do xQueueGenericSend
+ * (queue.c:936-938) nao olham ao detentor — so o xSemaphoreGiveRecursive olha.
+ * Escrever-se, escrevia-se; e era exactamente a corrupcao que este ficheiro
+ * corrige, porque arrancava a trava a uma tarefa a meio de uma transaccao. Fica
+ * dito porque a afirmacao facil ("so o detentor larga") e falsa, e quem a for
+ * testar sem ler isto conclui que a salvaguarda e segura de acrescentar.
  */
 static esp_err_t transaccao_com_cs(int slot, sdmmc_command_t *cmd) {
     /* So pegar se ainda nao a tivermos: o mutex nao e recursivo, e no segundo
@@ -217,15 +235,6 @@ int armazenamento_montar_sd(void) {
     if (!trava) { ESP_LOGE(TAG, "sem memoria para a trava do cartao"); return -1; }
 
     if (montado) return 0;
-
-    /* Depois do return acima, e nao antes: aqui nao ha volume montado, portanto
-     * ninguem devia ter um par a meio, e limpar a marca nao pode roubar a trava
-     * a um par legitimo (roubava-la punha o dono a pedir um mutex que ja tem).
-     * Serve so para um estado rasgado por um erro anterior nao sobreviver a
-     * remontagem — e note-se o que NAO faz: se o par ficasse mesmo aberto, a
-     * trava continuava presa na tarefa que o abriu, e isto nao a solta. Ver PAR
-     * CMD55+ACMD: essa saida nao existe no IDF, esta linha e o cinto. */
-    dono_do_par = NULL;
 
     spi_bus_config_t bus = {
         .mosi_io_num = PINO_MOSI,
