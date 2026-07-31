@@ -88,6 +88,49 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### Casas decimais por sensor, e o registo e o MQTT a discordarem (2026-07-31)
+
+- [ ] **Pedido do Afonso: `casas_decimais` na config do sensor, e acabar com a
+  discordancia entre o que se grava e o que se publica.** Medido na bancada com
+  o N4 real: a mesma leitura sai `26.04986966` no MQTT e `25.9703` no arquivo.
+  Nao e defeito — sao dois formatadores, o `fmt_valor` do contrato apara a
+  quatro casas e o payload MQTT nao apara nada — mas um auditor que ponha os
+  dois lado a lado ve numeros diferentes para a mesma leitura, e a explicacao
+  "e outro formatador" nao serve num dossie regulatorio.
+
+  **Duas partes, e a segunda e a maior:**
+
+  1. *Alinhar o MQTT ao arquivo.* Passar o payload a usar o mesmo `fmt_valor`.
+     E a parte pequena e resolve a discordancia sozinha, mesmo sem a parte 2.
+     O arquivo e a prova; o MQTT deve dizer o mesmo que a prova diz, nao mais.
+
+  2. *`casas_decimais` por canal na config.* Um sensor de temperatura com
+     0,1 °C de resolucao a publicar `26.04986966` esta a inventar sete digitos
+     que o transdutor nao tem — e a assina-los. **Isto e a razao regulatoria
+     do pedido, nao a cosmetica:** um valor selado com mais precisao do que o
+     instrumento entrega e uma afirmacao falsa dentro de um documento
+     assinado.
+
+  **O que decidir antes de escrever codigo, porque mexe no contrato:**
+
+  - O `fmt_valor` produz os bytes que vao para dentro do hash. Tornar as casas
+    configuraveis nao parte nada por si — a cadeia e sempre sobre o texto que
+    o proprio firmware escreveu — mas **o `contrato/formato.py` do servidor nao
+    tem conceito de casas decimais** (usa `str(valor)`). Enquanto o Hub Pi
+    tambem gravar arquivos, a mesma leitura fisica passa a dar texto diferente
+    conforme quem a gravou. Nao invalida nada; e uma divergencia entre
+    coletores que alguem vai notar. Alargar os dois lados juntos, ou assumir a
+    divergencia por escrito.
+  - `casas_decimais` chega pela config, ou seja pela fronteira de confianca:
+    validar o intervalo (0..6 e o razoavel) no `config_agente.c`, como ja se
+    faz ao `cert_ver` e ao `intervalo_leitura_s`.
+  - Onde arredondar: no `fmt_valor` ou antes dele, no valor? Arredondar o
+    `double` e depois formatar da o mesmo texto e mantem o `fmt_valor` como
+    esta — que e a opcao que nao mexe numa funcao ja congelada e testada.
+  - Do lado do Odoo o campo tem de nascer no cadastro do sensor e sair no
+    `api/config_publisher.py`, senao o firmware valida um campo que ninguem
+    envia.
+
 ### Deixado em aberto pela ligacao coleta<->arquivo (2026-07-30)
 
 Os nove riscos que a task recebeu por escrito estao todos fechados e
