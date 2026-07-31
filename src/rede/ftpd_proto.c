@@ -33,6 +33,12 @@ int ftp_resolver(const char *raiz, const char *cwd, const char *arg,
      * uma SEGUNDA gramatica de caminho que este resolvedor nao ve — e e por
      * essa que a fuga sairia. */
     if (strchr(arg, '\\')) return -1;
+    /* O ':' pela mesma razao de segunda gramatica: em FAT e separador de
+     * VOLUME. O arquivo.c:60 ja documenta esta recusa como delta conhecido em
+     * relacao ao contrato/formato.py; nao ficar mais permissivo do que ele
+     * seria absurdo ao contrario — o arquivo.c come nomes do Odoo, que e de
+     * confianca, e este come de um Hub que pode estar comprometido. */
+    if (strchr(arg, ':')) return -1;
     /* A aspa vai pelo mesmo caminho, e pela mesma razao: o 257 do PWD devolve
      * o caminho ENTRE ASPAS, portanto uma aspa embebida fecha a string a meio
      * e o cliente le outra coisa. O RFC 959 resolve-o duplicando-a na
@@ -90,12 +96,8 @@ static int resp(char *r, size_t max, const char *texto) {
     return n;
 }
 
-/*
- * Comparacao de tempo constante. Custa cinco linhas, portanto faz-se — mas
- * nao e ela que protege nada aqui: o FTP leva a senha em CLARO no mesmo
- * socket, e quem consegue medir tempos de resposta atraves da rede ja a leu
- * na ligacao anterior. Serve contra um cliente que so sonda respostas.
- */
+/* Comparacao de senha em tempo constante: nao vaza o prefixo certo a quem so
+ * consegue medir respostas. (O canal e em claro; isto nao o compensa.) */
 static int igual_ct(const char *a, const char *b) {
     size_t la = strlen(a), lb = strlen(b);
     unsigned d = (la != lb) ? 1u : 0u;
@@ -106,6 +108,8 @@ static int igual_ct(const char *a, const char *b) {
     return d == 0;
 }
 
+/* A mao em vez do toupper(): passar um `char` negativo ao toupper e UB, e a
+ * linha vem da rede em bytes que podem ter o bit alto. Nao "simplificar". */
 static char maiuscula(char c) {
     return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
 }
@@ -200,7 +204,12 @@ int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
         /* Sem argumento e erro de sintaxe, nao "fica onde estas": um 250 a um
          * CWD vazio dizia ao cliente que a mudanca aconteceu. */
         if (!arg[0]) return resp(resposta, max, "501 Syntax error in parameters");
-        /* Raiz VAZIA: o cwd guarda-se virtual. Buffer a parte para que um
+        /* Resolve-se DUAS vezes o mesmo argumento porque as duas formas sao
+         * precisas e sao diferentes: a virtual para o cwd, a real para o
+         * pendente. Chamar a mesma funcao pura outra vez e mais barato de ler
+         * do que um segundo sitio a colar a raiz a um caminho.
+         *
+         * Raiz VAZIA: o cwd guarda-se virtual. Buffer a parte para que um
          * caminho recusado nao deixe o cwd a meio. */
         char novo[FTP_CAMINHO_MAX];
         if (ftp_resolver("", s->cwd, arg, novo, sizeof novo) != 0) {

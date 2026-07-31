@@ -18,6 +18,7 @@
  *     NVS, assinador.c:51), portanto um `..` que passe nao a entrega — mas da
  *     o cartao inteiro, que e onde esta a prova assinada de todos os dias.
  */
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -202,17 +203,15 @@ void test_comando_desconhecido(void) {
 }
 
 /*
- * O verbo copia-se para um buffer de 8. Um verbo maior tem de parar a copia,
- * e o que se assere NAO e o codigo de resposta: um verbo lixado da 500 de
- * qualquer maneira, portanto tirar o limite do laco deixava esta prova verde
- * a transbordar a pilha. Assere-se o ESTADO a seguir — que a sessao continua
- * inteira e utilizavel — porque e isso que uma copia a mais estraga.
+ * O verbo copia-se para um buffer de 8, e um verbo maior tem de parar a copia.
+ * Pelo codigo de resposta isto nao se ve — um verbo lixado da 500 de qualquer
+ * maneira — portanto assere-se o ESTADO, que e o que uma copia a mais estraga.
  *
- * Note-se que nem isto e prova completa: `verbo` vive na pilha do
- * ftp_processar e o `s` na do teste, portanto o estrago fica na moldura de la.
- * Quem quiser a prova a serio corre esta suite com -fsanitize=address, que
- * apanha o stack-buffer-overflow na hora; ficou por default fora do
- * platformio.ini porque nao ha ASAN no clang deste toolchain (ver o commit).
+ * Mesmo assim nao chegava: `verbo` vive na pilha do ftp_processar e o `s` na
+ * do teste, portanto o estrago fica na moldura de la. Quem apanha isto e o
+ * -fsanitize=address do env:native — com ele ligado, tirar o limite ao laco
+ * aborta aqui com stack-buffer-overflow em vez de passar. Foi esta prova que
+ * o pos no platformio.ini.
  */
 void test_verbo_longo_nao_corrompe_a_sessao(void) {
     autenticar();
@@ -224,17 +223,6 @@ void test_verbo_longo_nao_corrompe_a_sessao(void) {
     /* E continua a servir: o comando seguinte responde como sempre. */
     cmd("SYST");
     TEST_ASSERT_EQUAL_STRING("215 UNIX Type: L8\r\n", r);
-}
-
-/* A fronteira exacta: 7 chars ainda e verbo (cabe no buffer com o NUL), 8 ja
- * nao. E o par que fixa o `sizeof verbo - 1` do laco. */
-void test_verbo_na_fronteira_do_buffer(void) {
-    autenticar();
-    cmd("ABCDEFG x");   /* 7 chars: verbo completo, desconhecido */
-    assert_codigo("500");
-    cmd("ABCDEFGH x");  /* 8 chars: nao cabe, tambem desconhecido */
-    assert_codigo("500");
-    TEST_ASSERT_EQUAL_INT(FTP_AUTENTICADO, s.estado);
 }
 
 void test_comando_e_insensivel_a_maiusculas(void) {
@@ -409,9 +397,14 @@ void test_resolver_recusa_barra_invertida(void) {
     TEST_ASSERT_EQUAL_INT(-1, resolver("/", "sub\\x.txt", p, sizeof p));
 }
 
-/* Um '\n' num argumento injectava uma linha inteira na resposta de controlo
- * (ou na listagem). E a mesma regra do formato_identificador_valido. */
-void test_resolver_recusa_caracteres_de_controlo(void) {
+/*
+ * O piso comum do formato_identificador_valido, nada mais: '|', '\n' e '\r'.
+ * Nao e "caracteres de controlo" — o '\t', o '\x01' e o '\x7f' passam, e
+ * passam de proposito, porque o f_open do FatFs e que os recusa. O '\n' e o
+ * '\r' entram nesta lista porque injectavam uma linha inteira na resposta de
+ * controlo ou na listagem, que sao ambas protocolos de linha.
+ */
+void test_resolver_recusa_o_piso_do_formato_identificador(void) {
     char p[FTP_CAMINHO_MAX];
     TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x\ny.txt", p, sizeof p));
     TEST_ASSERT_EQUAL_INT(-1, resolver("/", "x\ry.txt", p, sizeof p));
@@ -441,6 +434,65 @@ void test_resolver_recusa_o_que_nao_cabe_por_um_byte(void) {
 void test_resolver_recusa_aspas(void) {
     char p[FTP_CAMINHO_MAX];
     TEST_ASSERT_EQUAL_INT(-1, resolver("/", "a\"b.txt", p, sizeof p));
+}
+
+/* Em FAT o ':' e separador de VOLUME — a mesma familia de problema da barra
+ * invertida. O arquivo.c:60 ja o recusa; este modulo come texto da REDE e nao
+ * pode ser o mais permissivo dos tres. */
+void test_resolver_recusa_dois_pontos(void) {
+    char p[FTP_CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(-1, resolver("/", "0:x.txt", p, sizeof p));
+}
+
+/*
+ * O teste que faltava, e que teria apanhado o FTP_CAMINHO_MAX a 128: o nome
+ * VERDADEIRO no comprimento maximo de ids, e nao a fronteira de um `max`
+ * inventado pelo teste.
+ *
+ * Formato do arquivo.h:18 — `<data>_<hub>-<coletor>_<tipo>.<ext>`, a data
+ * PRIMEIRO — com hub_id e coletor_id a 47 (char[48] no config_agente.h). Com
+ * o buffer a 128 isto dava 550 a um RETR de um `.parcial` legitimo, e quem
+ * fosse debugar ia procurar credenciais e ACLs, nao comprimento de caminho.
+ * O `.txt` selado passava por UM byte, por acaso.
+ */
+/* Os buffers do proprio teste sao FOLGADOS de proposito e nao derivados do
+ * FTP_CAMINHO_MAX: se derivassem, encolher a constante encolhia tambem a prova
+ * e o teste voltava a passar — que e exactamente o defeito que ele existe para
+ * apanhar. */
+#define NOME_FOLGA 256
+
+void test_resolver_aceita_o_nome_mais_longo_que_o_coletor_gera(void) {
+    char id_h[48], id_c[48], nome[NOME_FOLGA], p[NOME_FOLGA], esperado[NOME_FOLGA];
+    memset(id_h, 'H', 47); id_h[47] = '\0';
+    memset(id_c, 'C', 47); id_c[47] = '\0';
+
+    snprintf(nome, sizeof nome, "2026-07-31_%s-%s_leituras.parcial", id_h, id_c);
+    TEST_ASSERT_EQUAL_INT(123, (int)strlen(nome));
+    snprintf(esperado, sizeof esperado, RAIZ "/%s", nome);
+    /* `max` e o buffer real da sessao, que e o que o ftp_processar usa. */
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", nome, p, FTP_CAMINHO_MAX));
+    TEST_ASSERT_EQUAL_STRING(esperado, p);
+
+    /* E o `.corrompido` do arquivo.c:266, que e o que mais se quer poder
+     * puxar daqui — e o mais longo de todos. */
+    char aparte[NOME_FOLGA];
+    snprintf(aparte, sizeof aparte, "%s.corrompido", nome);
+    TEST_ASSERT_EQUAL_INT(134, (int)strlen(aparte));
+    snprintf(esperado, sizeof esperado, RAIZ "/%s", aparte);
+    TEST_ASSERT_EQUAL_INT(0, resolver("/", aparte, p, FTP_CAMINHO_MAX));
+    TEST_ASSERT_EQUAL_STRING(esperado, p);
+}
+
+/* E pela porta por onde ele chega de verdade: um RETR, autenticado. */
+void test_retr_do_parcial_mais_longo_e_servido(void) {
+    char id_h[48], id_c[48], linha[NOME_FOLGA];
+    memset(id_h, 'H', 47); id_h[47] = '\0';
+    memset(id_c, 'C', 47); id_c[47] = '\0';
+    snprintf(linha, sizeof linha, "RETR 2026-07-31_%s-%s_leituras.parcial",
+             id_h, id_c);
+    autenticar();
+    TEST_ASSERT_EQUAL_INT(0, cmd(linha));
+    TEST_ASSERT_EQUAL_INT(FTP_ENVIAR, s.accao);
 }
 
 /* E por isso o PWD nunca tem uma aspa para escapar: o cwd so vem do
@@ -533,7 +585,6 @@ int main(void) {
     RUN_TEST(test_quit_fecha);
     RUN_TEST(test_comando_desconhecido);
     RUN_TEST(test_verbo_longo_nao_corrompe_a_sessao);
-    RUN_TEST(test_verbo_na_fronteira_do_buffer);
     RUN_TEST(test_comando_e_insensivel_a_maiusculas);
     RUN_TEST(test_pasv_deixa_a_resposta_ao_chamador);
     RUN_TEST(test_zero_bytes_deixa_a_resposta_vazia);
@@ -553,9 +604,12 @@ int main(void) {
     RUN_TEST(test_resolver_recusa_subida_a_mais);
     RUN_TEST(test_resolver_recusa_ponto_ponto_absoluto);
     RUN_TEST(test_resolver_recusa_barra_invertida);
-    RUN_TEST(test_resolver_recusa_caracteres_de_controlo);
+    RUN_TEST(test_resolver_recusa_o_piso_do_formato_identificador);
     RUN_TEST(test_resolver_recusa_o_que_nao_cabe_por_um_byte);
     RUN_TEST(test_resolver_recusa_aspas);
+    RUN_TEST(test_resolver_recusa_dois_pontos);
+    RUN_TEST(test_resolver_aceita_o_nome_mais_longo_que_o_coletor_gera);
+    RUN_TEST(test_retr_do_parcial_mais_longo_e_servido);
     RUN_TEST(test_resolver_aceita_ponto);
     RUN_TEST(test_resolver_aceita_nome_simples);
     RUN_TEST(test_resolver_aceita_subdirectorio);

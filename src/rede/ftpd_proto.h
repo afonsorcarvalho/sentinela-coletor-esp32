@@ -27,9 +27,20 @@
  * esta dentro. O que nao se consegue nomear nao precisa de ser recusado.
  */
 
-/* Cabe o "/sdcard" + subdirectorio + o nome mais longo que o coletor gera
- * ("COL-XXXXXXXX_2026-07-31_leituras.parcial", 41 bytes). */
-#define FTP_CAMINHO_MAX 128
+/*
+ * A MESMA conta do CAMINHO_MAX do armazenamento/arquivo.c:26, e tem de ficar a
+ * mesma: e este modulo que serve os ficheiros que aquele escreve, portanto se
+ * um mudar, o outro muda.
+ *
+ * Nome (arquivo.h:18): `<data>_<hub_id>-<coletor_id>_<tipo>.<ext>` — a data
+ * PRIMEIRO, e os dois ids sao char[48] no config_agente.h. Logo:
+ *   "/sdcard" (7) + '/' + data (10) + '_' + hub (47) + '-' + coletor (47)
+ *   + '_' + "leituras" (8) + ".parcial" (8) + NUL = 132.
+ * E o `.corrompido` que o arquivo.c:266 poe de parte acrescenta 11 -> 143, que
+ * e precisamente o ficheiro que mais se quer poder puxar daqui para perceber o
+ * que se estragou. 160 cobre os dois com folga.
+ */
+#define FTP_CAMINHO_MAX 160
 
 typedef enum {
     FTP_ANON = 0,   /* sem USER aceite */
@@ -60,8 +71,8 @@ typedef enum {
      * O `cwd` ja foi escrito quando esta accao sai — optimisticamente, para
      * nao guardar aqui um estado "por confirmar" que so o chamador resolve.
      * QUEM CHAMA TEM DE guardar uma copia do `cwd` ANTES da chamada e repo-la
-     * se o `stat` falhar. Sao 128 bytes na pilha dele e e a unica coisa que
-     * este modulo lhe pede.
+     * se o `stat` falhar. E um char[FTP_CAMINHO_MAX] na pilha dele e e a unica
+     * coisa que este modulo lhe pede.
      */
     FTP_MUDAR_DIR,
     FTP_FECHAR    /* QUIT — a resposta ja esta escrita, fechar depois de a enviar */
@@ -73,7 +84,9 @@ typedef struct {
      * cartao — o cliente nao tem gramatica nenhuma para nomear o que esta
      * fora, e e assim que a jaula se mantem fechada. */
     char cwd[FTP_CAMINHO_MAX];
-    /* REAL: caminho no cartao, ja com a raiz, pronto para abrir. */
+    /* REAL: caminho no cartao, ja com a raiz, pronto para abrir. SO TEM
+     * SIGNIFICADO quando `accao != FTP_NENHUMA` — ao contrario da `accao`, nao
+     * e limpo a cada comando, portanto entre comandos fica la o do anterior. */
     char pendente[FTP_CAMINHO_MAX];
     ftp_accao_t accao;
 } ftp_sessao_t;
@@ -109,7 +122,11 @@ int ftp_processar(ftp_sessao_t *s, const char *linha, const char *raiz,
  * (`raiz` + caminho virtual normalizado). -1 = fuga, argumento invalido ou
  * nao cabe, e quem chama responde 550.
  *
- * `raiz` vazia devolve o caminho VIRTUAL, que e a forma que o `cwd` guarda.
+ * A `raiz` TEM DE ser nao-vazia e SEM barra final para uso real — e ela que
+ * define a jaula, e passar "" ou "/sdcard/" e a unica forma de o chamador a
+ * furar a partir de dentro. A raiz vazia nao e um descuido tolerado: e o modo
+ * que devolve o caminho VIRTUAL, que e a forma que o `cwd` guarda, e so o
+ * ftp_processar o usa.
  */
 int ftp_resolver(const char *raiz, const char *cwd, const char *arg,
                  char *saida, size_t max);
