@@ -219,6 +219,27 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
     `api/config_publisher.py`, senao o firmware valida um campo que ninguem
     envia.
 
+### Apanhado a tirar o cartao a meio de um RETR (2026-07-31)
+
+- [ ] **`spi_bus_initialize(814): SPI bus already initialized` a cada tentativa
+  de remontagem.** O `armazenamento_reavaliar` desmonta com
+  `esp_vfs_fat_sdcard_unmount` mas **nao liberta o barramento SPI**, portanto a
+  montagem seguinte volta a chamar `spi_bus_initialize` e leva `ESP_ERR_INVALID_STATE`.
+  **Nao e fatal** — provado na bancada: o cartao voltou, montou, e o dia reabriu
+  em `seq=595`. E ruido, mas e ruido de nivel ERROR no caminho da prova, repetido
+  a cada sonda de 5 s enquanto o cartao estiver fora. Um log que grita sem haver
+  fogo treina quem o le a ignora-lo. Ou libertar o barramento na desmontagem, ou
+  tratar `ESP_ERR_INVALID_STATE` como "ja estava, segue" e nao o registar.
+
+- [x] **A remocao a meio de um RETR esta PROVADA em hardware** (2026-07-31):
+  `sd: cartao deixou de responder ??? desmontado`, `ftpd: cartao removido a meio
+  de uma transferencia`, o cliente parou com `transfer closed with 1324020 bytes
+  remaining` depois de 290 816 bytes, **a placa NAO reiniciou**, e a coleta
+  largou o dia em vez de escrever por um descritor morto (`gravacao de leitura
+  falhou; a largar o dia`). Ao repor o cartao, a geracao de montagem reabriu o
+  servidor sozinha — que e exactamente o caso que, com o flag booleano da
+  primeira versao, deixava o FTP a responder 550 ate ao reboot.
+
 ### Apanhado na revisao da T12 — o caminho de ESCRITA nao segue a regra nova (2026-07-31)
 
 - [ ] **O `sd.h` passou a exigir uma disciplina que so o FTP cumpre.** Desde a
