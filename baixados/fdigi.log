@@ -1,0 +1,66 @@
+2026-06-30 16:29:25 | INFO | [FTP] Servidor iniciado em ftp://192.168.0.197/ (user=esp32)
+2026-06-30 16:29:25 | INFO | Formatacao de SD concluida via UI.
+2026-06-30 16:29:51 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:52 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:53 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:54 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:55 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:56 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:57 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:58 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:29:59 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:30:00 | WARN | Falha ao abrir diretorio no SD: /CICLOS
+2026-06-30 16:30:53 | INFO | Indexacao arquivo: /CICLOS/2026/06/20260630.txt (2 linhas, 102 bytes, 302ms)
+2026-06-30 16:31:39 | INFO | [FTPUP] Passagem: 1 enviados, 1 verificados, 0 falhas.
+2026-06-30 16:32:48 | INFO | Indexacao arquivo: /fdigi.log (14 linhas, 1034 bytes, 49ms)
+2026-06-30 16:34:09 | INFO | [RTC] RTC atualizado a partir da hora do sistema (ntp-sync-now-real).
+2026-06-30 16:34:48 | INFO | Indexacao arquivo: /CICLOS/2026/06/20260630.txt (3 linhas, 127 bytes, 290ms)
+2026-06-30 16:36:41 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 16:41:43 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 16:46:45 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 16:51:47 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 16:56:49 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:01:50 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:06:52 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:11:53 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:16:55 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:21:56 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:26:41 | WARN | [NTP] Resync 1h sem resposta SNTP — RTC mantido (nao propaga stale).
+2026-06-30 17:26:41 | INFO | [HEALTH] heap_free=29240 min_free=17912 i2c0_timeouts_total=0 (+0 na ultima hora)
+2026-06-30 17:26:58 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:32:00 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:37:01 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:42:03 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:47:07 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:52:08 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-06-30 17:57:10 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+1970-01-01 00:00:01 | INFO | cycle_integrity: pronto (dev=8032B19E139C, mac=4B, key=43B).
+1970-01-01 00:00:02 | INFO | RS485: Serial1 9600 baud RX=43 TX=44 (gravacao em /CICLOS/...).
+1970-01-01 00:00:02 | INFO | [CYCLE] init start='OPERACAO' end='FIM CICLO' idle=900s enabled=yes
+1970-01-01 00:00:03 | INFO | [FTP] Servidor iniciado em ftp://192.168.0.197/ (user=esp32)
+1970-01-01 00:00:14 | INFO | net_monitor: sessao iniciada -> 192.168.0.161
+1970-01-01 00:00:14 | INFO | [SUPERVISOR] Init done — 2 services registered, worker core 1 prio 2
+1970-01-01 00:00:16 | WARN | Ping 192.168.0.161 FALHOU
+1970-01-01 00:00:18 | INFO | [WIFI] Conectado. IP=192.168.0.197 RSSI=-55
+2026-07-28 13:32:16 | WARN | [RTC] RTC indisponivel para sincronizar datas do SD (tentativa 1/3).
+2026-07-28 13:32:16 | WARN | [RTC] RTC indisponivel para sincronizar datas do SD (tentativa 2/3).
+2026-07-28 13:32:17 | ERROR | [RTC] Sincronizacao RTC->SD desativada apos 3 falhas consecutivas.
+1970-01-01 00:00:01 | INFO | cycle_integrity: pronto (dev=8032B19E139C, mac=4B, key=43B).
+1970-01-01 00:00:02 | INFO | RS485: Serial1 9600 baud RX=43 TX=44 (gravacao em /CICLOS/...).
+1970-01-01 00:00:02 | INFO | [CYCLE] init start='OPERACAO' end='FIM CICLO' idle=900s enabled=yes
+1970-01-01 00:00:02 | INFO | [FTP] Servidor iniciado em ftp://192.168.0.197/ (user=esp32)
+1970-01-01 00:00:12 | INFO | net_monitor: sessao iniciada -> 192.168.0.161
+1970-01-01 00:00:12 | INFO | [SUPERVISOR] Init done — 2 services registered, worker core 1 prio 2
+1970-01-01 00:00:14 | WARN | Ping 192.168.0.161 FALHOU
+1970-01-01 00:00:17 | INFO | [WIFI] Conectado. IP=192.168.0.197 RSSI=-59
+1970-01-01 00:00:18 | INFO | net_monitor: sessao iniciada -> 192.168.0.161
+1970-01-01 00:00:20 | WARN | Ping 192.168.0.161 FALHOU
+2026-07-28 13:33:15 | WARN | [RTC] RTC indisponivel para sincronizar datas do SD (tentativa 1/3).
+2026-07-28 13:33:15 | WARN | [RTC] RTC indisponivel para sincronizar datas do SD (tentativa 2/3).
+2026-07-28 13:33:15 | ERROR | [RTC] Sincronizacao RTC->SD desativada apos 3 falhas consecutivas.
+2026-07-28 13:38:17 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-07-28 13:43:18 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-07-28 13:48:21 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-07-28 13:53:22 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-07-28 13:58:24 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.
+2026-07-28 14:03:26 | INFO | [FTPUP] Passagem: 0 enviados, 0 verificados, 0 falhas.

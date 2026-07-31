@@ -48,6 +48,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -694,9 +695,24 @@ static void tarefa_coleta(void *arg) {
              * de outra coisa. Custa uma leitura de um contador que o FreeRTOS ja
              * mantem.
              */
-            ESP_LOGI(TAG, "batimento: config v%u, pilha livre %u B",
+            /*
+             * A heap INTERNA e a DMA vao aqui pela mesma razao que a marca de
+             * agua da pilha: sao as duas grandezas que, quando acabam, nao dao
+             * erro nenhum de logica — dao um cartao que nao le e um Wi-Fi que
+             * cai. Medido na bancada com o servidor de ficheiros a correr:
+             * 4763 B de heap interna e 1103 B de DMA livres, com MINIMOS de
+             * 1955 e 91. Nessa altura o driver do cartao ja falhava o
+             * esp_dma_capable_malloc e o arquivo do dia deixava de abrir.
+             * Quem baixar isto tem de olhar para os minimos, nao para o livre.
+             */
+            ESP_LOGI(TAG, "batimento: config v%u, pilha livre %u B, "
+                          "heap int %u (min %u), DMA %u (min %u)",
                      s_cfg.config_version,
-                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
         }
 
         if (agora >= proxima_sonda_sd_us) {

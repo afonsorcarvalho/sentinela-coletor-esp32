@@ -31,7 +31,52 @@ cartao**, e o cartao so tinha um dono.
 - [x] **T12.4** — a tela grava a credencial FTP no NVS, com botao proprio
   ("Gravar FTP") e os dois campos obrigatorios; aviso "falta a T12" removido do
   `ui_config.c`, `MANUAL-USUARIO.md` e `UI.md` corrigidos.
-- [ ] **T12.5** — verificacao na bancada, com hardware. **Ferramenta pronta:**
+- [ ] **T12.5 — BLOQUEADA POR FALTA DE MEMORIA INTERNA, e este e agora o
+  problema principal do projecto (bancada 2026-07-31).** O protocolo passou:
+  autenticacao (`530` com senha errada), `LIST`/`NLST`, `SIZE`, `421` na segunda
+  ligacao, e o `425` ao fim de 20 s quando ninguem liga o canal de dados. **O
+  `RETR` nao entrega:** o servidor responde `150` com o tamanho certo, o `send`
+  do lwip aceita todos os bytes, responde `226` — e o cliente recebe ZERO.
+  Reproduzido com `ftplib`, com `curl` no Windows e com `curl` no Pi.
+
+  **Causa medida, e nao e do FTP:**
+  ```
+  batimento: heap int 4763 (min 1955), DMA 1103 (min 91)
+  batimento: heap int 2359 (min 23),   DMA 567  (min 19)
+  E dma_utils: esp_dma_capable_malloc(181): Not enough heap memory
+  E diskio_sdmmc: sdmmc_read_blocks failed (0x101)
+  E arquivo: nao consegui reparar ..._alarmes.parcial
+  W coleta: arquivo do dia fechado sem selar
+  ```
+  Com 19 bytes de minimo em memoria capaz de DMA, o driver do cartao nao aloca
+  o buffer de sector: **o cartao deixa de ler, o arquivo do dia deixa de abrir,
+  o Wi-Fi cai (`wifi:m f null`, `motivo 2`) e o MQTT diz `Host is unreachable`.**
+  Tudo o que parecia bug do FTP e o mesmo sintoma. E a armadilha que o
+  FITADIGITAL ja tinha registado: heap interna esfomeada poe o Wi-Fi em ciclo.
+
+  **O que o FTP acrescentou ao orcamento:** tarefa de 8192 B (RAM interna, e a
+  marca de agua medida diz que so usa ~3,9 kB — sobram ~4 kB para cortar),
+  `s_bloco` de 4096 B, `s_caminho` 416 B, `s_linha_lst` 480 B, mais o que o lwip
+  gasta por ligacao e os PCB em TIME_WAIT (`TCP_MSL` 60 s, `MAX_ACTIVE_TCP` 16).
+
+  **Caminhos a avaliar, do mais barato ao mais estrutural:**
+  1. `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` — manda buffers do Wi-Fi/lwip para
+     a PSRAM. E o remedio classico e nao mexe em codigo. **Cuidado com a
+     armadilha do `sdkconfig.coletor`: apagar e reconstruir, e conferir no
+     ficheiro GERADO.**
+  2. Baixar a pilha do ftpd de 8192 para ~5120 (medido: 4284 B livres no pior
+     caso) e o `BLOCO` de 4096 para 1440 (um MSS).
+  3. Rever `LWIP_MAX_SOCKETS`/`TCP_SND_BUF`/`TCP_MSL` — 10 sockets e 5760 B de
+     buffer por ligacao saem todos da interna.
+  4. Se nada chegar: o modelo do FITADIGITAL (uma tarefa dona do cartao com fila
+     de pedidos) poupa uma pilha inteira de FatFs+SPI, que e o unico ganho de
+     memoria estrutural que sobra.
+
+  **Antes de qualquer conclusao nova, medir:** o batimento da coleta passou a
+  imprimir heap interna e DMA, com minimos. E esse o instrumento.
+
+- [ ] **T12.5 — o resto da verificacao, depois de a memoria estar resolvida.**
+  **Ferramenta pronta:**
   `python tools/ftp_prova.py <ip> --senha <senha> --guardar ./baixados` corre as
   cinco provas (credencial errada recusada, `.parcial` visivel na listagem,
   SIZE a bater com o RETR byte a byte, os sete comandos de escrita a darem 550,

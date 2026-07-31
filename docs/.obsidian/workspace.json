@@ -1,0 +1,209 @@
+{
+  "main": {
+    "id": "a2a5f6cfc2b42b4c",
+    "type": "split",
+    "children": [
+      {
+        "id": "031a63b43e3eaae0",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "a36416079bd8c6ff",
+            "type": "leaf",
+            "state": {
+              "type": "image",
+              "state": {
+                "file": "capturas/gelo-alarme-1.png"
+              },
+              "icon": "lucide-image",
+              "title": "gelo-alarme-1"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "d82ce82707e2892f",
+    "type": "split",
+    "children": [
+      {
+        "id": "d0c1a178a96b2828",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "34c56bbcea0c953a",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Explorador de arquivos"
+            }
+          },
+          {
+            "id": "8476c65268836b3b",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Procurar"
+            }
+          },
+          {
+            "id": "13e3c765de5287e4",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "Marcadores"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "23f5109fdfafc56a",
+    "type": "split",
+    "children": [
+      {
+        "id": "3c231bcb8d509d32",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "a3acb0f8321e95bc",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "capturas/gelo-alarme-1.png",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Links inversos para gelo-alarme-1"
+            }
+          },
+          {
+            "id": "99191a507681bdfa",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "capturas/gelo-alarme-1.png",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Links de saída para gelo-alarme-1"
+            }
+          },
+          {
+            "id": "7242e2a01528c6e4",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "Etiquetas"
+            }
+          },
+          {
+            "id": "1281246a6196d2ad",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "Todas as propriedades"
+            }
+          },
+          {
+            "id": "83d27cad0a13a0b7",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "capturas/gelo-alarme-1.png",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "Sumário de gelo-alarme-1"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Abrir a troca rápida": false,
+      "graph:Abrir visualização em gráfico": false,
+      "canvas:Criar novo canvas": false,
+      "daily-notes:Abrir a nota de hoje": false,
+      "templates:Inserir modelo": false,
+      "command-palette:Abrir paleta de comandos": false,
+      "bases:Criar nova base": false
+    }
+  },
+  "active": "a36416079bd8c6ff",
+  "lastOpenFiles": [
+    "BUILD.md.tmp.29460.780c1bce96c3",
+    "capturas/historico-fim-da-lista.png",
+    "VISAO-GERAL.md",
+    "UI.md",
+    "SEGURANCA-E-CONFORMIDADE.md",
+    "MANUAL-USUARIO.md",
+    "HARDWARE.md",
+    "ARQUITETURA.md",
+    "ARMADILHAS-ESP32-LVGL.md",
+    "superpowers/plans/2026-07-29-aviso-sd-e-buzzer.md",
+    "superpowers/plans/2026-07-28-ui-historico-alarmes.md",
+    "superpowers/plans/2026-07-28-ui-coletor-dashboard.md",
+    "superpowers/plans/2026-07-28-esp32-screen-dump.md",
+    "capturas/ti-tap-fechada.png",
+    "capturas/t11-esteira-antes.png",
+    "capturas/t11-diag-8-enderecos-rolado.png",
+    "capturas/t11-esteira-diag.png",
+    "capturas/t10-densidade1-b.png",
+    "capturas/t9-coleta-sem-barramento.png",
+    "capturas/t7-mqtt-b.png",
+    "capturas/t7-mqtt-a.png",
+    "capturas/t7-gaveta.png"
+  ]
+}

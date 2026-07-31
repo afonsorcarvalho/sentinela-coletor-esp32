@@ -1,0 +1,13 @@
+BOOT START | ms=684 | prev_reset=POWERON(1) | heap=230868/268156
+1408 | INFO | === Boot FitaDigital ===
+1408 | INFO | tentativa 1/3
+1901 | INFO | montado + leitura/escrita OK
+1917 | INFO | respondeu (hora invalida)
+2153 | INFO | a ligar a rede configurada...
+2617 | INFO | ligado IP=192.168.0.197
+12627 | WARN | falhou (NTP timeout 10s (sem pacote real).)
+12646 | INFO | configurado (servico em segundo plano)
+12649 | INFO | ativo por configuracao
+12652 | INFO | portal HTTP (config, logs, ficheiros SD) na porta 80
+12775 | INFO | service_supervisor inicializado
+12776 | INFO | Boot concluido. A carregar interface principal...
