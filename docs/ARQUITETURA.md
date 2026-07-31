@@ -21,8 +21,10 @@ Documentos relacionados:
 O coletor ESP32-S3 é o dispositivo físico do projeto Sentinela (monitoramento
 regulatório RDC 15, câmaras frias hospitalares). Lê sensores analógicos por
 RS-485/Modbus RTU, converte para grandeza de engenharia, avalia alarme,
-mostra numa tela LCD touch local, publica telemetria por MQTT e — quando a
-T8 estiver pronta — grava um arquivo diário assinado digitalmente no cartão SD.
+mostra numa tela LCD touch local, publica telemetria por MQTT e grava um
+arquivo diário assinado digitalmente no cartão SD. A telemetria é
+conveniência; o arquivo assinado é a prova, e é a razão de o aparelho
+existir.
 
 Topologia:
 
@@ -48,10 +50,16 @@ esse contrato byte a byte; o critério de aceitação é sempre
 errado, nunca o validador" (ver §5).
 
 **Estado no momento deste documento** (ver [TODO.md](../TODO.md) para o
-detalhe atualizado): a cadeia sensor → tela/SD/MQTT está de pé com sinal real
-(RS-485 → escala/calibração → detector de alarme). O que falta é a prova —
-gravação do arquivo diário assinado no SD (T8), que integra o assinador
-ECDSA (T7, feito) ao gravador de arquivo (ainda não implementado).
+detalhe atualizado): **o coletor produz prova.** A cadeia está fechada de
+ponta a ponta — RS-485 → escala/calibração → detector → linha assinada no
+cartão → selagem — e um `.txt` selado pelo laço de produção foi aceite pelo
+`ingestao/validador.py` real. A identidade e os limiares deixaram de ser
+inventados: vêm do Odoo por MQTT retido (§5.1).
+
+O que ainda não foi visto: uma leitura de **transdutor real** dentro de um
+ficheiro assinado. O caminho está provado com 318 linhas, mas todas com
+`status_leitura = sensor_offline`, porque o barramento da placa de teste
+estava mudo. O número lá dentro ainda não veio de um sensor.
 
 ---
 
@@ -116,6 +124,7 @@ câmara.
 | Módulo | Arquivos | Responsabilidade |
 |---|---|---|
 | SD | `armazenamento/sd.{c,h}` | Monta via SPI (CS pelo CH422G), sonda presença nos dois sentidos (sem pino dedicado), append com flush obrigatório por linha. SD é arquivo permanente — nunca formatado em falha de montagem. |
+| Arquivo diário | `armazenamento/arquivo.{c,h}` | O `.parcial` com cabeçalho e `hdr_sig`, uma linha assinada por leitura, retoma da cadeia, reparação de cauda e selagem para `.txt`. Verifica CADA linha ao retomar, ao contrário do `hub/arquivo_diario.py`, que confia no ficheiro — no FatFs um corte de energia deixa cauda truncada ou lixo. **Nunca apaga um ficheiro que não consegue provar que não vale nada:** um `.parcial` ilegível vai para `.corrompido`, não é escrito por cima. Ver §4.1 e §5. |
 | Padrão de aviso | `aviso/padrao.{c,h}` | Módulo puro (sem hardware/FreeRTOS/LVGL): decide *quando* soar, por origem (sensor/sistema) e política de silêncio. |
 | Buzzer | `aviso/buzzer.{c,h}` | Aciona DO0 conforme `padrao.c`; é aqui que vive a inversão de polaridade. |
 
@@ -180,23 +189,58 @@ ciclo real quando o barramento está mudo). Cada volta:
    - `detector_avaliar()` decide entrada/saída de alarme por canal.
    - Se há hora válida (`relogio_iso8601`), publica telemetria e — se houve
      evento — alarme via MQTT.
+   - **Grava a linha assinada** no arquivo do dia — toda a leitura, com o seu
+     `status_leitura` real, e não só as `ok`: um dia sem linhas é
+     indistinguível de um coletor que nunca correu, e a coluna existe para
+     essa diferença (design §172). Evento de alarme vai para o segundo
+     ficheiro.
    - Atualiza a UI (`ui_atualizar_leitura`, `ui_alarme_mostrar`/`_esconder`).
    - Aciona `aviso_sensor()` (buzzer) conforme o estado de alarme.
 4. Atualiza diagnóstico (`ui_diag_atualizar`, `ui_diag_atualizar_rede`) e a
    barra de status a cada ciclo.
-5. Publica status MQTT retido a cada 30 ciclos (heartbeat), agora com a
-   `config_version` realmente aplicada (`config_vigente()->config_version`) —
-   é por esse número que o Odoo vê o drift entre desejada e aplicada. Defeito
-   conhecido: conta ciclos, não tempo real (ver §6).
+5. Publica status MQTT retido a cada `BATIMENTO_US`, medido em microssegundos
+   com `esp_timer_get_time()`, com a `config_version` realmente aplicada — é
+   por esse número que o Odoo vê o drift entre desejada e aplicada. Leva
+   também a folga de pilha da tarefa, de modo que a margem se mede sozinha em
+   vez de depender de uma medição avulsa.
 6. Sonda presença do SD a cada `SD_VERIFICA_US` (5 s reais, medidos em
    microssegundos) via `armazenamento_reavaliar()`.
 7. Atualiza aviso de "sem cartão" (UI + buzzer) todo ciclo, não só na
    transição, para não haver duas fontes discordantes.
 
 Não há máquina de estados explícita: é um loop sequencial por canal,
-orientado a efeitos colaterais (publicar, atualizar UI, avaliar alarme).
-Gravação em arquivo assinado ainda não está integrada a este loop (T8
-pendente).
+orientado a efeitos colaterais (gravar, publicar, atualizar UI, avaliar
+alarme). A tabela de canais **não é fixa**: vem do agente de config (§5.1) e é
+adotada por `adoptar_canais()`.
+
+### 4.1 O arquivo dentro do laço
+
+Quatro regras que o laço tem de respeitar, cada uma paga com um defeito
+encontrado em revisão ou na bancada:
+
+- **O instantâneo da config está preso ao DIA**, não a "há ficheiro aberto".
+  O cabeçalho canônico é hasheado uma vez na criação e a cadeia corre a partir
+  dele, portanto trocar identidade ou fuso a meio do ficheiro deixaria o resto
+  do dia sob um cabeçalho que já não o descreve. A primeira versão prendia-o a
+  `s_arquivando`, que o `largar_arquivos()` limpa também em falha de escrita e
+  em remoção do cartão — bastava um `fsync` falhado para uma config nova
+  entrar a meio do dia, e se ela corrigisse o `hub_id` o nome do ficheiro
+  mudava, nascia um segundo `.parcial` e o primeiro ficava órfão sob um nome
+  que a varredura nunca mais consegue formar.
+- **Selar antes de abrir.** O `arquivo_abrir` fecha o dia anterior sem o selar;
+  na viragem chama-se `selar_dia()` primeiro, e captura-se `data_atual` antes,
+  porque o `arquivo_selar` limpa-o.
+- **Varredura de órfãos no arranque** (`arquivo_selar_orfaos`), em duas
+  passagens — recolher as datas e só depois selar, porque selar renomeia e
+  renomear durante um `readdir` não é seguro no FatFs.
+- **Sem identidade não se grava nem se alarma.** O fallback RDC 15 não tem
+  `map`, portanto os seus canais comparariam contagens cruas de ADC contra
+  18–22 °C. `config_identidade_completa()` nomeia esse estado e a UI mostra
+  "por configurar" em vez de um número que não quer dizer nada.
+
+Tudo isto corre na **tarefa de coleta**, e tem de continuar assim: a sonda do
+cartão e a escrita partilham o SPI e o expansor I2C do CS, e nada as
+serializa a não ser estarem na mesma tarefa.
 
 ---
 
@@ -512,9 +556,11 @@ e [docs/ARMADILHAS-ESP32-LVGL.md](ARMADILHAS-ESP32-LVGL.md).
 - **Direção da violação de alarme tem uma única fonte** — o detector
   (`tipo_violacao`), nunca deduzida pela UI a partir dos limites.
 - **Heartbeat/sondas por tempo, não por contagem de ciclos** — o ciclo de
-  coleta não roda a 1 Hz de verdade (Modbus sem resposta espera timeout); a
-  sonda do SD já mede `esp_timer_get_time()`, o heartbeat MQTT (30 ciclos)
-  ainda não foi corrigido e hoje sai a cada ~3 min em vez de 30 s.
+  coleta não roda a 1 Hz de verdade (Modbus sem resposta espera timeout).
+  Corrigido: a sonda do SD e o heartbeat MQTT medem ambos
+  `esp_timer_get_time()`. O heartbeat contava 30 ciclos e saía a cada ~3 min;
+  o design usa-o como prova de vida do coletor, e um sinal de vida três
+  minutos atrasado é um sinal de vida que mente. Medido depois: 31 s.
 
 ---
 
