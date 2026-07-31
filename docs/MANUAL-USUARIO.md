@@ -293,9 +293,9 @@ entra. Troque-o em Configuracao > PIN novo assim que possivel."*
 |---|---|
 | **SSID do WiFi** / **Senha do WiFi** | Sim — grava em memória permanente (NVS) |
 | **PIN novo (4 dígitos)** | Sim — troca o PIN de acesso a esta tela |
-| **Broker MQTT (host/porta)** | Ainda não — só de exibição |
-| **coletor_id** | Ainda não — só de exibição |
-| **Utilizador FTP** / **Senha FTP** | Ainda não — só de exibição |
+| **Broker MQTT (host/porta)** | Sim — grava em NVS (botão `Gravar broker`) |
+| **coletor_id** / **hub_id** | Sim — gravam junto com o broker |
+| **Utilizador FTP** / **Senha FTP** | Sim — gravam em NVS (botão `Gravar FTP`) |
 
 Um aviso em amarelo/vermelho na própria tela explica sempre, em texto, quais
 campos gravam e quais não — confira ali antes de assumir que algo foi salvo.
@@ -314,9 +314,21 @@ campos gravam e quais não — confira ali antes de assumir que algo foi salvo.
 5. **Reinicie o coletor** — o Wi-Fi novo só entra em uso no próximo boot,
    gravar sozinho não reconecta.
 
-> A credencial FTP de fábrica que aparece nos campos é **sobrescrita** pela
-> configuração que vier do Odoo assim que ela chegar; serve só para o
-> primeiro boot e para recuperação em campo.
+**Passo a passo — configurar o FTP** (é por aqui que o Hub entra no coletor
+para buscar os arquivos diários assinados):
+1. Preencha **"Utilizador FTP"** e **"Senha FTP"**.
+2. Toque em **`Gravar FTP`**.
+3. Os **dois** campos são obrigatórios: com um deles vazio a tela recusa e
+   não grava nada, e diz-lhe isso em vermelho. Um servidor de ficheiros sem
+   senha por cima do cartão da prova é pior do que não ter servidor — o
+   coletor recusa-se a ligá-lo.
+4. **Reinicie o coletor** — o servidor lê a credencial uma única vez, no
+   arranque.
+
+> A credencial FTP configurada nesta tela é **sobrescrita** pela configuração
+> que vier do Odoo assim que ela chegar; serve para o primeiro boot e para
+> recuperação em campo. Hoje o Odoo ainda não envia campos de FTP, por isso
+> esta tela é a única origem que existe.
 
 ### 8.3 Chave pública do coletor
 

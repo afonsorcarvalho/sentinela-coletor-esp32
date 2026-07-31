@@ -13,15 +13,17 @@
  * fica destrancada depois da primeira visita nao esta protegida por PIN nenhum,
  * esta protegida pela sorte de ninguem passar por ali a seguir.
  *
- * O QUE PERSISTE: o PIN ("coletor"/"pin_ui") e as credenciais de WiFi
- * ("wifi_ssid" e "wifi_senha"). Os restantes campos sao aceites e mostrados mas
- * NAO sao aplicados nem gravados — quem os consome e o agente de configuracao
- * (T11 do plano do firmware), que ainda nao existe. A tela diz isso por escrito,
- * porque um tecnico que confie num campo que nao grava perde uma viagem.
+ * O QUE PERSISTE: o PIN ("coletor"/"pin_ui"), o WiFi ("wifi_ssid"/"wifi_senha"),
+ * o broker e a identidade ("mqtt_host", "mqtt_porta", "coletor_id", "hub_id") e
+ * a credencial FTP ("ftp_user"/"ftp_senha"). Tudo isto so entra em uso no
+ * REINICIO seguinte, e a tela diz isso por escrito — um tecnico que ache que
+ * gravar tambem aplica perde uma viagem.
  *
- * O WiFi furou a fila da T11 porque e o no de que tudo o resto depende: sem
+ * Estes furaram a fila da T11 porque sao os nos de que tudo o resto depende: sem
  * rede nao ha broker, nao ha hora por NTP, e o proprio agente de configuracao
- * nao teria por onde chegar.
+ * nao teria por onde chegar; sem credencial FTP o Hub nao tem como puxar o
+ * arquivo assinado, e o config_publisher.py do Odoo ainda nao envia campo FTP
+ * nenhum — hoje esta tela e a unica origem que existe.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +47,16 @@
 #define NVS_CHAVE_PORTA "mqtt_porta"
 #define NVS_CHAVE_COLETOR "coletor_id"
 #define NVS_CHAVE_HUB "hub_id"
+/* Exactamente as chaves que o src/app/main.c (ftp_credenciais) le no arranque
+ * para passar ao ftpd_iniciar. Se divergirem, o FTP nao arranca e nada aqui o
+ * diz. */
+#define NVS_CHAVE_FTP_USER "ftp_user"
+#define NVS_CHAVE_FTP_SENHA "ftp_senha"
+/* Os buffers do main.c: char ftp_user[33], ftp_senha[65]. Mais do que isto e o
+ * nvs_get_str de la devolve INVALID_LENGTH, cai no default e o servidor fica em
+ * baixo — com o ecra a dizer "gravado". Trava-se no campo, nao depois. */
+#define FTP_USER_MAX 32
+#define FTP_SENHA_MAX 64
 #define PIN_FABRICA "0000"
 #define PIN_DIGITOS 4
 
@@ -83,7 +95,7 @@ static lv_obj_t *campos, *teclado, *bt_chave;
 static lv_obj_t *ta_ssid, *ta_senha_wifi, *ta_broker, *ta_porta, *ta_coletor_id,
     *ta_ftp_user, *ta_ftp_senha, *ta_pin_novo;
 static lv_obj_t *ta_hub_id;
-static lv_obj_t *rot_wifi_gravado, *rot_broker_gravado;
+static lv_obj_t *rot_wifi_gravado, *rot_broker_gravado, *rot_ftp_gravado;
 static lv_obj_t *rot_pin_gravado;
 
 /* Nunca sai daqui: nao vai a log, nao vai a serial, nao vai ao ecra. */
@@ -351,6 +363,48 @@ static void ao_gravar_broker(lv_event_t *ev) {
     teclado_esconder();
 }
 
+/*
+ * A credencial FTP segue o WiFi e o broker pela mesma razao, levada ao extremo:
+ * o config_publisher.py do Odoo ainda nao envia campo FTP nenhum, portanto sem
+ * esta tela um coletor de fabrica nao tem NENHUM caminho para ficar com o
+ * servidor de pe — e sem servidor o Hub nao puxa o arquivo assinado.
+ */
+static int ftp_gravar(const char *user, const char *senha) {
+    nvs_garantir();
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return 0;
+    esp_err_t e = nvs_set_str(h, NVS_CHAVE_FTP_USER, user);
+    if (e == ESP_OK) e = nvs_set_str(h, NVS_CHAVE_FTP_SENHA, senha);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static void ao_gravar_ftp(lv_event_t *ev) {
+    (void)ev;
+    const char *user = lv_textarea_get_text(ta_ftp_user);
+    const char *senha = lv_textarea_get_text(ta_ftp_senha);
+    /* Os dois obrigatorios, ao contrario do WiFi (que aceita rede aberta): este
+     * servidor expoe o cartao onde mora a prova, e um FTP sem senha por cima
+     * dele e pior do que nao haver FTP. O ftpd_iniciar tambem recusa, mas so no
+     * arranque seguinte e so no log — recusar aqui e a unica recusa que o
+     * tecnico chega a ver. */
+    if (!user[0] || !senha[0]) {
+        lv_label_set_text(rot_ftp_gravado,
+                          "FTP: utilizador e senha obrigatorios. NADA gravado.");
+        lv_obj_set_style_text_color(rot_ftp_gravado, lv_color_hex(COR_ALARME), 0);
+    } else if (ftp_gravar(user, senha)) {
+        /* A senha nao vai a log em lado nenhum, e o campo continua mascarado:
+         * o ecra ja a esconde, nao e o log que a vai desfazer. */
+        lv_label_set_text(rot_ftp_gravado, "FTP gravado. Reiniciar para servir.");
+        lv_obj_set_style_text_color(rot_ftp_gravado, lv_color_hex(COR_OK), 0);
+    } else {
+        lv_label_set_text(rot_ftp_gravado, "FTP: falha a gravar no NVS");
+        lv_obj_set_style_text_color(rot_ftp_gravado, lv_color_hex(COR_ALARME), 0);
+    }
+    teclado_esconder();
+}
+
 static void ao_tocar_chave(lv_event_t *ev) {
     (void)ev;
     teclado_esconder();
@@ -513,6 +567,8 @@ static void montar_fase_campos(void) {
     ta_hub_id = celula(campos, "hub_id", "HUB-A", 0);
     ta_ftp_user = celula(campos, "Utilizador FTP", "hub", 0);
     ta_ftp_senha = celula(campos, "Senha FTP", "", 1);
+    lv_textarea_set_max_length(ta_ftp_user, FTP_USER_MAX);
+    lv_textarea_set_max_length(ta_ftp_senha, FTP_SENHA_MAX);
     ta_pin_novo = celula(campos, "PIN novo (4 digitos, unico que grava)", "", 1);
     lv_textarea_set_max_length(ta_pin_novo, PIN_DIGITOS);
     lv_textarea_set_accepted_chars(ta_pin_novo, "0123456789");
@@ -542,6 +598,7 @@ static void montar_fase_campos(void) {
             {NVS_CHAVE_BROKER, &ta_broker},
             {NVS_CHAVE_COLETOR, &ta_coletor_id},
             {NVS_CHAVE_HUB, &ta_hub_id},
+            {NVS_CHAVE_FTP_USER, &ta_ftp_user},
         };
         for (size_t i = 0; i < sizeof TEXTOS / sizeof TEXTOS[0]; i++) {
             char lido[64];
@@ -590,14 +647,27 @@ static void montar_fase_campos(void) {
     rot_broker_gravado = ui_rotulo(linha_broker, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
     lv_obj_align(rot_broker_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
 
+    /* Botao proprio, e nao boleia no "Gravar WiFi": o WiFi aceita rede aberta e
+     * o FTP exige senha, portanto uma regra de validacao so podia recusar a
+     * outra. Mesmo padrao dos tres de cima, linha a linha. */
+    lv_obj_t *linha_ftp = lv_obj_create(campos);
+    lv_obj_set_size(linha_ftp, LARG_CELULA, 58);
+    lv_obj_set_style_bg_opa(linha_ftp, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(linha_ftp, 0, 0);
+    lv_obj_set_style_pad_all(linha_ftp, 0, 0);
+    lv_obj_clear_flag(linha_ftp, LV_OBJ_FLAG_SCROLLABLE);
+    botao(linha_ftp, "Gravar FTP", 170, ao_gravar_ftp);
+    rot_ftp_gravado = ui_rotulo(linha_ftp, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
+    lv_obj_align(rot_ftp_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
+
     /* Duas linhas, nao quatro: o que sobra da grelha sao ~46 px, e a versao
-     * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso de
-     * "isto nao grava" cortado a meio e pior do que nenhum. */
+     * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso
+     * cortado a meio e pior do que nenhum. */
     lv_obj_t *nota = ui_rotulo(
         campos,
-        "Gravam: PIN, WiFi e broker/identidade (aplicam no reinicio seguinte).\n"
-        "Credencial FTP NAO grava ainda (falta a T12).",
-        &lv_font_montserrat_16, COR_ALARME);
+        "Gravam: PIN, WiFi, broker/identidade e FTP.\n"
+        "Tudo so entra em uso no REINICIO seguinte, gravar nao aplica.",
+        &lv_font_montserrat_16, COR_ATENCAO);
     lv_obj_set_width(nota, 760);
 
     teclado = lv_keyboard_create(tela_config);
