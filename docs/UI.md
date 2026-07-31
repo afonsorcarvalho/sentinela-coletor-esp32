@@ -91,9 +91,11 @@ Os campos da tela de configuracao sao a excecao: **persistem todos em NVS**, no
 namespace `coletor` — PIN (`pin_ui`, verificado na Task 8), WiFi (`wifi_ssid`,
 `wifi_senha`), broker e identidade (`mqtt_host`, `mqtt_porta`, `coletor_id`,
 `hub_id`) e credencial FTP (`ftp_user`, `ftp_senha`, as chaves que o
-`main.c` le no arranque para o `ftpd_iniciar`). Nenhum deles se **aplica** sem
-reiniciar, e a propria tela diz isso por escrito. O que continua a perder-se sao
-as chaves `ui.*` da tabela acima, que nao sao lidas de lado nenhum.
+`main.c` le no arranque para o `ftpd_iniciar`). O PIN **aplica-se na hora** — o
+`pin_gravar` actualiza o `pin_guardado` e o `pin_e_de_fabrica` no proprio
+callback; todos os outros so se **aplicam** no reinicio seguinte, e a propria
+tela diz isso por escrito. O que continua a perder-se sao as chaves `ui.*` da
+tabela acima, que nao sao lidas de lado nenhum.
 
 Outros valores fixos que ainda nao vem de lado nenhum: `coletor_id` no rodape e
 na gaveta e `"COL-TEST-01"` literal; a versao de firmware/config na gaveta e

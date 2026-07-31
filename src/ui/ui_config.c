@@ -15,9 +15,10 @@
  *
  * O QUE PERSISTE: o PIN ("coletor"/"pin_ui"), o WiFi ("wifi_ssid"/"wifi_senha"),
  * o broker e a identidade ("mqtt_host", "mqtt_porta", "coletor_id", "hub_id") e
- * a credencial FTP ("ftp_user"/"ftp_senha"). Tudo isto so entra em uso no
- * REINICIO seguinte, e a tela diz isso por escrito — um tecnico que ache que
- * gravar tambem aplica perde uma viagem.
+ * a credencial FTP ("ftp_user"/"ftp_senha"). O PIN aplica-se na hora (o
+ * pin_gravar actualiza o pin_guardado); todo o resto so entra em uso no REINICIO
+ * seguinte, e a tela diz isso por escrito — um tecnico que ache que gravar
+ * tambem aplica perde uma viagem.
  *
  * Estes furaram a fila da T11 porque sao os nos de que tudo o resto depende: sem
  * rede nao ha broker, nao ha hora por NTP, e o proprio agente de configuracao
@@ -54,7 +55,12 @@
 #define NVS_CHAVE_FTP_SENHA "ftp_senha"
 /* Os buffers do main.c: char ftp_user[33], ftp_senha[65]. Mais do que isto e o
  * nvs_get_str de la devolve INVALID_LENGTH, cai no default e o servidor fica em
- * baixo — com o ecra a dizer "gravado". Trava-se no campo, nao depois. */
+ * baixo — com o ecra a dizer "gravado". Trava-se no campo, nao depois.
+ *
+ * O lv_textarea_set_max_length conta CARACTERES, nao bytes: com o teclado deste
+ * ecra, que so produz ASCII, sao a mesma coisa e o limite aguenta. Um teclado
+ * que um dia produza multibyte torna 32 caracteres em ate 128 bytes e o limite
+ * deixa de proteger o buffer — nessa altura, medir o strlen no ao_gravar_ftp. */
 #define FTP_USER_MAX 32
 #define FTP_SENHA_MAX 64
 #define PIN_FABRICA "0000"
@@ -556,6 +562,13 @@ static void montar_fase_campos(void) {
     lv_obj_set_style_pad_row(campos, 6, 0);
     lv_obj_set_style_pad_column(campos, 12, 0);
     lv_obj_set_flex_flow(campos, LV_FLEX_FLOW_ROW_WRAP);
+    /* Barra sempre visivel, e nao o AUTO por omissao, que so a mostra DURANTE o
+     * arrasto: a grelha ja nao cabe no recorte (13 celulas, 7 linhas, 442 px
+     * contra 372), e a ultima linha e o "Gravar FTP". Sem afordancia de scroll,
+     * quem nao adivinhar que a lista rola nao encontra o botao — e fica sem
+     * caminho nenhum para por credencial num coletor de fabrica, que e
+     * exactamente o que este ecra existe para resolver. */
+    lv_obj_set_scrollbar_mode(campos, LV_SCROLLBAR_MODE_ON);
 
     ta_ssid = celula(campos, "SSID do WiFi", "rede-tecnica", 0);
     ta_senha_wifi = celula(campos, "Senha do WiFi", "", 1);
@@ -660,13 +673,14 @@ static void montar_fase_campos(void) {
     rot_ftp_gravado = ui_rotulo(linha_ftp, "", &lv_font_montserrat_16, COR_TEXTO_FRACO);
     lv_obj_align(rot_ftp_gravado, LV_ALIGN_TOP_LEFT, 0, 38);
 
-    /* Duas linhas, nao quatro: o que sobra da grelha sao ~46 px, e a versao
-     * longa ficava cortada pelo fundo do recorte (t8-campos.png). Um aviso
-     * cortado a meio e pior do que nenhum. */
+    /* Duas linhas, nao quatro: nao sobra nada da grelha — a nota ja comeca ~76
+     * px abaixo do fundo do recorte e so se le a rolar (dai a barra de scroll
+     * sempre visivel, acima). Cada linha a mais aqui e uma linha a mais de
+     * arrasto antes de se chegar ao fim do aviso. */
     lv_obj_t *nota = ui_rotulo(
         campos,
         "Gravam: PIN, WiFi, broker/identidade e FTP.\n"
-        "Tudo so entra em uso no REINICIO seguinte, gravar nao aplica.",
+        "O PIN aplica ja; o resto so no REINICIO seguinte.",
         &lv_font_montserrat_16, COR_ATENCAO);
     lv_obj_set_width(nota, 760);
 
