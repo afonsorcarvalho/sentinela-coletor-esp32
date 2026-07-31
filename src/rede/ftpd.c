@@ -305,16 +305,34 @@ static int aceitar_dados(int ctrl, int *dados) {
         return -1;
     }
 
+    /*
+     * PRAZO ABSOLUTO, calculado uma vez fora do laco. Com o timeout a nascer
+     * dentro do laco, cada ligacao recusada — uma segunda sessao, ou um par
+     * errado — comprava um ESPERA_DADOS_S inteiro de novo, e um vizinho na LAN
+     * prendia a tarefa do ftpd aqui o tempo que quisesse so a reconectar-se,
+     * com o Hub sem puxar nada durante esse tempo. Recusar continua a ser de
+     * graca; comprar tempo novo e que nao pode.
+     *
+     * A subtraccao em TickType_t e depois o sinal: assim a conta sobrevive a
+     * volta do contador de tiques (~49 dias a 1000 Hz), que uma comparacao
+     * directa "agora >= fim" nao sobrevive.
+     */
+    TickType_t fim = xTaskGetTickCount() + pdMS_TO_TICKS(ESPERA_DADOS_S * 1000);
+
     int c = -1;
     for (;;) {
+        int32_t falta = (int32_t)(fim - xTaskGetTickCount());
+        if (falta <= 0) break; /* o cliente nao veio buscar os dados */
+        uint32_t ms = (uint32_t)falta * portTICK_PERIOD_MS;
+
         fd_set r;
         FD_ZERO(&r);
         FD_SET(*dados, &r);
         FD_SET(s_escuta, &r);
-        struct timeval tv = {.tv_sec = ESPERA_DADOS_S, .tv_usec = 0};
+        struct timeval tv = {.tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000};
         int maior = (*dados > s_escuta ? *dados : s_escuta) + 1;
         int pronto = select(maior, &r, NULL, NULL, &tv);
-        if (pronto <= 0) break; /* o cliente nao veio buscar os dados */
+        if (pronto <= 0) break;
         if (FD_ISSET(s_escuta, &r)) recusar_extra();
         if (!FD_ISSET(*dados, &r)) continue;
 
@@ -673,6 +691,12 @@ static int abrir_escuta(uint16_t porta) {
         close(ls);
         return -1;
     }
+    /* Defesa em profundidade: todos os accept deste socket ja estao atras de um
+     * select, portanto isto nunca devia disparar. Existe porque se algum dia
+     * disparar, o que bloqueia e o servidor INTEIRO e para sempre — a tarefa so
+     * tem este laco. O accept a devolver -1 de segundo a segundo custa nada; o
+     * laco trata disso com um continue. */
+    tempo_limite(ls, 1);
     return ls;
 }
 
@@ -696,7 +720,17 @@ int ftpd_iniciar(uint16_t porta, const char *usuario, const char *senha) {
 
     /* ANTES do xTaskCreate, e nao a entrada da tarefa: a lista de ganchos do
      * sd.c nao tem trava nenhuma e quem a percorre corre noutra tarefa. Mesma
-     * razao que o coleta.c:723. */
+     * razao que o coleta.c:723.
+     *
+     * CHAMAR UMA VEZ. Nao ha como desregistar um gancho, portanto um arranque
+     * que falhe no xTaskCreate abaixo gasta para sempre um dos dois slots (e
+     * deixa o s_trava alocado). Fica assim de proposito: registar so depois do
+     * xTaskCreate arrumava esse caso, mas punha a correccao a depender da ordem
+     * do main.c — hoje o ftpd_iniciar corre antes do coleta_iniciar, e e a
+     * tarefa da coleta que chama o reavaliar. Trocar uma invariante local, que
+     * se le aqui, por uma global que um reordenar do arranque parte em silencio
+     * e mau negocio; o caso que isto protege nunca corre, porque o coletor
+     * chama isto uma vez e nao tenta outra vez. */
     armazenamento_ao_desmontar(ao_desmontar);
 
     /* 8192 como a coleta, e pela mesma razao dela: esta pilha desce ao FatFs e
