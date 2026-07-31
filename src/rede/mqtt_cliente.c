@@ -96,9 +96,35 @@ static void ler_texto(nvs_handle_t h, const char *chave, char *saida, size_t n) 
     }
 }
 
+/*
+ * Os dois ids de bootstrap, lidos uma so vez. Separado do mqtt_iniciar porque o
+ * config_agente_iniciar() corre ANTES dele (a config e retida e o callback tem
+ * de estar registado a tempo) e ja precisa do coletor_id como referencia — sem
+ * isto a comparacao com o id que vem na config seria feita contra o valor de
+ * compilacao, "COL-TEST-01", numa placa que se chama outra coisa.
+ */
+static void carregar_identidade(void) {
+    static int feito;
+    if (feito) return;
+    feito = 1;
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
+    ler_texto(h, NVS_CHAVE_COLETOR, s_coletor, sizeof s_coletor);
+    ler_texto(h, NVS_CHAVE_HUB, s_hub, sizeof s_hub);
+    nvs_close(h);
+}
+
+const char *mqtt_coletor_id(void) {
+    carregar_identidade();
+    return s_coletor;
+}
+
 int mqtt_iniciar(void) {
     char host[64] = {0};
     unsigned porta = 1883;
+
+    carregar_identidade();
 
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
@@ -106,8 +132,6 @@ int mqtt_iniciar(void) {
         nvs_get_str(h, NVS_CHAVE_BROKER, host, &n);
         uint16_t p = 0;
         if (nvs_get_u16(h, NVS_CHAVE_PORTA, &p) == ESP_OK && p) porta = p;
-        ler_texto(h, NVS_CHAVE_COLETOR, s_coletor, sizeof s_coletor);
-        ler_texto(h, NVS_CHAVE_HUB, s_hub, sizeof s_hub);
         nvs_close(h);
     }
 

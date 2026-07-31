@@ -119,14 +119,36 @@ typedef struct {
 int config_parse(const char *json, size_t len, config_t *saida);
 
 /*
+ * A config parseia e valida, mas nomeia OUTRO coletor. Nao e o mesmo que
+ * invalida: e um erro de cadastro do lado do Odoo, e merece uma mensagem que o
+ * diga em vez de se confundir com JSON partido.
+ *
+ * Porque e que isto tem de ser recusado: ha DOIS coletor_id neste firmware. O
+ * do bootstrap (NVS, mqtt_coletor_id()) decide os topicos, incluindo aquele em
+ * que esta mensagem chegou; o que vem aqui dentro decide o nome do ficheiro no
+ * cartao e o cabecalho ASSINADO. Aceitar uma config que nomeia outro coletor
+ * poe o aparelho a selar prova em nome de terceiros, e a discordancia nao tem
+ * sintoma nenhum ate alguem por o ficheiro ao lado do broker. Uma config
+ * destinada a outro coletor a chegar ao nosso topico e erro de cadastro, nao um
+ * pedido de mudanca de nome.
+ */
+#define CONFIG_ERRO_OUTRO_COLETOR (-3)
+
+/*
  * Aplica um payload a `vigente`. Devolve:
  *    0  aplicada — `vigente` passou a ser a nova
  *   -1  recusada (nao parseia ou nao valida) — `vigente` fica INTACTA
  *   -2  ignorada por `config_version` <= a da vigente — `vigente` fica INTACTA
+ *   -3  o `coletor_id` da config nao e `coletor_esperado` — `vigente` INTACTA
+ *
+ * `coletor_esperado` e o id do topico subscrito. Vazio ou NULL recusa TUDO com
+ * -3: sem referencia nao ha como saber se a config e para este aparelho, e o
+ * lado seguro dessa duvida e nao aceitar.
  *
  * A vigente so e substituida depois de a nova estar inteira e validada.
  */
-int config_aplicar(config_t *vigente, const char *json, size_t len);
+int config_aplicar(config_t *vigente, const char *json, size_t len,
+                   const char *coletor_esperado);
 
 /*
  * Fallback regulatorio RDC 15, para quando NAO ha config nenhuma: nunca operar

@@ -24,6 +24,9 @@ static const char *TAG = "sd";
 
 static sdmmc_card_t *cartao;
 static int montado;
+static void (*ao_desmontar)(void);
+
+void armazenamento_ao_desmontar(void (*cb)(void)) { ao_desmontar = cb; }
 
 /*
  * O sdspi do IDF so sabe baixar um GPIO para seleccionar o cartao, e aqui o CS
@@ -196,6 +199,10 @@ int armazenamento_reavaliar(void) {
              * O preco e a janela suja do FatFs ser deitada fora em vez de
              * escrita — que e exactamente o que se quer com o cartao ausente, e
              * que nao custa nada porque anexar_linha ja faz fsync por linha. */
+
+            /* ANTES do unmount, nao depois: e ele que liberta o FIL debaixo de
+             * um FILE* que o arquivo diario mantem aberto entre linhas. */
+            if (ao_desmontar) ao_desmontar();
             esp_vfs_fat_sdcard_unmount(SD_PONTO_MONTAGEM, cartao);
             cartao = NULL;
             montado = 0;

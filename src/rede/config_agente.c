@@ -321,7 +321,8 @@ int config_parse(const char *json, size_t len, config_t *saida) {
     return erro;
 }
 
-int config_aplicar(config_t *vigente, const char *json, size_t len) {
+int config_aplicar(config_t *vigente, const char *json, size_t len,
+                   const char *coletor_esperado) {
     /*
      * ponytail: estatico e nao na pilha. Um config_t sao ~5 kB e isto corre na
      * tarefa do cliente MQTT, cuja pilha nao e nossa. So o callback de config
@@ -332,6 +333,12 @@ int config_aplicar(config_t *vigente, const char *json, size_t len) {
 
     if (!vigente) return -1;
     if (config_parse(json, len, &nova) != 0) return -1;
+    /* Antes da regra de versao: uma config de outro coletor com versao alta nao
+     * pode sequer chegar a competir com a nossa. */
+    if (!coletor_esperado || !coletor_esperado[0] ||
+        strcmp(nova.coletor_id, coletor_esperado) != 0) {
+        return CONFIG_ERRO_OUTRO_COLETOR;
+    }
     /* A vigente so cai depois de a nova estar inteira e validada. */
     if (nova.config_version <= vigente->config_version) return -2;
     *vigente = nova;
@@ -488,6 +495,18 @@ int config_carregar_nvs(config_t *c) {
      * ficar em vigor so por estar gravado. */
     int r = (e == ESP_OK) ? config_parse(buf, tam, c) : -1;
     free(buf);
+
+    /* A MESMA comparacao do ao_config, e pela mesma razao. O blob foi aceite
+     * quando chegou, mas o coletor_id do bootstrap pode ter sido mudado no
+     * painel desde entao — e ai a config gravada passa a ser de outro aparelho.
+     * Sem isto o arranque seguinte selava prova em nome desse outro, em
+     * silencio, sem que o broker chegasse a ser consultado. */
+    if (r == 0 && strcmp(c->coletor_id, mqtt_coletor_id()) != 0) {
+        ESP_LOGW(TAG, "config gravada e de %s, mas este coletor e %s; ignorada",
+                 c->coletor_id, mqtt_coletor_id());
+        memset(c, 0, sizeof *c);
+        r = -1;
+    }
     return r;
 }
 
@@ -498,7 +517,7 @@ static void ao_config(const char *payload, int len) {
     }
 
     travar();
-    int r = config_aplicar(&s_vigente, payload, (size_t)len);
+    int r = config_aplicar(&s_vigente, payload, (size_t)len, mqtt_coletor_id());
     unsigned versao = s_vigente.config_version;
     size_t n_canais = s_vigente.n_canais;
     char hub[48], col[48];
@@ -506,6 +525,13 @@ static void ao_config(const char *payload, int len) {
     strcpy(col, s_vigente.coletor_id);
     destravar();
 
+    if (r == CONFIG_ERRO_OUTRO_COLETOR) {
+        /* ESP_LOGE e nao W: isto e cadastro errado no Odoo, e o coletor fica
+         * parado na config anterior ate alguem o corrigir. */
+        ESP_LOGE(TAG, "config no topico de %s destinada a outro coletor; "
+                      "RECUSADA — corrigir o cadastro", mqtt_coletor_id());
+        return;
+    }
     if (r == -2) {
         ESP_LOGI(TAG, "config ignorada: nao e mais nova do que a v%u", versao);
         return;

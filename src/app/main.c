@@ -7,6 +7,7 @@
 #include "armazenamento/sd.h"
 #include "aviso/buzzer.h"
 #include "aviso/padrao.h"
+#include "crypto/assinador.h"
 #include "rede/config_agente.h"
 #include "rede/mqtt_cliente.h"
 #include "rede/relogio.h"
@@ -42,6 +43,24 @@ void app_main(void) {
                                    "coletor arrancou");
     } else {
         ESP_LOGW(TAG, "sem cartao SD: as leituras nao serao gravadas");
+    }
+
+    /*
+     * UMA VEZ, no arranque, antes de qualquer tarefa que assine (assinador.h) —
+     * e a coleta passou a ser uma delas. E esta chamada que cria a trava que
+     * protege as outras tres funcoes do modulo; sem ela devolvem todas -1 e
+     * nenhum arquivo diario chega a ser criado, porque o cabecalho ja precisa
+     * do fingerprint e do hdr_sig.
+     */
+    int r_ass = assinador_iniciar();
+    if (r_ass == ASSINADOR_ERRO_IDENTIDADE_PERDIDA) {
+        /* Ja existiu uma chave e nao carrega. Nao se gera outra por cima: isso
+         * apagava o ultimo vestigio da identidade e deixava sem prova tudo o que
+         * este aparelho ja assinou. Fica a vigiar, sem selar nada. */
+        ESP_LOGE(TAG, "IDENTIDADE PERDIDA: ha marca de chave mas ela nao carrega. "
+                      "Nao se gera outra. Re-enrolar o coletor no Odoo.");
+    } else if (r_ass != 0) {
+        ESP_LOGE(TAG, "assinador nao arrancou (%d): sem arquivo assinado", r_ass);
     }
 
     /* ANTES do mqtt_iniciar: a config e retida, portanto o broker entrega-a no
