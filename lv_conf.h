@@ -13,10 +13,35 @@
 #define LV_COLOR_DEPTH 16
 
 /* 96 KB: cinco telas vivas ao mesmo tempo (o tileview não destrói as que saem
- * de vista) mais o lv_chart do detalhe. Com 64 KB o chart falhava a alocar.
- * Sai de SRAM interna — se a T10 apertar por causa do mbedtls, o caminho é
- * LV_STDLIB_CLIB e mandar o pool para a PSRAM, não cortar telas. */
+ * de vista) mais o lv_chart do detalhe. Com 64 KB o chart falhava a alocar. */
 #define LV_MEM_SIZE (96 * 1024)
+
+/*
+ * O pool vai para a PSRAM, e não para a SRAM interna. Este comentário já
+ * previa o dia ("se a T10 apertar, o caminho é mandar o pool para a PSRAM, não
+ * cortar telas"); o dia chegou com a T12.
+ *
+ * O QUE ESTAVA A ACONTECER, medido e não deduzido: sem estas duas linhas o
+ * LVGL cai no array estático do `lv_mem_core_builtin.c` e os 96 KB aparecem
+ * como `.bss.work_mem_int` no `firmware.map` — 98 304 bytes de DRAM interna
+ * tomados antes de o firmware correr uma instrução. Na bancada de 2026-07-31
+ * sobravam 4763 B de heap interna e 19 B de mínimo em memória capaz de DMA; o
+ * driver do cartão deixava de alocar um buffer de sector, e o que se via era o
+ * arquivo do dia a não abrir, o Wi-Fi a cair e o MQTT a dizer que o broker
+ * estava inalcançável. Quatro sintomas, uma causa.
+ *
+ * O projecto irmão (esp32-Fitadigital, `src/lv_conf.h:48-58`) fez esta mesma
+ * mudança nesta mesma placa, pela mesma razão, e escreveu-a: com o pool
+ * interno sobravam-lhe ~25 KB e o `xSemaphoreCreateRecursiveMutex` chegava a
+ * abortar.
+ *
+ * O que isto NÃO muda: o desenho. Em `LV_DISPLAY_RENDER_MODE_DIRECT` os
+ * framebuffers já vivem na PSRAM, portanto o caminho quente é o mesmo. O que
+ * passa a vir da PSRAM é o `lv_malloc` de criação e destruição de objectos,
+ * que não corre por quadro.
+ */
+#define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
+#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc(size, MALLOC_CAP_SPIRAM)
 
 /* Escada de tamanhos. O valor do sensor é para ser lido de passagem, a metros
  * de distância; o resto é para quem parou à frente do painel. */

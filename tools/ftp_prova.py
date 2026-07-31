@@ -75,6 +75,20 @@ def prova_listagem(f):
     if not nomes:
         falhou("NLST vazio -- sem ficheiros no cartao, nada mais se prova")
         return []
+
+    # Os directorios levam 'd' na primeira coluna, como no ls -l. Mandar-lhes
+    # SIZE ou RETR da 550, e o 550 esta CERTO -- quem estava errado era esta
+    # ferramenta, que os tratava como ficheiros. O nome vem depois da data, e a
+    # data tem tres campos.
+    dirs = set()
+    for l in linhas:
+        if l.startswith("d"):
+            partes = l.split(None, 8)
+            if len(partes) >= 9:
+                dirs.add(partes[8])
+    if dirs:
+        ok("%d directorio(s) ignorado(s): %s" % (len(dirs), ", ".join(sorted(dirs))))
+    nomes = [n for n in nomes if n not in dirs]
     ok(f"NLST devolveu {len(nomes)} nomes, LIST devolveu {len(linhas)} linhas")
 
     # O `.parcial` TEM de aparecer: e o unico sinal de "dia ainda aberto".
