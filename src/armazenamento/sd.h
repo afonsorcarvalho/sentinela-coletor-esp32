@@ -34,9 +34,14 @@ int armazenamento_montado(void);
  * cartao percorre a escada de frequencias inteira da montagem, e cada degrau
  * paga um vTaskDelay(20 ms) entre os dois CMD0 que a entrada em modo SPI exige
  * — da ordem da centena de milissegundos por sonda. Nao chamar do contexto do
- * LVGL nem de qualquer callback com prazo; quer tarefa propria. E nao chamar em
- * paralelo com armazenamento_anexar_linha: partilham o mesmo SPI e o mesmo
- * expansor, e nada aqui serializa isso.
+ * LVGL nem de qualquer callback com prazo; quer tarefa propria.
+ *
+ * Pode correr em paralelo com quem le ou escreve ficheiros — uma trava interna
+ * serializa o barramento comando a comando (o CS mora num expansor I2C e nao no
+ * SPI, ver o sd.c) — mas com um limite: se ESTA chamada desmontar, quem tiver
+ * ficheiros abertos perde-os debaixo dos pes. Por isso os ganchos abaixo. E
+ * continua a querer ser rara: sem cartao segura o barramento durante a escada
+ * de frequencias inteira, e quem quiser escrever nesse intervalo espera.
  */
 int armazenamento_reavaliar(void);
 
@@ -51,8 +56,12 @@ int armazenamento_reavaliar(void);
  * (reabrir custa reler e re-verificar o dia inteiro), portanto nao havia como
  * ele adivinhar o instante da remocao a tempo.
  *
- * Corre na tarefa de quem chamou reavaliar, sincronamente. Um so gancho: se
- * algum dia houver dois donos de ficheiros, isto passa a lista.
+ * Ate 4 ganchos, chamados por ordem de registo, na tarefa de quem chamou
+ * reavaliar e sincronamente. Um gancho de outra tarefa fecha os ficheiros DELA
+ * a partir daqui: pode bloquear enquanto essa tarefa acaba a leitura que tem em
+ * curso, o que e exactamente o que se quer — desmontar por cima dela e que nao
+ * pode. Registar de mais e erro de programacao: o excedente e recusado com log,
+ * e o seu dono ficaria com descritores pendurados no desmontar.
  */
 void armazenamento_ao_desmontar(void (*cb)(void));
 

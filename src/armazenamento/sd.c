@@ -3,6 +3,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "esp_log.h"
@@ -24,9 +27,48 @@ static const char *TAG = "sd";
 
 static sdmmc_card_t *cartao;
 static int montado;
-static void (*ao_desmontar)(void);
 
-void armazenamento_ao_desmontar(void (*cb)(void)) { ao_desmontar = cb; }
+/*
+ * Trava do barramento, para quando houver mais do que uma tarefa a tocar no
+ * cartao (a coleta escreve o arquivo, o servidor de ficheiros le).
+ *
+ * PORQUE existe, se o FatFs ja se protege: com FF_FS_REENTRANT=1 o IDF
+ * serializa quem passa pela API de ficheiros, e so essa. O armazenamento_
+ * reavaliar fala sdmmc POR FORA do FatFs — o CMD13 da sonda e a escada de
+ * montagem — e nada no FatFs sabe que isso esta a acontecer. O que se estraga
+ * ai e o CS: ele nao viaja no SPI, e uma escrita I2C separada feita ANTES e
+ * DEPOIS de cada comando SD (ver transaccao_com_cs). Uma sonda no meio de uma
+ * leitura de ficheiro desmarca o cartao a meio do comando da outra tarefa. Nao
+ * e micro-optimizacao ao contrario: e a diferenca entre o download servir os
+ * bytes certos e o arquivo do dia perder uma linha que ja foi assinada.
+ *
+ * ORDEM DAS TRAVAS — a regra que nao se pode partir: esta trava e FOLHA. Toma-se
+ * SO no transaccao_com_cs, que e o degrau mais baixo, e nunca a volta de uma
+ * chamada de ficheiros. Motivo: todas as funcoes do FatFs (f_read, f_open,
+ * f_close, f_getfree) seguram a trava do VOLUME durante o disk_read/disk_write,
+ * portanto quem le um ficheiro ja segura o volume e so depois pede esta. Se
+ * alguem aqui tomasse esta primeiro e chamasse fopen/fclose a seguir — o corpo
+ * inteiro do reavaliar, por exemplo, que fecha ficheiros nos ganchos — as duas
+ * ordens cruzavam-se e as duas tarefas ficavam presas uma na outra, para sempre
+ * e sem log. E folha; que assim continue.
+ *
+ * Recursiva porque uma transaccao pode aninhar noutra pelo caminho do IDF, e
+ * porque custa o mesmo.
+ */
+static SemaphoreHandle_t trava;
+
+/* Quatro chega: hoje sao a coleta e o servidor de ficheiros. */
+#define MAX_GANCHOS 4
+static void (*ganchos[MAX_GANCHOS])(void);
+static size_t n_ganchos;
+
+void armazenamento_ao_desmontar(void (*cb)(void)) {
+    if (n_ganchos >= MAX_GANCHOS) {
+        ESP_LOGE(TAG, "ganchos de desmontagem cheios; %p fica de fora", (void *)cb);
+        return;
+    }
+    ganchos[n_ganchos++] = cb;
+}
 
 /*
  * O sdspi do IDF so sabe baixar um GPIO para seleccionar o cartao, e aqui o CS
@@ -42,9 +84,11 @@ void armazenamento_ao_desmontar(void (*cb)(void)) { ao_desmontar = cb; }
  * microssegundos poupados. Se o debito vier a incomodar, e aqui que se mexe.
  */
 static esp_err_t transaccao_com_cs(int slot, sdmmc_command_t *cmd) {
+    xSemaphoreTakeRecursive(trava, portMAX_DELAY);
     ui_exio_sd_cs(1);
     esp_err_t err = sdspi_host_do_transaction(slot, cmd);
     ui_exio_sd_cs(0);
+    xSemaphoreGiveRecursive(trava);
     return err;
 }
 
@@ -78,6 +122,13 @@ static int autoteste_escrita(void) {
 }
 
 int armazenamento_montar_sd(void) {
+    /* Antes de tudo, e nao ao fim: a propria montagem ja emite comandos SD, e o
+     * transaccao_com_cs conta com a trava criada. Sem ela nao se monta — servir
+     * o cartao sem serializar o barramento e pior do que nao o ter. Esta e a
+     * unica porta de entrada do modulo que faz comandos SD sem ser por aqui. */
+    if (!trava) trava = xSemaphoreCreateRecursiveMutex();
+    if (!trava) { ESP_LOGE(TAG, "sem memoria para a trava do cartao"); return -1; }
+
     if (montado) return 0;
 
     spi_bus_config_t bus = {
@@ -148,6 +199,8 @@ int armazenamento_montado(void) { return montado; }
 int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb) {
     if (!montado) return -1;
     uint64_t total_bytes = 0, livre_bytes = 0;
+    /* Sem trava nossa de proposito: isto e f_getfree, e o FatFs ja segura o
+     * volume por dentro. Ver a ORDEM DAS TRAVAS no topo. */
     if (esp_vfs_fat_info(SD_PONTO_MONTAGEM, &total_bytes, &livre_bytes) != ESP_OK) return -1;
     if (total_kb) *total_kb = (unsigned long)(total_bytes / 1024);
     if (livre_kb) *livre_kb = (unsigned long)(livre_bytes / 1024);
@@ -157,6 +210,10 @@ int armazenamento_espaco_kb(unsigned long *livre_kb, unsigned long *total_kb) {
 int armazenamento_anexar_linha(const char *caminho, const char *linha) {
     if (!montado) return -1;
 
+    /* Sem trava nossa de proposito: cada chamada destas entra no FatFs, que ja
+     * serializa o volume, e o barramento fica protegido em baixo pelo
+     * transaccao_com_cs. Travar aqui em volta invertia a ordem e prendia as duas
+     * tarefas — ver a ORDEM DAS TRAVAS no topo. */
     FILE *f = fopen(caminho, "a");
     if (!f) return -1;
 
@@ -187,6 +244,14 @@ int armazenamento_anexar_linha(const char *caminho, const char *linha) {
 int armazenamento_reavaliar(void) {
     int antes = montado;
 
+    /* Nao se trava o corpo inteiro, por muito que apeteca: ele fecha ficheiros
+     * (os ganchos) e desmonta, ou seja chama o FatFs, e travar por cima disso
+     * inverte a ordem contra quem esta a ler — ver ORDEM DAS TRAVAS no topo. Os
+     * comandos SD que isto emite, o CMD13 e a escada de montagem, vao todos
+     * parar ao transaccao_com_cs, portanto ja saem serializados um a um. O que
+     * fica por travar e a JANELA: outra tarefa pode entrar num ficheiro entre a
+     * sonda e o desmontar. Nao e a trava que resolve isso — sao os ganchos, que
+     * correm antes do unmount para os donos largarem o que tiverem aberto. */
     if (montado) {
         if (sdmmc_get_status(cartao) != ESP_OK) {
             ESP_LOGW(TAG, "cartao deixou de responder — desmontado");
@@ -202,7 +267,7 @@ int armazenamento_reavaliar(void) {
 
             /* ANTES do unmount, nao depois: e ele que liberta o FIL debaixo de
              * um FILE* que o arquivo diario mantem aberto entre linhas. */
-            if (ao_desmontar) ao_desmontar();
+            for (size_t i = 0; i < n_ganchos; i++) ganchos[i]();
             esp_vfs_fat_sdcard_unmount(SD_PONTO_MONTAGEM, cartao);
             cartao = NULL;
             montado = 0;
