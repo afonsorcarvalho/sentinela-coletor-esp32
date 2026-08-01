@@ -219,6 +219,23 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
     `api/config_publisher.py`, senao o firmware valida um campo que ninguem
     envia.
 
+### Medir a deriva REAL do RTC PCF85063 desta placa (2026-08-01)
+
+- [ ] **Deixar a placa rodando alguns dias comparando o RTC com o NTP, e anotar
+  a deriva em ppm e em segundos/dia.** O limiar de "hora nao confiavel" foi
+  decidido em **±1 minuto de erro** (decisao do Afonso, 2026-08-01), e quantos
+  dias isso da depende inteiramente da deriva:
+  - ±20 ppm (tipico do datasheet) = 1,7 s/dia -> **~35 dias** sem sincronizar
+  - ±100 ppm (caso ruim: cristal pior, camara fria) = 8,6 s/dia -> **~7 dias**
+  Enquanto o numero nao for medido, **adotar 7 dias**, que e o conservador.
+  Medir e o mesmo principio que ja foi aplicado a pilha das tarefas e a heap
+  interna: numero do datasheet serve para dimensionar, numero medido serve para
+  decidir. O PCF85063 tem registro de offset — se a deriva for consistente, da
+  para calibrar em vez de so encurtar o prazo.
+  Nota: a camara fria muda a temperatura do cristal, portanto uma medicao so na
+  bancada a 25 C e um limite OTIMISTA. Vale repetir a medicao no destino, ou
+  assumir a folga.
+
 ### Apanhado a tirar o cartao a meio de um RETR (2026-07-31)
 
 - [ ] **`spi_bus_initialize(814): SPI bus already initialized` a cada tentativa
