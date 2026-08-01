@@ -12,3 +12,8 @@ UsersAfonso*firmware.map
 # Directorio de trabalho dos testes de host do armazenamento/arquivo.c
 # (SD_PONTO_MONTAGEM redefinido no env:native).
 sdcard_teste/
+
+# Servidor MCP do Odoo: aponta para a instancia de DESENVOLVIMENTO local
+# (localhost:8189, base "sentinela") e leva credenciais. Nao versionar —
+# mesma regra do repositorio do proprio odoo-mcp, que tambem o ignora.
+.mcp.json
