@@ -797,7 +797,24 @@ so a task de ligacao a coleta pode fechar:
   (`ui_detalhe.c`, `ui_diag.c`, `ui_alarmes.c`, `ui_config.c`) e foram usadas em bancada.
 - [ ] T15 — Loop principal, rollover, watchdog
 - [ ] T16 — Flash encryption + secure boot v2
-- [ ] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
+- [~] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
+  — **a CADEIA e o TRANSPORTE estão provados; falta o VALOR.** 2026-08-01, placa
+  `COL-ESP32-01`:
+  ```
+  --- leituras ---  status: valido  motivo: None  linhas: 3174
+  --- alarmes  ---  status: valido  motivo: None  linhas: 0
+  ```
+  O dia foi selado pelo laço de produção, **baixado por FTP** (905 861 bytes) e
+  validado no hub com a chave pública desta placa registrada. A chave também foi
+  gravada no Odoo local (`sensor_monitor.coletor` id 884, base `sentinela`),
+  junto com o fingerprint e a `firmware_version`.
+  **O que falta:** as 3174 linhas são todas `sensor_offline` com valor 0.0 — o
+  N4 estava fora para permitir a gravação e não voltou a tempo. Repetir com o
+  transdutor ligado fecha o critério por inteiro. Uma cadeia sobre leituras
+  REAIS do N4 já foi conferida antes (68 linhas, 25,85 °C / 5,1 Pa), mas não
+  pelo caminho completo FTP + validador + chave registrada.
+  **Atenção ao repetir:** um dia selado NÃO se reabre (`ja esta selado; nada
+  mais se grava nele`). Ou se espera a virada do dia, ou se usa outra data.
 - [ ] T18 — Rotação do SD + confirmação de download (`sentinela/coletado/...`)
 
 ### Infra (apanhado na UI Task 3)
