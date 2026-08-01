@@ -126,6 +126,25 @@ Registrar as quatro no `main` do arquivo, junto das que já existem:
     RUN_TEST(test_origem_desconhecida_e_recusada);
 ```
 
+**Mais cinco, que a revisão de qualidade exigiu.** Cada guard desta função foi
+testado por mutação — apagar o guard tem que deixar o teste vermelho — e três
+deles passavam sem rede:
+
+- `test_continua_de_hash_com_newline_e_recusado` — a injeção. Passar
+  `"5d92aa\n# origem: normal\n# parte: 1"` como `continua_de_hash` **tem que
+  devolver -1**. Sem isto, o campo que decide auditoria no Hub é forjável por
+  quem alcance o cartão, e o coletor assina a forja com a chave boa.
+- `test_parte_zero_e_recusada`
+- `test_origem_nula_e_recusada` — sem o guard, o `strcmp` seguinte é UB, não
+  retorno errado.
+- `test_seq_inicial_zero_e_recusado`
+- `test_parte2_sem_cadeia_e_recusada` — `parte=7, continua_de_hash=NULL`
+  emitiria uma sétima parte declarando não continuar de nada.
+
+E o golden do **v4 para alarmes**, comparando a string inteira: alarmes
+exercita o `%s` do bloco seguido do `%s` final vazio, e `strstr` sozinho passa
+com um espaço a mais — o comentário em `test_formato.c:60-61` já registra isso.
+
 - [ ] **Step 2: Rodar e confirmar que falha**
 
 ```bash
@@ -181,7 +200,25 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
 Em `src/contrato/formato.c`, substituir o corpo inteiro de `formato_montar_cabecalho` (linhas 14-49) por:
 
 ```c
-/* O conjunto fechado do formato.h, em forma percorrivel. */
+/*
+ * `continua_de_hash` e o unico campo desta funcao que NAO vem da config (que o
+ * config_agente.c ja limpa) — vem do hash_final da parte anterior, lido do
+ * cartao. Por isso e validado aqui e nao la: um '\n' nele emite um
+ * "# origem: normal" ANTES do real, e o parser que pega a primeira ocorrencia
+ * ve uma parte anomala como dia comum, com o hdr_sig legitimo por cima. Ou
+ * seja, o campo que decide auditoria seria forjavel por quem alcancasse o
+ * cartao. 64 hex ou nada; e o mesmo criterio do assinador_assinar_hash.
+ */
+static int hash_valido(const char *h) {
+    if (strlen(h) != 64) return 0;
+    for (const char *p = h; *p; p++)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+    return 1;
+}
+
+/* O conjunto fechado do formato.h. Acrescentar uma origem la obriga a
+ * acrescentar aqui — esquecer produz uma recusa silenciosa em runtime, e nao
+ * um erro de compilacao. */
 static int origem_valida(const char *origem) {
     static const char *validas[] = {
         FORMATO_ORIGEM_NORMAL, FORMATO_ORIGEM_POS_SELAGEM,
@@ -214,7 +251,12 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
         if (!formato_identificador_valido(ids[i])) return -1;
     }
     if (!origem_valida(origem)) return -1;
-    if (parte == 0) return -1;
+    if (parte == 0 || seq_inicial == 0) return -1;
+    /* "N/A" so e legitimo na parte 1 — a unica que nao continua de nada. Uma
+     * parte 2+ sem cadeia e um elo faltando ja assinado: o Hub nao tem como
+     * distinguir isso de uma parte perdida. */
+    if (parte > 1 && !continua_de_hash) return -1;
+    if (continua_de_hash && !hash_valido(continua_de_hash)) return -1;
 
     int eh_leituras = strcmp(tipo_arquivo, "leituras") == 0;
     int eh_normal = (parte == 1 && strcmp(origem, FORMATO_ORIGEM_NORMAL) == 0);
@@ -908,6 +950,12 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia,
     return 0;
 }
 ```
+
+O `continua` que chega aqui já passou por duas peneiras: o
+`formato_parse_rodape` exige 64 hex ao ler do cartão, e o
+`formato_montar_cabecalho` exige o mesmo ao escrever. **A redundância é
+deliberada** — a de escrita é a que fecha a injeção, e ela tem de valer para
+qualquer chamador futuro, não só para este.
 
 Este passo assume que o corpo original de `criar` é o que está no arquivo hoje. Ler as linhas 278-303 antes de substituir e preservar qualquer detalhe que não apareça acima — em particular os nomes exatos de `ASSINADOR_FP_MAX`, `FORMATO_CABECALHO_MAX` e `ASSINADOR_SIG_B64_MAX`, que devem vir do que já está escrito e não deste plano.
 
