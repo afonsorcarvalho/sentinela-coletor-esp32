@@ -54,15 +54,17 @@
 
 int  formato_identificador_valido(const char *valor);
 
-/* Origens válidas para o cabeçalho de uma parte. Conjunto FECHADO: um valor
- * fora desta lista é recusado com -1, porque `origem` entra dentro do
+/* Origens validas para o cabecalho de uma parte. Conjunto FECHADO: um valor
+ * fora desta lista e recusado com -1, porque `origem` entra dentro do
  * `hdr_sig` e o Hub decide auditoria a partir dele. Uma origem inventada
- * passaria a validação de assinatura e não teria significado do outro lado. */
+ * passaria a validacao de assinatura e nao teria significado do outro lado. */
 #define FORMATO_ORIGEM_NORMAL      "normal"
 #define FORMATO_ORIGEM_POS_SELAGEM "reabertura_pos_selagem"
 #define FORMATO_ORIGEM_FALHA_GRAV  "falha_de_gravacao"
 #define FORMATO_ORIGEM_REC_FILA    "recuperacao_fila"
 #define FORMATO_ORIGEM_REC_SEM_ANC "recuperacao_sem_ancora"
+/* Acrescentar aqui obriga a acrescentar tambem em origem_valida(), no
+ * formato.c — esquecer produz uma origem que o firmware recusa em silencio. */
 
 /* Monta o cabecalho canonico (schema_version, tipo_arquivo, ids, colunas...).
  * So coletor_id/hub_id/cliente_id/site_id sao validados — ver o comentario
@@ -76,7 +78,13 @@ int  formato_identificador_valido(const char *valor);
  * anomalia, e um coletor que nunca falhe nunca emite um v4.
  *
  * `continua_de_hash` a NULL escreve "N/A" — e o caso da primeira parte, que
- * nao continua de nada.
+ * nao continua de nada; qualquer `parte > 1` exige um `continua_de_hash` nao
+ * nulo, e quando presente ele tem de ser 64 hex (mesmo formato de
+ * sha256_hex) ou e recusado com -1. Sem essa checagem um `continua_de_hash`
+ * vindo do hash_final lido do cartao — o unico campo aqui que NAO passa pela
+ * limpeza do config_agente.c — poderia forjar um "# origem: normal" antes do
+ * real e enganar um parser que pega a primeira ocorrencia. `parte` e
+ * `seq_inicial` tambem sao recusados a zero.
  *
  * Se `saida` for curto demais, devolve -1 mas `saida` fica com o cabecalho
  * TRUNCADO (mesmo caminho de formato_rodape, nao o de intocado das duas

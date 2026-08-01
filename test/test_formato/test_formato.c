@@ -303,6 +303,122 @@ void test_origem_desconhecida_e_recusada(void) {
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
+/* Gerado a mao a partir do mesmo padrao de CABECALHO_ALARMES_ESPERADO: sem
+ * dia_anterior_hash_final (so leituras tem), com o bloco da parte entre
+ * firmware_version e colunas. Prova que o "%s" do bloco e o "%s" final vazio
+ * nao se atropelam quando os dois casos anomalos (v4 + alarmes) se somam. */
+static const char *CABECALHO_ALARMES_PARTE2_ESPERADO =
+    "# schema_version: 4\n"
+    "# tipo_arquivo: alarmes\n"
+    "# cliente_id: CLI-000123\n"
+    "# site_id: SITE-0001\n"
+    "# coletor_id: COL-TEST-01\n"
+    "# hub_id: HUB-TEST-01\n"
+    "# coletor_pubkey_fingerprint: 9F:3A:7E:B1\n"
+    "# data_referencia: 2026-07-27\n"
+    "# timezone_offset: -03:00\n"
+    "# firmware_version: 0.1.0\n"
+    "# parte: 2\n"
+    "# seq_inicial: 105\n"
+    "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+    "# origem: reabertura_pos_selagem\n"
+    "# colunas: seq|timestamp|sensor_id|area_id|tipo_medida|tipo_evento|"
+    "tipo_violacao|valor|limite_min_vigente|limite_max_vigente|hash|sig\n";
+
+void test_parte2_de_alarmes_bate_byte_a_byte(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "alarmes",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105,
+                                     "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065",
+                                     "reabertura_pos_selagem");
+    TEST_ASSERT_GREATER_THAN(0, n);
+    TEST_ASSERT_EQUAL_STRING(CABECALHO_ALARMES_PARTE2_ESPERADO, saida);
+    TEST_ASSERT_NULL(strstr(saida, "dia_anterior_hash_final"));
+}
+
+/* A prova do achado critico da revisao: `continua_de_hash` vem do hash_final
+ * lido do cartao, sem saneador nenhum no caminho ate aqui (ao contrario dos
+ * campos de config, que o config_agente.c ja limpa). Antes do guard, esta
+ * string forjava um "# origem: normal" e um "# parte: 1" ANTES dos reais —
+ * um parser ingenuo (primeira ocorrencia) lia uma parte anomala como dia
+ * comum, com o hdr_sig legitimo assinando por cima da mentira. */
+void test_continua_de_hash_com_injecao_e_recusada(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105,
+                                     "5d92aa\n# origem: normal\n# parte: 1",
+                                     "reabertura_pos_selagem");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* Cadeia-vazia com sabor de string vazia: nao e '\n' embutido, mas
+ * hash_valido() a recusa do mesmo jeito, pelo comprimento (0 != 64). Sem o
+ * guard, isto emitia "# continua_de_hash: \n" com um espaco sobrando. */
+void test_continua_de_hash_vazio_e_recusado(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105, "", "reabertura_pos_selagem");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+void test_parte_zero_e_recusada(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     0, 1, NULL, "normal");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+void test_seq_inicial_zero_e_recusado(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 0,
+                                     "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065",
+                                     "reabertura_pos_selagem");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* Uma parte 2+ sem `continua_de_hash` assinaria um elo faltando: o Hub nao
+ * tem como distinguir "nao continua de nada" (legitimo so na parte 1) de
+ * "a parte anterior sumiu". */
+void test_parte_maior_que_1_sem_continua_de_hash_e_recusada(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     7, 1, NULL, "reabertura_pos_selagem");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* Sem o `if (!origem) return 0;` dentro de origem_valida, esta chamada cai
+ * num strcmp(NULL, ...) — UB, nao um -1 educado. */
+void test_origem_nula_e_recusada(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105,
+                                     "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065",
+                                     NULL);
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_cabecalho_leituras_bate_com_o_python);
@@ -324,5 +440,12 @@ int main(void) {
     RUN_TEST(test_parte2_sobe_para_schema_4_e_declara_a_origem);
     RUN_TEST(test_parte1_com_origem_anomala_tambem_sobe_para_4);
     RUN_TEST(test_origem_desconhecida_e_recusada);
+    RUN_TEST(test_parte2_de_alarmes_bate_byte_a_byte);
+    RUN_TEST(test_continua_de_hash_com_injecao_e_recusada);
+    RUN_TEST(test_continua_de_hash_vazio_e_recusado);
+    RUN_TEST(test_parte_zero_e_recusada);
+    RUN_TEST(test_seq_inicial_zero_e_recusado);
+    RUN_TEST(test_parte_maior_que_1_sem_continua_de_hash_e_recusada);
+    RUN_TEST(test_origem_nula_e_recusada);
     return UNITY_END();
 }

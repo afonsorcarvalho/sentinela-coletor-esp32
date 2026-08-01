@@ -11,7 +11,9 @@ int formato_identificador_valido(const char *valor) {
     return 1;
 }
 
-/* O conjunto fechado do formato.h, em forma percorrivel. */
+/* Repete a lista do formato.h porque um #define nao da para percorrer em
+ * runtime; e por isso que acrescentar uma origem exige tocar nos dois
+ * lugares (ver a nota junto as macros). */
 static int origem_valida(const char *origem) {
     static const char *validas[] = {
         FORMATO_ORIGEM_NORMAL, FORMATO_ORIGEM_POS_SELAGEM,
@@ -23,6 +25,19 @@ static int origem_valida(const char *origem) {
         if (strcmp(origem, validas[i]) == 0) return 1;
     }
     return 0;
+}
+
+/* `continua_de_hash` e o unico campo desta funcao que NAO vem da config (que
+ * o config_agente.c ja limpa) — vem do hash_final da parte anterior, lido do
+ * cartao. Por isso e validado aqui e nao la: um '\n' nele emite um
+ * "# origem: normal" ANTES do real, e o parser que pega a primeira ocorrencia
+ * ve uma parte anomala como dia comum — com o hdr_sig legitimo por cima.
+ * 64 hex ou nada; e o mesmo criterio do assinador_assinar_hash. */
+static int hash_valido(const char *h) {
+    if (strlen(h) != 64) return 0;
+    for (const char *p = h; *p; p++)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+    return 1;
 }
 
 int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
@@ -44,13 +59,22 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
         if (!formato_identificador_valido(ids[i])) return -1;
     }
     if (!origem_valida(origem)) return -1;
-    if (parte == 0) return -1;
+    if (parte == 0 || seq_inicial == 0) return -1;
+    /* "N/A" so e legitimo na parte 1 — a unica que nao continua de nada. Uma
+     * parte 2+ sem cadeia e um elo faltando ja assinado: o Hub nao tem como
+     * distinguir isso de uma parte perdida, e a prova sai do coletor quebrada. */
+    if (parte > 1 && !continua_de_hash) return -1;
+    if (continua_de_hash && !hash_valido(continua_de_hash)) return -1;
 
     int eh_leituras = strcmp(tipo_arquivo, "leituras") == 0;
     int eh_normal = (parte == 1 && strcmp(origem, FORMATO_ORIGEM_NORMAL) == 0);
 
     /* O bloco da parte fica entre firmware_version e colunas. Vazio no caso
-     * normal, e e isso que mantem o dia comum identico ao de ontem. */
+     * normal, e e isso que mantem o dia comum identico ao de ontem.
+     * 192: rotulos (58) + parte e seq_inicial a 10 digitos cada (20) + 64 hex
+     * de continua_de_hash + a origem mais longa, "recuperacao_sem_ancora"
+     * (22) + NUL = 165. A folga e para uma origem nova caber sem que alguem
+     * tenha de refazer a conta. */
     char bloco[192];
     bloco[0] = '\0';
     if (!eh_normal) {
@@ -61,6 +85,14 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
             "# origem: %s\n",
             parte, seq_inicial,
             continua_de_hash ? continua_de_hash : "N/A", origem);
+        /* Defesa, nao caminho vivo: com hash_valido() travando continua_de_hash
+         * em exatos 64 hex e origem_valida() num conjunto de no maximo 22
+         * bytes, o maior `b` alcancavel por uma chamada valida e 164 (rotulos
+         * 58 + 20 dos dois %u a 10 digitos + 64 + 22) — sempre abaixo de 192.
+         * Verificado na mao (nao ha teste que mate este `>=`, porque nao ha
+         * entrada valida que o alcance): se um dia o conjunto de origens
+         * crescer o bastante para furar essa folga, o teste de fronteira teria
+         * de nascer junto com a origem nova. */
         if (b < 0 || (size_t)b >= sizeof bloco) return -1;
     }
 

@@ -28,10 +28,10 @@ static const char *TAG = "arquivo";
 #define CAMINHO_MAX 160
 
 /* O cabecalho canonico maior possivel: rotulos fixos (~200) + 4 ids de 47 +
- * fingerprint de 95 + colunas de 155 + data/tz/firmware. Sobra folga de
- * proposito — formato_montar_cabecalho devolve -1 se nao couber, mas deixa o
- * buffer TRUNCADO (formato.h), e um cabecalho truncado semeia a cadeia errada
- * sem sintoma nenhum. */
+ * fingerprint de 95 + colunas de 155 + data/tz/firmware + o bloco da parte
+ * (165, quando v4). Sobra folga de proposito — formato_montar_cabecalho
+ * devolve -1 se nao couber, mas deixa o buffer TRUNCADO (formato.h), e um
+ * cabecalho truncado semeia a cadeia errada sem sintoma nenhum. */
 #define CABECALHO_MAX 1024
 
 /* Uma linha completa NO CARTAO: FORMATO_LINHA_MAX - 1 caracteres + '|' + a
