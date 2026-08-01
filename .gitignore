@@ -17,3 +17,9 @@ sdcard_teste/
 # (localhost:8189, base "sentinela") e leva credenciais. Nao versionar —
 # mesma regra do repositorio do proprio odoo-mcp, que tambem o ignora.
 .mcp.json
+
+# Diretorios de trabalho da bancada (arquivos baixados por FTP).
+# A prova que interessa guardar esta em docs/provas/.
+t17/
+t17b/
+baixados/
