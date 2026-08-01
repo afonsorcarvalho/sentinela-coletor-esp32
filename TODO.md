@@ -176,6 +176,82 @@ avisa, imprimindo "a plataforma foi corrigida" se encontrar o valor já certo.
 
 ## Pendente
 
+### O dia selado para o coletor mudo, e ninguem soube (2026-08-01)
+
+Apanhado ao olhar o soak da noite. A placa passou **9 h 41 min sem gravar uma
+linha no cartao** e o unico sinal disso foi um WARN no serial, uma vez.
+
+O que aconteceu, na ordem: o dia `2026-08-01` foi selado as 03:28 (104 linhas,
+todas `sensor_offline`, do teste da T17); a placa reiniciou as 03:28:57 com o
+mesmo dia no relogio; o `arquivo_abrir` devolveu `ARQUIVO_JA_SELADO`
+(`src/armazenamento/arquivo.c:313-319`), o `coleta.c:381-385` carimbou
+`s_dia_recusado` — e ate a meia-noite nao se tenta mais nada. A recusa esta
+CERTA: um dia selado nao se reabre. O que falta e o barulho.
+
+Entretanto a coleta continuou perfeita para todos os outros lados: MQTT a
+publicar `ok` de 5 em 5 s com valor real do N4 (71,9 C / 5,14 Pa), estado
+`online`, RSSI -52. Um Hub a olhar so para o MQTT via um coletor saudavel.
+**Sao ~14 000 leituras que existiram e nao ficaram em lado nenhum** — o MQTT de
+telemetria nao e retido.
+
+- [ ] **Levar "nao estou a gravar" ate fora da placa.** Um campo no
+  `sentinela/status/coletor/<id>` (que ja e retido) do genero
+  `"gravando": false` + motivo. E o unico caminho que chega ao Hub sem cabo.
+- [ ] **E ate ao operador.** Faixa/estado na UI enquanto durar, pela mesma razao
+  que o cartao fora ja pinta a barra.
+- [ ] Decidir o que fazer com as leituras do resto do dia: hoje evaporam. Uma
+  saida barata e um `<dia>_leituras.txt.pos-selagem` que o validador ignora mas
+  que ao menos guarda o que se mediu.
+
+### Nada do coletor chega ao Hub, e nada do Hub chega ao server (2026-08-01)
+
+Verificado por `ssh hub` em 2026-08-01 13:50. Nao e uma falha nova — e o
+caminho todo por ligar. O coletor grava (quando grava) e fica com o arquivo.
+
+- [ ] **O Hub nao puxa do coletor.** `hub/coletores_externos.py` nao existe no
+  `~/odoo_sentinela`. O `~/sentinela-hub/dados/` so tem `COL-RS485-BUS0` — o
+  coletor RS-485 do proprio Pi — e nada de `COL-ESP32-01`. Ja ha FTP do lado da
+  placa (T12) desde ontem; falta o cliente. Encosta na T18.
+- [ ] **O Hub nao esta a correr.** Nenhum processo `main.py`; so `mosquitto` e o
+  `lsyncd`. O `hub_live.log` parou em 2026-07-30 06:05 e o
+  `dados/COL-RS485-BUS0/_enviados.json` em 2026-07-30 00:01 — o ultimo envio
+  SFTP foi a 30 de julho. Destino configurado: `192.168.0.204:2022`,
+  `sentinela-config-svc`, `/uploads`.
+- [ ] **O `lsyncd-rpisentinela` esta em ciclo de arranque: `NRestarts=17890`.**
+  `server_dev_local` nao resolve (`Name or service not known`), portanto o rsync
+  morre com 255 de 5 em 5 s desde 21 de julho. E mesmo curado o nome, sincroniza
+  `/home/fitadigital/rpi_sentinela/` — que tem **dois arquivos vazios de teste**
+  e nao e onde o Hub grava (`~/sentinela-hub/dados/`). Aponta para o lugar
+  errado. O `/etc/lsyncd/lsyncd.conf.lua` antigo, com `/home/pi/.ssh/` e
+  `server_dev`, ainda esta la ao lado a confundir quem for ler.
+
+### A heap so existe no serial (2026-08-01)
+
+- [ ] **Por `heap int min` e `DMA min` no payload de status do MQTT.** O
+  batimento do `coleta.c:709-715` mede as duas grandezas certas — e as duas que,
+  quando acabam, dao "cartao que nao le" e "Wi-Fi que cai" — mas so as escreve
+  no `ESP_LOGI`. Resultado pratico: uma noite inteira de soak e nao ha como
+  saber se o minimo desceu, sem ligar o cabo e reiniciar a prova. Duas linhas no
+  `mqtt_payload.c` e o soak passa a ser observavel a distancia.
+
+### `arranques.txt` nao serve de historico (2026-08-01)
+
+- [ ] **Carimbar o arranque com hora e motivo do reset.** Hoje sao 55 linhas
+  identicas `coletor arrancou` (`src/app/main.c:67`): nao dizem quando, nem
+  porque, nem distinguem um `POWERON` de um panico. Para o que o comentario diz
+  que ele existe — "historico de reinicios quando o coletor estiver em campo" —
+  falta-lhe tudo menos a contagem. O `esp_reset_reason()` e o relogio ja estao
+  a mao nesse ponto do arranque.
+
+### `mtime` do FAT: dois arquivos do mesmo minuto com 3 h de diferenca (2026-08-01)
+
+- [ ] **Perceber em que fuso o cartao carimba.** No LIST do FTP, o
+  `arranques.txt` (escrito as 03:28:57 local) aparece com `Aug 01 06:28` — UTC —
+  e o `..._leituras.txt`, selado as 03:28:23 local, aparece com `Aug 01 03:28` —
+  local. Os dois foram escritos no mesmo minuto. Encosta na T18: se o Hub vier a
+  usar o `MDTM`/`LIST` para decidir o que ja baixou, um carimbo que troca de
+  fuso conforme o caminho de escrita da-lhe a idade errada.
+
 ### Casas decimais por sensor, e o registo e o MQTT a discordarem (2026-07-31)
 
 - [ ] **Pedido do Afonso: `casas_decimais` na config do sensor, e acabar com a
