@@ -32,7 +32,9 @@ static int origem_valida(const char *origem) {
  * cartao. Por isso e validado aqui e nao la: um '\n' nele emite um
  * "# origem: normal" ANTES do real, e o parser que pega a primeira ocorrencia
  * ve uma parte anomala como dia comum — com o hdr_sig legitimo por cima.
- * 64 hex ou nada; e o mesmo criterio do assinador_assinar_hash. */
+ * 64 hex MINUSCULO, e o charset importa tanto quanto o comprimento: e ele que
+ * barra o '\n'. NAO reduzir isto ao `strlen != 64` do assinador_assinar_hash —
+ * la o hash vem do proprio sha256_hex, aqui vem do cartao. */
 static int hash_valido(const char *h) {
     if (strlen(h) != 64) return 0;
     for (const char *p = h; *p; p++)
@@ -90,9 +92,10 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
          * bytes, o maior `b` alcancavel por uma chamada valida e 164 (rotulos
          * 58 + 20 dos dois %u a 10 digitos + 64 + 22) — sempre abaixo de 192.
          * Verificado na mao (nao ha teste que mate este `>=`, porque nao ha
-         * entrada valida que o alcance): se um dia o conjunto de origens
-         * crescer o bastante para furar essa folga, o teste de fronteira teria
-         * de nascer junto com a origem nova. */
+         * entrada valida que o alcance): so uma origem com mais de 49
+         * caracteres (50+) empurraria b para 192 ou mais — se um dia o
+         * conjunto de origens crescer ate la, o teste de fronteira nasce
+         * junto com a origem nova. */
         if (b < 0 || (size_t)b >= sizeof bloco) return -1;
     }
 

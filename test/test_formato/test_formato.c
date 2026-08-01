@@ -341,10 +341,15 @@ void test_parte2_de_alarmes_bate_byte_a_byte(void) {
 
 /* A prova do achado critico da revisao: `continua_de_hash` vem do hash_final
  * lido do cartao, sem saneador nenhum no caminho ate aqui (ao contrario dos
- * campos de config, que o config_agente.c ja limpa). Antes do guard, esta
- * string forjava um "# origem: normal" e um "# parte: 1" ANTES dos reais —
- * um parser ingenuo (primeira ocorrencia) lia uma parte anomala como dia
- * comum, com o hdr_sig legitimo assinando por cima da mentira. */
+ * campos de config, que o config_agente.c ja limpa). Antes do guard, uma
+ * string assim forjava um "# origem: normal" ANTES do real — um parser
+ * ingenuo (primeira ocorrencia) lia uma parte anomala como dia comum, com o
+ * hdr_sig legitimo assinando por cima da mentira.
+ *
+ * 64 caracteres EXATOS, com o '\n' no meio. Com um payload mais curto quem
+ * recusa e o `strlen != 64`, e o laco de charset fica sem prova nenhuma —
+ * verificado por mutacao: com o laco desligado, este payload emite um
+ * "# origem: normal" antes do real e devolve 582. */
 void test_continua_de_hash_com_injecao_e_recusada(void) {
     char saida[1024];
     int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
@@ -352,7 +357,8 @@ void test_continua_de_hash_com_injecao_e_recusada(void) {
                                      "2026-07-27", "-03:00", "0.1.0",
                                      "CLI-000123", "SITE-0001",
                                      2, 105,
-                                     "5d92aa\n# origem: normal\n# parte: 1",
+                                     "aa\n# origem: normal\n"
+                                     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                      "reabertura_pos_selagem");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
@@ -367,6 +373,21 @@ void test_continua_de_hash_vazio_e_recusado(void) {
                                      "2026-07-27", "-03:00", "0.1.0",
                                      "CLI-000123", "SITE-0001",
                                      2, 105, "", "reabertura_pos_selagem");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
+/* Cauda rasgada: o hash_final ficou truncado no cartao. Hex limpo, so curto —
+ * e o caso que o `!= 64` existe para apanhar. Sem ele, um elo pela metade
+ * seria assinado como cadeia boa. Fica sem cobertura propria assim que o
+ * teste de injecao acima passa a ter 64 caracteres validos-no-charset — este
+ * e quem prova o comprimento sozinho. */
+void test_continua_de_hash_curto_e_recusado(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105, "5d92aa", "reabertura_pos_selagem");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -443,6 +464,7 @@ int main(void) {
     RUN_TEST(test_parte2_de_alarmes_bate_byte_a_byte);
     RUN_TEST(test_continua_de_hash_com_injecao_e_recusada);
     RUN_TEST(test_continua_de_hash_vazio_e_recusado);
+    RUN_TEST(test_continua_de_hash_curto_e_recusado);
     RUN_TEST(test_parte_zero_e_recusada);
     RUN_TEST(test_seq_inicial_zero_e_recusado);
     RUN_TEST(test_parte_maior_que_1_sem_continua_de_hash_e_recusada);
