@@ -703,8 +703,9 @@ so a task de ligacao a coleta pode fechar:
 - [x] T6 — Modbus RTU (CRC16, frames) + decode N4AIB16 — 2026-07-28, `1f47b3c`
 
 ### Alvo (ESP32)
-- [ ] T7 — Assinador ECDSA P-256, chave em NVS
-- [ ] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem).
+- [x] T7 — Assinador ECDSA P-256, chave em NVS — feito, fundido em `1ae59ff`
+- [x] T8 — Arquivo diário no SD (FatFS, `.parcial`, reparo de cauda, selagem) — feito e
+  validado contra o `ingestao/validador.py` real. O texto abaixo é histórico.
   **Tres coisas que quem escrever a T8 vai tropecar, apanhadas na revisao da T3
   e deliberadamente NAO resolvidas ja (sem chamador ainda, resolver com o
   primeiro):**
@@ -770,9 +771,13 @@ so a task de ligacao a coleta pode fechar:
   expor um `leitor_zerar_erros()` e a UI deixar cair a base — menos estado em dois
   sitios, e sem o risco de a base e o contador discordarem.
 - [x] T11 — Agente de configuração (config retida → NVS) — 2026-07-30
-- [ ] T12 — Servidor FTP read-only
-- [ ] T13 step 3 — UI: dashboard de tiles (bloqueado: precisa de `leitura_t` da T9 e do estado de MQTT da T10)
-- [ ] T14 — UI: detalhe, diagnóstico, alarme, provisionamento
+- [x] T12 — Servidor FTP read-only — 2026-07-31, fundido em `410d836`. Bancada:
+  `tools/ftp_prova.py` com `== tudo passou ==`, ficheiro de 1,6 MB transferido, e o
+  cartão retirado a meio de um RETR sem a placa reiniciar.
+- [x] T13 — UI: dashboard de tiles — feito; as telas rodam com dados reais do N4AIB16.
+  Dívida conhecida na seção "Dívida conhecida da UI".
+- [x] T14 — UI: detalhe, diagnóstico, alarme, provisionamento — as quatro telas existem
+  (`ui_detalhe.c`, `ui_diag.c`, `ui_alarmes.c`, `ui_config.c`) e foram usadas em bancada.
 - [ ] T15 — Loop principal, rollover, watchdog
 - [ ] T16 — Flash encryption + secure boot v2
 - [ ] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
