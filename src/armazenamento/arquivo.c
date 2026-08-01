@@ -280,7 +280,8 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia)
     if (assinador_fingerprint(fp) != 0) return -1;
     if (formato_montar_cabecalho(cab, sizeof cab, tipo_str(a), a->coletor_id,
                                  a->hub_id, fp, data_referencia, a->tz_offset,
-                                 a->firmware, a->cliente_id, a->site_id) < 0) {
+                                 a->firmware, a->cliente_id, a->site_id,
+                                 1, 1, NULL, FORMATO_ORIGEM_NORMAL) < 0) {
         ESP_LOGE(TAG, "cabecalho invalido ou grande demais");
         return -1;
     }

@@ -41,7 +41,8 @@ void test_cabecalho_leituras_bate_com_o_python(void) {
     char buf[1024];
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL-TEST-01",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_GREATER_THAN_INT(0, n);
     TEST_ASSERT_EQUAL_STRING(CABECALHO_ESPERADO, buf);
 }
@@ -57,7 +58,7 @@ void test_cabecalho_alarmes_nao_tem_dia_anterior(void) {
     char buf[1024];
     formato_montar_cabecalho(buf, sizeof buf, "alarmes", "COL-TEST-01", "HUB-TEST-01",
                              "9F:3A:7E:B1", "2026-07-27", "-03:00", "0.1.0",
-                             "CLI-000123", "SITE-0001");
+                             "CLI-000123", "SITE-0001", 1, 1, NULL, "normal");
     /* Comparacao byte a byte — o strstr sozinho passa com um espaco a mais
      * depois de "# colunas:", uma linha trocada ou um schema_version errado. */
     TEST_ASSERT_EQUAL_STRING(CABECALHO_ALARMES_ESPERADO, buf);
@@ -69,7 +70,8 @@ void test_identificador_com_pipe_e_rejeitado(void) {
     char buf[1024];
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL|MAU",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -81,7 +83,8 @@ void test_identificador_invalido_no_ultimo_indice_e_rejeitado(void) {
     char buf[1024];
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras", "COL-TEST-01",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                     "-03:00", "0.1.0", "CLI-000123", "SITE|MAU");
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE|MAU",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -93,7 +96,8 @@ void test_identificador_com_quebra_de_linha_e_rejeitado(void) {
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras",
                                      "COL-TEST-01\n# cliente_id: OUTRO",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -107,7 +111,8 @@ void test_identificador_com_retorno_de_carro_e_rejeitado(void) {
     int n = formato_montar_cabecalho(buf, sizeof buf, "leituras",
                                      "COL-TEST-01\r", "HUB-TEST-01", "9F:3A:7E:B1",
                                      "2026-07-27", "-03:00", "0.1.0",
-                                     "CLI-000123", "SITE-0001");
+                                     "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -121,7 +126,8 @@ void test_cabecalho_fronteira_exacta_do_buffer(void) {
     char justo[435];
     int n = formato_montar_cabecalho(justo, sizeof justo, "leituras", "COL-TEST-01",
                                      "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+                                     "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(434, n);
     TEST_ASSERT_EQUAL_size_t((size_t)n, strlen(justo));
     TEST_ASSERT_EQUAL_STRING(CABECALHO_ESPERADO, justo);
@@ -129,7 +135,8 @@ void test_cabecalho_fronteira_exacta_do_buffer(void) {
     char curto[434];
     n = formato_montar_cabecalho(curto, sizeof curto, "leituras", "COL-TEST-01",
                                  "HUB-TEST-01", "9F:3A:7E:B1", "2026-07-27",
-                                 "-03:00", "0.1.0", "CLI-000123", "SITE-0001");
+                                 "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+                                 1, 1, NULL, "normal");
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
@@ -228,6 +235,74 @@ void test_sha256_vetores_fips(void) {
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", hash);
 }
 
+static const char *CABECALHO_PARTE2_ESPERADO =
+    "# schema_version: 4\n"
+    "# tipo_arquivo: leituras\n"
+    "# cliente_id: CLI-000123\n"
+    "# site_id: SITE-0001\n"
+    "# coletor_id: COL-TEST-01\n"
+    "# hub_id: HUB-TEST-01\n"
+    "# coletor_pubkey_fingerprint: 9F:3A:7E:B1\n"
+    "# data_referencia: 2026-07-27\n"
+    "# timezone_offset: -03:00\n"
+    "# firmware_version: 0.1.0\n"
+    "# parte: 2\n"
+    "# seq_inicial: 105\n"
+    "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+    "# origem: reabertura_pos_selagem\n"
+    "# colunas: seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|"
+    "protocolo_origem|status_leitura|cert_ver|cal_ganho|cal_offset|hash|sig\n"
+    "# dia_anterior_hash_final: N/A\n";
+
+void test_parte1_normal_continua_no_schema_3(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "normal");
+    TEST_ASSERT_GREATER_THAN(0, n);
+    TEST_ASSERT_EQUAL_STRING(CABECALHO_ESPERADO, saida);
+}
+
+void test_parte2_sobe_para_schema_4_e_declara_a_origem(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105,
+                                     "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065",
+                                     "reabertura_pos_selagem");
+    TEST_ASSERT_GREATER_THAN(0, n);
+    TEST_ASSERT_EQUAL_STRING(CABECALHO_PARTE2_ESPERADO, saida);
+}
+
+void test_parte1_com_origem_anomala_tambem_sobe_para_4(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     1, 1, NULL, "recuperacao_fila");
+    TEST_ASSERT_GREATER_THAN(0, n);
+    TEST_ASSERT_NOT_NULL(strstr(saida, "# schema_version: 4\n"));
+    TEST_ASSERT_NOT_NULL(strstr(saida, "# origem: recuperacao_fila\n"));
+    /* Sem parte anterior nao ha de onde continuar; o campo sai como N/A e nao
+     * como uma cadeia inventada. */
+    TEST_ASSERT_NOT_NULL(strstr(saida, "# continua_de_hash: N/A\n"));
+}
+
+void test_origem_desconhecida_e_recusada(void) {
+    char saida[1024];
+    int n = formato_montar_cabecalho(saida, sizeof saida, "leituras",
+                                     "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+                                     "2026-07-27", "-03:00", "0.1.0",
+                                     "CLI-000123", "SITE-0001",
+                                     2, 105, "5d92aa", "origem_inventada");
+    TEST_ASSERT_EQUAL_INT(-1, n);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_cabecalho_leituras_bate_com_o_python);
@@ -245,5 +320,9 @@ int main(void) {
     RUN_TEST(test_base64_round_trip);
     RUN_TEST(test_base64_decode_entrada_invalida);
     RUN_TEST(test_sha256_vetores_fips);
+    RUN_TEST(test_parte1_normal_continua_no_schema_3);
+    RUN_TEST(test_parte2_sobe_para_schema_4_e_declara_a_origem);
+    RUN_TEST(test_parte1_com_origem_anomala_tambem_sobe_para_4);
+    RUN_TEST(test_origem_desconhecida_e_recusada);
     return UNITY_END();
 }

@@ -102,7 +102,8 @@ static long ler(const char *p, char *out, size_t max) {
 static void cabecalho_de(int tipo, const char *data, char *out, size_t max) {
     TEST_ASSERT_GREATER_THAN_INT(0, formato_montar_cabecalho(
         out, max, tipo ? "alarmes" : "leituras", "COL-TEST-01", "HUB-TEST-01",
-        "AA:BB:CC:DD", data, "-03:00", "0.1.0", "CLI-000123", "SITE-0001"));
+        "AA:BB:CC:DD", data, "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+        1, 1, NULL, "normal"));
 }
 
 static void cabecalho(int tipo, char *out, size_t max) {

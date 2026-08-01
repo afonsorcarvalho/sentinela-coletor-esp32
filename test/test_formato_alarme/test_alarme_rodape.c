@@ -12,7 +12,7 @@ void test_cabecalho_de_alarmes_semeia_a_cadeia(void) {
     char cab[1024], hash[65];
     formato_montar_cabecalho(cab, sizeof cab, "alarmes", "COL-TEST-01", "HUB-TEST-01",
                              "9F:3A:7E:B1", "2026-07-27", "-03:00", "0.1.0",
-                             "CLI-000123", "SITE-0001");
+                             "CLI-000123", "SITE-0001", 1, 1, NULL, "normal");
     formato_hash_seed(cab, hash);
     TEST_ASSERT_EQUAL_STRING(
         "1c80899d97b0c5874c4aea103740b464567bec0672d8813cb4bb85277c4a2ead", hash);

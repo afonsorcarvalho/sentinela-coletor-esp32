@@ -11,11 +11,27 @@ int formato_identificador_valido(const char *valor) {
     return 1;
 }
 
+/* O conjunto fechado do formato.h, em forma percorrivel. */
+static int origem_valida(const char *origem) {
+    static const char *validas[] = {
+        FORMATO_ORIGEM_NORMAL, FORMATO_ORIGEM_POS_SELAGEM,
+        FORMATO_ORIGEM_FALHA_GRAV, FORMATO_ORIGEM_REC_FILA,
+        FORMATO_ORIGEM_REC_SEM_ANC,
+    };
+    if (!origem) return 0;
+    for (size_t i = 0; i < sizeof validas / sizeof validas[0]; i++) {
+        if (strcmp(origem, validas[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                              const char *coletor_id, const char *hub_id,
                              const char *fingerprint, const char *data_referencia,
                              const char *timezone_offset, const char *firmware_version,
-                             const char *cliente_id, const char *site_id) {
+                             const char *cliente_id, const char *site_id,
+                             unsigned parte, unsigned seq_inicial,
+                             const char *continua_de_hash, const char *origem) {
     /* So estes 4 campos sao validados. `fingerprint`, `data_referencia`,
      * `timezone_offset`, `firmware_version` e `tipo_arquivo` entram sem
      * verificacao — um '\n' em qualquer um deles forja uma linha extra no
@@ -27,9 +43,29 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
     for (size_t i = 0; i < 4; i++) {
         if (!formato_identificador_valido(ids[i])) return -1;
     }
+    if (!origem_valida(origem)) return -1;
+    if (parte == 0) return -1;
+
     int eh_leituras = strcmp(tipo_arquivo, "leituras") == 0;
+    int eh_normal = (parte == 1 && strcmp(origem, FORMATO_ORIGEM_NORMAL) == 0);
+
+    /* O bloco da parte fica entre firmware_version e colunas. Vazio no caso
+     * normal, e e isso que mantem o dia comum identico ao de ontem. */
+    char bloco[192];
+    bloco[0] = '\0';
+    if (!eh_normal) {
+        int b = snprintf(bloco, sizeof bloco,
+            "# parte: %u\n"
+            "# seq_inicial: %u\n"
+            "# continua_de_hash: %s\n"
+            "# origem: %s\n",
+            parte, seq_inicial,
+            continua_de_hash ? continua_de_hash : "N/A", origem);
+        if (b < 0 || (size_t)b >= sizeof bloco) return -1;
+    }
+
     int n = snprintf(saida, max,
-        "# schema_version: 3\n"
+        "# schema_version: %d\n"
         "# tipo_arquivo: %s\n"
         "# cliente_id: %s\n"
         "# site_id: %s\n"
@@ -39,9 +75,12 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
         "# data_referencia: %s\n"
         "# timezone_offset: %s\n"
         "# firmware_version: %s\n"
+        "%s"
         "# colunas: %s\n%s",
+        eh_normal ? 3 : 4,
         tipo_arquivo, cliente_id, site_id, coletor_id, hub_id, fingerprint,
         data_referencia, timezone_offset, firmware_version,
+        bloco,
         eh_leituras ? COLUNAS_LEITURAS : COLUNAS_ALARMES,
         eh_leituras ? "# dia_anterior_hash_final: N/A\n" : "");
     if (n < 0 || (size_t)n >= max) return -1;

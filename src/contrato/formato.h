@@ -54,9 +54,30 @@
 
 int  formato_identificador_valido(const char *valor);
 
+/* Origens válidas para o cabeçalho de uma parte. Conjunto FECHADO: um valor
+ * fora desta lista é recusado com -1, porque `origem` entra dentro do
+ * `hdr_sig` e o Hub decide auditoria a partir dele. Uma origem inventada
+ * passaria a validação de assinatura e não teria significado do outro lado. */
+#define FORMATO_ORIGEM_NORMAL      "normal"
+#define FORMATO_ORIGEM_POS_SELAGEM "reabertura_pos_selagem"
+#define FORMATO_ORIGEM_FALHA_GRAV  "falha_de_gravacao"
+#define FORMATO_ORIGEM_REC_FILA    "recuperacao_fila"
+#define FORMATO_ORIGEM_REC_SEM_ANC "recuperacao_sem_ancora"
+
 /* Monta o cabecalho canonico (schema_version, tipo_arquivo, ids, colunas...).
  * So coletor_id/hub_id/cliente_id/site_id sao validados — ver o comentario
  * em formato.c.
+ *
+ * PARTE E ORIGEM: `parte` 1 com `origem` "normal" emite o cabecalho de sempre,
+ * em schema_version 3, byte a byte. Qualquer outra combinacao emite
+ * schema_version 4 com `parte`, `seq_inicial`, `continua_de_hash` e `origem`
+ * entre firmware_version e colunas. E deliberado que o dia comum nao mude: o
+ * Hub so precisa aprender o formato novo para os arquivos que nasceram de uma
+ * anomalia, e um coletor que nunca falhe nunca emite um v4.
+ *
+ * `continua_de_hash` a NULL escreve "N/A" — e o caso da primeira parte, que
+ * nao continua de nada.
+ *
  * Se `saida` for curto demais, devolve -1 mas `saida` fica com o cabecalho
  * TRUNCADO (mesmo caminho de formato_rodape, nao o de intocado das duas
  * funcoes de linha) — quem alimentar formato_hash_seed com isto sem checar
@@ -65,7 +86,9 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                               const char *coletor_id, const char *hub_id,
                               const char *fingerprint, const char *data_referencia,
                               const char *timezone_offset, const char *firmware_version,
-                              const char *cliente_id, const char *site_id);
+                              const char *cliente_id, const char *site_id,
+                              unsigned parte, unsigned seq_inicial,
+                              const char *continua_de_hash, const char *origem);
 
 /* Semeia a cadeia de hash: SHA-256 do cabecalho canonico. Alimentar com o
  * cabecalho ANTES de acrescentar hdr_sig — o seed e sobre o cabecalho
