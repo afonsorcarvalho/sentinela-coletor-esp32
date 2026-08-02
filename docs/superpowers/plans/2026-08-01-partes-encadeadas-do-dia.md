@@ -1025,6 +1025,8 @@ pio test -e native
 
 Esperado: PASS. Se `test_coleta_arquivo` ou `test_target_arquivo` falharem, é chamada não ajustada.
 
+**Duas asserções vão precisar crescer, e é esperado.** `test/test_ftpd_proto/test_ftpd_proto.c:470` e `:480` afirmam que o nome mais longo que o coletor gera tem **123** caracteres, e **134** com `.corrompido`. Enquanto os chamadores passavam `1` fixo isso era verdade; com as partes abrindo de verdade vira **127** e **138**. Não há transbordo à espera — o pior caso do `resolver` passa a 147 com NUL, contra `FTP_CAMINHO_MAX = 160` — mas as duas asserções têm de ser atualizadas junto, e o comentário do `ftpd_proto.h` que declara o acoplamento com o `CAMINHO_MAX` também.
+
 - [ ] **Step 12: Commit**
 
 ```bash
@@ -1208,6 +1210,22 @@ No caminho que hoje larga o dia (o comentário em `coleta.c:391-401`), depois de
 ```
 
 Ler o bloco original antes de substituir. O `ponytail:` sobre recuo exponencial que já está lá continua válido e não deve ser apagado.
+
+- [ ] **Step 7b: O quarto lugar que monta o nome à mão**
+
+`src/app/coleta.c:619-624`, dentro do `#ifdef COLETA_SELAGEM_FORCADA_S`, faz o
+caminho com um `snprintf` próprio em vez de passar pelo `montar_caminhos`:
+
+```c
+snprintf(p, ..., "%s/%s_%s-%s_leituras.txt", ...);
+```
+
+É firmware de bancada e não entra em produção — mas com as partes existindo ele
+vai **sempre despejar a parte 1**, e quem estiver a usar o despejo serial para
+depurar uma anomalia vai ver o arquivo errado sem perceber por quê. Fazê-lo
+chamar `montar_caminhos(&modelo, dia, s_arq[0].parte, parcial, txt)` custa três
+linhas e evita uma sessão de depuração inteira gasta a olhar para o arquivo
+errado.
 
 - [ ] **Step 8: Rodar e confirmar que passa**
 
