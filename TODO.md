@@ -257,7 +257,62 @@ interna.
   COM3 esta mudo pela armadilha do CDC e reiniciar a placa matava as 37 h de
   soak. Com a heap no MQTT, a resposta era imediata e sem cabo.
 
-**CORRECCAO, 30 min depois: a leitura acima provavelmente esta ERRADA.**
+**A placa PENDUROU as 18:45:29, depois de ~38 h de uptime. Provado.**
+
+O Afonso encontrou **a tela travada**, reiniciou, e tudo voltou. O arquivo do dia,
+baixado a seguir, da a hora ao segundo:
+
+```
+24 696 linhas, TODAS `ok`, de 00:00:05 a 19:14:39
+BURACOS > 30 s: exactamente 1
+  18:45:29 -> 19:13:39  = 28,2 min   (seq 24671 -> 24673)
+```
+
+E o teste que separa "placa" de "rede", feito com a placa recem-arrancada:
+**o mesmo `RETR` de 6,85 MB que falhou duas vezes as 37 h completou em 80 s, a
+83 KB/s.** Nao e a rede, nao e o tamanho do arquivo, nao e o Wi-Fi da casa.
+
+**A ordem em que as coisas morreram e a parte mais util deste registro:**
+
+| hora | uptime | o que caiu |
+|---|---|---|
+| 16:52 | ~37,0 h | `RETR` de 6 MB comeca a falhar |
+| 16:57 | | `RETR` de 590 B ainda passa, tres seguidos |
+| 17:04 | ~37,2 h | MQTT cai (LWT `offline`) |
+| 17:13 | | `LIST` passa em 6,5 s, `RETR` falha |
+| ~17:45 | ~37,9 h | ligacao de CONTROLO deixa de aceitar |
+| **18:45:29** | **~38,8 h** | **a coleta para. Tela congelada.** |
+| 19:13:39 | | reinicio do Afonso; tudo volta |
+
+**A coleta sobreviveu a rede por quase duas horas**, sem perder uma linha —
+porque escreve por descritores ja abertos e buffers estaticos, enquanto a pilha
+de rede aloca a cada pacote. E o mesmo perfil de um recurso a esgotar-se: quem
+aloca com frequencia morre primeiro.
+
+**Hipotese ELIMINADA por medicao:** o caminho de reconexao do MQTT **nao vaza**.
+Com o broker fora do ar, 11 batimentos em 306 s e **14 tentativas falhadas**
+deixaram o `min` da heap interna em **68483 B, sem variar um byte**. O que varia
+sao 112 B transitorios que voltam. Nao e ai.
+
+- [ ] **A causa raiz continua por achar, e a instrumentacao que falta e conhecida.**
+  Para apanhar 38 h de degradacao e preciso ver a heap sem cabo: `heap int min` e
+  `DMA min` no status retido do MQTT (item ja aberto acima) **e** uma linha
+  periodica no `eventos.log`, que agora existe. Sem isso, cada tentativa custa
+  mais um dia e meio de soak.
+- [ ] **O watchdog da T15 transforma isto de "congelou por horas" em "reiniciou".**
+  Uma placa em hospital nao pode ficar 28 min parada sem ninguem saber — e este
+  incidente so foi visto porque alguem olhou para a tela.
+
+**Nota separada:** o Pi (`.211`) caiu no meio disto e **continua fora** mesmo com
+o coletor de volta. E outro problema, nao este.
+
+---
+
+*O que se segue foi escrito ANTES das medicoes acima e esta parcialmente errado.
+Fica por honestidade do registro: a leitura de "a rede caiu" era plausivel com os
+dados que eu tinha, e o `RETR` de 80 s na placa fresca desmentiu-a.*
+
+**CORRECCAO (que por sua vez foi corrigida acima):**
 
 Ao investigar a fundo, a rede caiu por completo — e nao so a do coletor. Uma
 varredura de todo o `192.168.0.0/24` nao encontrou **nenhum** servidor FTP,
