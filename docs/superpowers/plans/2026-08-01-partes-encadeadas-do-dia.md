@@ -456,19 +456,39 @@ int formato_parse_rodape(const char *texto, unsigned *total,
     if (!t) t = ultima_ocorrencia(texto, "# total_eventos: ");
     if (!t) return -1;
     t = strchr(t, ':') + 2;
-    char *fim = NULL;
-    unsigned long v = strtoul(t, &fim, 10);
-    if (fim == t || *fim != '\n') return -1;
-    if (v > 0xFFFFFFFFUL) return -1;
 
-    const char *h = ultima_ocorrencia(texto, "# hash_final: ");
+    /* strtoul sozinho aceitaria "-1" (chega como 4294967295), "+7", espacos a
+     * mais e ate digitos na linha SEGUINTE — um rodape valido so traz digitos
+     * colados ao ": ". */
+    if (*t < '0' || *t > '9') return -1;
+    char *fim = NULL;
+    errno = 0;
+    unsigned long v = strtoul(t, &fim, 10);
+    /* strtoul SATURA em ULONG_MAX em vez de transbordar, entao um
+     * `v > UINT_MAX` sozinho deixava passar 99999999999999999999 como
+     * 4294967295 — e o errno que apanha isso. Sem ele o total do rodape entra
+     * como seq_inicial da parte seguinte e vai assinado para o Hub. */
+    if (*fim != '\n' || errno == ERANGE || v > UINT_MAX) return -1;
+
+    /* Procurado a partir de `t`, e NAO do inicio do texto: o hash tem de vir
+     * depois do total que acabou de ser lido. Com a busca global, uma gravacao
+     * interrompida a meio do rodape emparelhava o total NOVO com o hash_final
+     * do rodape ANTERIOR e devolvia sucesso — a parte seguinte semeava a
+     * cadeia no elo errado, calada. Confina tambem a busca a regiao do rodape,
+     * fora do alcance de um "# hash_final: " que apareca numa linha de dados. */
+    const char *h = ultima_ocorrencia(t, "# hash_final: ");
     if (!h) return -1;
     h += strlen("# hash_final: ");
-    const char *nl = strchr(h, '\n');
-    if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX - 1) return -1;
-    for (const char *p = h; p < nl; p++) {
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return -1;
+    /* Sem strchr nem `nl`: o laco para no NUL, que nao e hex, portanto so se
+     * alcanca h[64] depois de 64 bytes legiveis ja confirmados. A versao com
+     * `nl` fazia `NULL - h` quando nao havia quebra de linha — UB que o
+     * -fsanitize=undefined NAO instrumenta sem `pointer-subtract`, e por isso
+     * o guard sobrevivia a mutacao sem nenhum teste vermelho. */
+    for (size_t i = 0; i < FORMATO_HASH_HEX - 1; i++) {
+        if (!eh_hex_min(h[i])) return -1;
     }
+    if (h[FORMATO_HASH_HEX - 1] != '\n') return -1;
+
     memcpy(hash_final, h, FORMATO_HASH_HEX - 1);
     hash_final[FORMATO_HASH_HEX - 1] = '\0';
     *total = (unsigned)v;
@@ -476,7 +496,27 @@ int formato_parse_rodape(const char *texto, unsigned *total,
 }
 ```
 
-Confirmar que `formato.c` já tem `#include <stdlib.h>` para o `strtoul`; se não tiver, acrescentar no topo junto dos outros includes.
+`formato.c` precisa de `<stdlib.h>` (strtoul), `<errno.h>` e `<limits.h>`.
+
+O `eh_hex_min` é o predicado do charset extraído do `hash_valido` da Task 1,
+que o validava literal. Extrair impede que os dois validadores divirjam:
+
+```c
+static int eh_hex_min(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+```
+
+**Não unificar as duas funções inteiras.** `hash_valido` recebe string
+terminada; aqui há um intervalo dentro de um buffer maior. Reusá-la obrigaria a
+um `strnlen` de pré-guarda e a copiar antes de validar — mais código do que
+poupa.
+
+**Testes além dos quatro acima**, todos exigidos pela revisão: total negativo,
+total que transborda, total sem hash depois dele (a do par misturado), hash com
+64 caracteres em que um não é hex, hash sem quebra de linha, e o
+`total_eventos` com `total` pré-inicializado em `0xDEADBEEF` — com `0`, a
+asserção passa mesmo que a função nunca escreva em `*total`.
 
 - [ ] **Step 5: Rodar e confirmar que passa**
 
