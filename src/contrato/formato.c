@@ -318,9 +318,11 @@ int formato_parse_cabecalho_parte(const char *cabecalho, unsigned *seq_inicial,
      * nao ha bloco, portanto a ultima e a unica e e a forjada — e por isso que
      * quem chama nao pode tratar o 0 daqui como "isto e um v3": o semear() do
      * arquivo.c recusa um cabecalho que declare continuar de alguem sem o par
-     * se ler, em vez de cair no ramo do v3. Hoje o forjado nem cabe (o
-     * config_agente.c recusa '\n' nos campos e o CABECALHO_MAX apara), mas a
-     * garantia esta la e nao aqui. */
+     * se ler, em vez de cair no ramo do v3. Hoje o forjado nem cabe (os quatro
+     * ids e o tz_offset passam pelo config_agente.c, que recusa '\n' nos
+     * campos; o firmware nem passa por ali — vem do FIRMWARE_VERSAO em tempo
+     * de compilacao, sem newline para comecar — e o CABECALHO_MAX apara o
+     * resto), mas a garantia esta la e nao aqui. */
     const char *c = ultima_ocorrencia(cabecalho, "\n# continua_de_hash: ");
     if (!c) return -1;
     c += strlen("\n# continua_de_hash: ");
