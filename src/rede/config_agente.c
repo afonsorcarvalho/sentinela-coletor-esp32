@@ -414,6 +414,7 @@ int config_identidade_completa(const config_t *c) {
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -571,8 +572,18 @@ static void ao_config(const char *payload, int len) {
      * valor verdadeiro no ciclo seguinte; o que interessa nesta publicacao e a
      * `config_version`, que e por onde o Odoo ve o drift.
      */
+    /*
+     * A heap vai com o valor VERDADEIRO, ao contrario do `sd_livre` acima: ler
+     * um minimo de heap e uma leitura de contador que o alocador ja mantem, nao
+     * toca no SPI e nao demora nada de mensuravel no handler de eventos. Zero
+     * aqui nao era barato, era MENTIRA — num payload retido, "heap minima 0" e
+     * exatamente o que um monitor le como placa a morrer, e ficaria de pe ate ao
+     * batimento seguinte da coleta.
+     */
     mqtt_publicar_status(versao, (unsigned long)(esp_timer_get_time() / 1000000), 0,
-                         wifi_rssi());
+                         wifi_rssi(),
+                         (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                         (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
 }
 
 void config_agente_iniciar(void) {

@@ -52,9 +52,15 @@ int mqtt_publicar_alarme(const char *sensor_id, const char *timestamp,
                          double valor, int tem_min, double lmin,
                          int tem_max, double lmax);
 
-/* Retido: e o que a SPA le para saber que o coletor existe e esta vivo. */
+/* Retido: e o que a SPA le para saber que o coletor existe e esta vivo.
+ * Os dois minimos de heap vem MEDIDOS de fora, como ja vem o rssi: quem mede e
+ * o batimento da coleta, que os manda no mesmo instante para aqui e para o
+ * eventos.log. Medidos aqui dentro, as duas saidas passavam a trazer numeros de
+ * momentos diferentes e deixavam de se poder cruzar depois do incidente.
+ * Ver mqtt_payload.h para porque sao os minimos, e so eles. */
 int mqtt_publicar_status(unsigned config_version_aplicada, unsigned long uptime_s,
-                         unsigned long sd_livre_kb, int rssi);
+                         unsigned long sd_livre_kb, int rssi,
+                         unsigned long heap_int_min_b, unsigned long heap_dma_min_b);
 
 /* Chamado quando chega config retida no topico do coletor. Alimenta a T11. */
 void mqtt_registrar_callback_config(void (*cb)(const char *payload, int len));

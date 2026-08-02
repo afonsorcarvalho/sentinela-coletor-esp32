@@ -252,10 +252,11 @@ interna.
   se cada aborto vazar, a T18 traz este defeito para producao.
 - [ ] **Medir a heap durante uma transferencia grande**, e nao so em repouso. O
   batimento de 2026-08-01 media 73 kB livres com o FTP **parado**.
-- [ ] **Este e o caso que torna urgente por `heap int min` e `DMA min` no status
+- [x] **Este e o caso que torna urgente por `heap int min` e `DMA min` no status
   retido do MQTT** (item ja aberto acima). Nao consegui o numero: o serial da
   COM3 esta mudo pela armadilha do CDC e reiniciar a placa matava as 37 h de
   soak. Com a heap no MQTT, a resposta era imediata e sem cabo.
+  **O instrumento existe desde 2026-08-02**; falta o proximo soak usa-lo.
 
 **A placa PENDUROU as 18:45:29, depois de ~38 h de uptime. Provado.**
 
@@ -294,11 +295,12 @@ Com o broker fora do ar, 11 batimentos em 306 s e **14 tentativas falhadas**
 deixaram o `min` da heap interna em **68483 B, sem variar um byte**. O que varia
 sao 112 B transitorios que voltam. Nao e ai.
 
-- [ ] **A causa raiz continua por achar, e a instrumentacao que falta e conhecida.**
-  Para apanhar 38 h de degradacao e preciso ver a heap sem cabo: `heap int min` e
-  `DMA min` no status retido do MQTT (item ja aberto acima) **e** uma linha
-  periodica no `eventos.log`, que agora existe. Sem isso, cada tentativa custa
-  mais um dia e meio de soak.
+- [ ] **A causa raiz continua por achar. A instrumentacao, essa, ja nao falta**
+  (2026-08-02): `heap_int_min_b` e `heap_dma_min_b` no status retido do MQTT
+  **e** a linha de 5 em 5 minutos no `eventos.log` com os quatro numeros. As
+  duas saidas existem porque falham em situacoes diferentes — no incidente o
+  MQTT calou-se as 17:04 e o cartao aceitou linhas ate as 18:45. O que falta
+  agora e correr o soak e ler a curva.
 - [ ] **O watchdog da T15 transforma isto de "congelou por horas" em "reiniciou".**
   Uma placa em hospital nao pode ficar 28 min parada sem ninguem saber — e este
   incidente so foi visto porque alguem olhou para a tela.
@@ -395,14 +397,19 @@ caminho todo por ligar. O coletor grava (quando grava) e fica com o arquivo.
   errado. O `/etc/lsyncd/lsyncd.conf.lua` antigo, com `/home/pi/.ssh/` e
   `server_dev`, ainda esta la ao lado a confundir quem for ler.
 
-### A heap so existe no serial (2026-08-01)
+### A heap so existe no serial (2026-08-01) — RESOLVIDO em 2026-08-02
 
-- [ ] **Por `heap int min` e `DMA min` no payload de status do MQTT.** O
+- [x] **Por `heap int min` e `DMA min` no payload de status do MQTT.** O
   batimento do `coleta.c:709-715` mede as duas grandezas certas — e as duas que,
   quando acabam, dao "cartao que nao le" e "Wi-Fi que cai" — mas so as escreve
   no `ESP_LOGI`. Resultado pratico: uma noite inteira de soak e nao ha como
   saber se o minimo desceu, sem ligar o cabo e reiniciar a prova. Duas linhas no
   `mqtt_payload.c` e o soak passa a ser observavel a distancia.
+
+  **Feito em 2026-08-02**, e com a segunda saida junto: `heap_int_min_b` e
+  `heap_dma_min_b` no status retido, e uma linha de 5 em 5 minutos no
+  `eventos.log` com os quatro numeros, que e a que sobrevive quando a rede
+  morre primeiro — a ordem exata deste incidente.
 
 ### `arranques.txt` nao serve de historico (2026-08-01)
 
@@ -1124,6 +1131,25 @@ so a task de ligacao a coleta pode fechar:
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-08-02 — **A heap deixou de viver so no serial** (duas saidas, no
+  `master`).
+
+  O travamento de ~38 h de uptime ficou sem diagnostico porque a unica medida
+  de heap era um `ESP_LOGI` no batimento, e o USB Serial/JTAG desta placa
+  emudece na segunda abertura da porta: observar a degradacao exigia um cabo
+  ligado e uma sessao de terminal viva o dia e meio inteiro.
+
+  Agora sao duas saidas, porque falham em situacoes diferentes: `heap_int_min_b`
+  e `heap_dma_min_b` no status **retido** do MQTT (so os minimos — cada chave e
+  contrato com o Hub, e o minimo e monotono, ja carrega a pior hora vivida), e
+  uma linha de 5 em 5 minutos no `eventos.log` com os **quatro** numeros, que e
+  a que sobrevive quando a rede morre primeiro. No incidente o MQTT calou-se as
+  17:04 e o cartao continuou a aceitar linhas ate as 18:45.
+
+  Os 5 minutos sao a conta escrita no `coleta.c`: 288 linhas/dia, ~21-23 KB/dia,
+  o teto de 256 KB rodado em 11-12 dias. A cada batimento seria o teto rodado em
+  pouco mais de um dia — um ensaio de 38 h perdia o proprio comeco.
 
 - 2026-08-02 — **Partes encadeadas do dia: o coletor deixou de desistir**
   (ramo `feat/partes-encadeadas-do-dia`, fundido em `f27ff2a`).

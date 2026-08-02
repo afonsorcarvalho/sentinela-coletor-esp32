@@ -33,6 +33,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 
 #include "app/coleta.h"
@@ -237,8 +238,9 @@ int mqtt_publicar_alarme(const char *a, const char *b, const char *c, const char
     (void)j; (void)k;
     return 0;
 }
-int mqtt_publicar_status(unsigned v, unsigned long u, unsigned long s, int r) {
-    (void)u; (void)s; (void)r;
+int mqtt_publicar_status(unsigned v, unsigned long u, unsigned long s, int r,
+                         unsigned long hi, unsigned long hd) {
+    (void)u; (void)s; (void)r; (void)hi; (void)hd;
     anotar("status v%u", v);
     return 0;
 }
@@ -284,10 +286,20 @@ int xTaskCreate(void (*fn)(void *), const char *n, uint32_t p, void *a, unsigned
 }
 uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 4096; }
 int64_t esp_timer_get_time(void) { return g_agora_us; }
-/* Ver stubs_host/esp_heap_caps.h: no host nao ha heap com capacidades e nao ha
- * nada que valha a pena fingir — o numero so tem significado no alvo. */
-size_t heap_caps_get_free_size(unsigned caps) { (void)caps; return 100000; }
-size_t heap_caps_get_minimum_free_size(unsigned caps) { (void)caps; return 100000; }
+/*
+ * Ver stubs_host/esp_heap_caps.h: no host nao ha heap com capacidades e o
+ * numero so tem significado no alvo. O que se prova aqui nao e a medicao, e o
+ * TRANSPORTE dela — que os quatro numeros chegam ao cartao, cada um no seu
+ * lugar. Por isso os quatro valores sao DISTINTOS e distintos entre INTERNAL e
+ * DMA: com um 100000 para tudo, trocar interna por DMA na linha do log nao
+ * mudava nada de observavel e o teste passava com os rotulos invertidos.
+ */
+size_t heap_caps_get_free_size(unsigned caps) {
+    return caps == MALLOC_CAP_INTERNAL ? 4763 : 1103;
+}
+size_t heap_caps_get_minimum_free_size(unsigned caps) {
+    return caps == MALLOC_CAP_INTERNAL ? 1955 : 91;
+}
 
 /*
  * #include do .c, como o test_arquivo_cauda faz: e o que da acesso ao
@@ -797,6 +809,45 @@ void test_sem_identidade_o_vidro_diz_por_configurar(void) {
     TEST_ASSERT_FALSE(anotado("telemetria"));
 }
 
+/*
+ * A segunda saida da heap: a linha periodica no eventos.log. E a que sobrevive
+ * a morte da rede — no incidente de 2026-08-02 o MQTT calou-se as 17:04 e o
+ * cartao continuou a aceitar linhas ate as 18:45.
+ *
+ * Os numeros sao os do stub la em cima, quatro valores distintos: se a interna
+ * e a DMA trocarem de lugar na linha, ou se o `min` sair no lugar do livre,
+ * esta comparacao byte a byte acusa. E o log tecnico, nao e contrato de
+ * ninguem — por isso leva os QUATRO, ao contrario do payload retido.
+ */
+void test_heap_vai_para_o_cartao_com_os_quatro_numeros(void) {
+    int64_t proximo = 0;
+    registrar_heap_no_cartao(0, &proximo);
+    TEST_ASSERT_TRUE(anotado("evento: heap int 4763 (min 1955), DMA 1103 (min 91)"));
+}
+
+/*
+ * Guard: o `agora < *proximo`. Sem ele a linha saia a cada volta do laco (1 s)
+ * ou, na melhor das hipoteses, a cada batimento (30 s) — dois fopen por linha
+ * num cartao cujo CS mora atras do expansor I2C, e o teto de 256 KB rodado em
+ * menos de um dia, apagando o comeco da propria degradacao que se quer ver.
+ *
+ * Os degraus sao literais de proposito, e nao HEAP_LOG_US: assim o teste fixa
+ * TAMBEM o valor do intervalo. Escrito com a constante, baixa-la para 30 s
+ * passava sem uma assercao vermelha.
+ */
+void test_heap_no_cartao_respeita_os_cinco_minutos(void) {
+    int64_t proximo = 0;
+    registrar_heap_no_cartao(0, &proximo);
+    TEST_ASSERT_EQUAL_INT(1, g_n_diario);
+
+    registrar_heap_no_cartao(30 * 1000000LL, &proximo);   /* um batimento depois */
+    registrar_heap_no_cartao(299 * 1000000LL, &proximo);  /* um segundo antes da hora */
+    TEST_ASSERT_EQUAL_INT(1, g_n_diario);
+
+    registrar_heap_no_cartao(300 * 1000000LL, &proximo);
+    TEST_ASSERT_EQUAL_INT(2, g_n_diario);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abre_os_dois_arquivos_do_dia);
@@ -819,5 +870,7 @@ int main(void) {
     RUN_TEST(test_cartao_reinserido_reagenda_a_varredura);
     RUN_TEST(test_troca_de_canais_limpa_o_vidro_antes_de_registar);
     RUN_TEST(test_sem_identidade_o_vidro_diz_por_configurar);
+    RUN_TEST(test_heap_vai_para_o_cartao_com_os_quatro_numeros);
+    RUN_TEST(test_heap_no_cartao_respeita_os_cinco_minutos);
     return UNITY_END();
 }

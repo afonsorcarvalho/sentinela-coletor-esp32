@@ -108,6 +108,29 @@ static const char *TAG = "coleta";
  */
 #define BATIMENTO_US (30 * 1000 * 1000)
 
+/*
+ * A heap no CARTAO, de 5 em 5 minutos — dez vezes mais devagar que o batimento,
+ * e de proposito.
+ *
+ * A conta, com a linha que o registrar_heap_no_cartao escreve: 43 bytes de
+ * texto mais o carimbo de hora do eventos.c (28) e o '\n' dao ~72 bytes, ~80
+ * quando a heap ainda esta saudavel e os numeros levam seis digitos. A 5 min
+ * sao 12 linhas/h, 288 linhas/dia, ~21-23 KB/dia; o teto de 256 KB roda em
+ * 11-12 dias, e com a geracao .1 guardam-se uns 22. Nenhum soak que fazemos
+ * chega la, portanto a rotacao nunca come a prova do proprio ensaio, e ainda
+ * sobra folga para as anomalias que dividem este arquivo.
+ *
+ * Nas 38 h do incidente isto da 456 amostras — de sobra para desenhar a curva
+ * e dizer se foi vazamento (descida continua) ou pico (degrau e patamar).
+ *
+ * A cada batimento (30 s) nao: sao 2880 linhas/dia, ~207 KB/dia, o teto rodado
+ * em pouco mais de um dia — um ensaio de 38 h ja perdia o proprio comeco — e
+ * 5760 fopen/dia num cartao cujo CS mora atras do expansor I2C. O eventos.h diz
+ * por escrito que este log e para anomalias e nao para o ritmo da coleta; 5 min
+ * e o intervalo mais lento que ainda responde a pergunta.
+ */
+#define HEAP_LOG_US (300 * 1000 * 1000)
+
 #define HISTERESE_N_MIN 1
 
 /* Vai para o cabecalho canonico assinado. Nao ha outra fonte de versao no
@@ -641,6 +664,37 @@ static void ciclo_de_leitura(void) {
     }
 }
 
+/*
+ * A heap no eventos.log, de HEAP_LOG_US em HEAP_LOG_US.
+ *
+ * Existe porque a unica medida de heap que havia era o ESP_LOGI do batimento, e
+ * o USB Serial/JTAG desta placa emudece na segunda abertura da porta
+ * (armadilha 13): observar 38 h de degradacao exigia um cabo ligado e uma unica
+ * sessao de terminal viva o dia e meio inteiro. Nao e viavel, e foi por isso que
+ * o travamento de 2026-08-02 ficou sem diagnostico.
+ *
+ * E a saida que sobrevive a morte da REDE, que foi a ordem exata do incidente:
+ * o MQTT calou-se as 17:04 e o cartao continuou a aceitar linhas ate as 18:45.
+ * O status retido leva so os minimos (ver mqtt_payload.h); aqui vao os QUATRO,
+ * porque um log tecnico nao e contrato de ninguem e os dois numeros a mais
+ * custam 20 bytes por linha em vez de uma chave que a SPA carrega para sempre.
+ *
+ * As mesmas palavras do ESP_LOGI do batimento, de proposito: quem tiver as duas
+ * saidas em maos compara-as sem traduzir nada.
+ *
+ * O prazo entra por ponteiro em vez de ser um estatico aqui dentro para que o
+ * teste de host consiga andar com o relogio sem depender da ordem dos testes.
+ */
+static void registrar_heap_no_cartao(int64_t agora, int64_t *proximo_us) {
+    if (agora < *proximo_us) return;
+    *proximo_us = agora + HEAP_LOG_US;
+    eventos_registrar("heap int %u (min %u), DMA %u (min %u)",
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
+}
+
 /* ---------------------------------------------------------------------------
  * Tarefa
  * ------------------------------------------------------------------------ */
@@ -698,6 +752,7 @@ static void tarefa_coleta(void *arg) {
     /* Zero: a primeira volta sonda e le logo, em vez de esperar por uma resposta
      * que o main.c ja deu no arranque. */
     int64_t proxima_sonda_sd_us = 0, proximo_batimento_us = 0, proxima_leitura_us = 0;
+    int64_t proximo_heap_log_us = 0;
 #ifdef COLETA_SELAGEM_FORCADA_S
     int64_t selagem_forcada_us = 0;
 #endif
@@ -809,10 +864,21 @@ static void tarefa_coleta(void *arg) {
              * isto e o BATIMENTO, e um coletor por configurar tem precisamente
              * de conseguir dizer que existe e que esta por configurar. Cala-lo
              * aqui deixava-o indistinguivel de um coletor morto — que e o
-             * problema que o batimento existe para resolver. Nao "corrigir". */
+             * problema que o batimento existe para resolver. Nao "corrigir".
+             *
+             * SEM TESTE, e sabendo: os ARGUMENTOS desta chamada nao sao cobertos
+             * por nada — trocar aqui a interna pela DMA passava despercebido, do
+             * mesmo jeito que o `wifi_rssi()` ao lado ja passa hoje. Este bloco
+             * vive dentro do laco infinito da tarefa, e o test_coleta_arquivo so
+             * alcanca funcoes que possa chamar sozinho. O que a montagem do
+             * payload faz com os dois numeros esta coberto byte a byte no
+             * test_mqtt_payload; o que falta e so a ordem em que entram aqui.
+             * A saida do cartao, essa, e coberta (registrar_heap_no_cartao). */
             mqtt_publicar_status(s_cfg.config_version,
                                  (unsigned long)(agora / 1000000),
-                                 sd_livre, wifi_rssi());
+                                 sd_livre, wifi_rssi(),
+                                 (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                                 (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
 
             /*
              * A marca de agua da pilha, de 30 em 30 s e no log de sempre.
@@ -845,6 +911,12 @@ static void tarefa_coleta(void *arg) {
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
         }
+
+        /* Prazo proprio, fora do batimento: as duas saidas da heap tem ritmos
+         * diferentes de proposito (30 s para a rede, 5 min para o cartao), e
+         * pendurar esta no `if` do batimento amarrava-as — mexer num intervalo
+         * passava a mexer no outro sem que se visse. */
+        registrar_heap_no_cartao(agora, &proximo_heap_log_us);
 
         if (agora >= proxima_sonda_sd_us) {
             proxima_sonda_sd_us = agora + SD_VERIFICA_US;

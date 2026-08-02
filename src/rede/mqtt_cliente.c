@@ -254,9 +254,10 @@ int mqtt_publicar_alarme(const char *sensor_id, const char *timestamp,
 }
 
 int mqtt_publicar_status(unsigned config_version_aplicada, unsigned long uptime_s,
-                         unsigned long sd_livre_kb, int rssi) {
+                         unsigned long sd_livre_kb, int rssi,
+                         unsigned long heap_int_min_b, unsigned long heap_dma_min_b) {
     char payload[256];
     if (mqtt_montar_status(payload, sizeof payload, config_version_aplicada, uptime_s,
-                           sd_livre_kb, rssi) != 0) return -1;
+                           sd_livre_kb, rssi, heap_int_min_b, heap_dma_min_b) != 0) return -1;
     return publicar(topico_status, payload, 1, 1);
 }

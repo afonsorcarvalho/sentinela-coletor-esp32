@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <string.h>
 #include <unity.h>
 #include "rede/mqtt_payload.h"
@@ -46,10 +47,35 @@ void test_alarme_completo_bate_com_o_contrato(void) {
 
 void test_status_diz_online_e_leva_o_que_o_hub_precisa(void) {
     char buf[256];
-    mqtt_montar_status(buf, sizeof buf, 12, 3600, 7340032, -62);
+    mqtt_montar_status(buf, sizeof buf, 12, 3600, 7340032, -62, 1955, 91);
     TEST_ASSERT_EQUAL_STRING(
         "{\"estado\":\"online\",\"config_version_aplicada\":12,\"uptime_s\":3600,"
-        "\"sd_livre_kb\":7340032,\"rssi\":-62}", buf);
+        "\"sd_livre_kb\":7340032,\"rssi\":-62,"
+        "\"heap_int_min_b\":1955,\"heap_dma_min_b\":91}", buf);
+}
+
+/*
+ * Os dois minimos entram no payload RETIDO, e um payload que nao cabe no
+ * buffer nao e publicado — o `coube` devolve -1 e o batimento cala-se. Calar o
+ * batimento e exatamente o que este trabalho existe para evitar: um coletor sem
+ * status retido e indistinguivel de um coletor morto.
+ *
+ * Os 256 sao o `char payload[256]` do mqtt_publicar_status, no mqtt_cliente.c;
+ * se um dia encolher, e aqui que se ve. Com todos os campos no maximo o pior
+ * caso da 178 bytes onde `unsigned long` tem 32 bits (o alvo, e este host) e
+ * 218 num LP64 — sobra folga nos dois.
+ *
+ * Medido com mutantes, e nao contado no papel: com QUATRO campos de heap o
+ * pior caso da 234 e ainda passa; so aos seis (262) e que fica vermelho. Ou
+ * seja, o buffer NAO e a razao de o payload levar so os dois minimos — os
+ * quatro tambem cabiam. A razao esta no mqtt_payload.h e e o contrato com o
+ * Hub. Este teste guarda outra coisa: que o payload nao cresca em silencio ate
+ * o `coube` devolver -1 e o batimento se calar sem ninguem dar por isso.
+ */
+void test_status_no_pior_caso_cabe_no_buffer_do_cliente(void) {
+    char buf[256];
+    TEST_ASSERT_EQUAL_INT(0, mqtt_montar_status(buf, sizeof buf, UINT_MAX, ULONG_MAX,
+                                                ULONG_MAX, INT_MIN, ULONG_MAX, ULONG_MAX));
 }
 
 /* O LWT e o que o broker publica quando o coletor cai sem se despedir. Tem de
@@ -88,6 +114,7 @@ int main(void) {
     RUN_TEST(test_limite_ausente_vira_null_no_alarme);
     RUN_TEST(test_alarme_completo_bate_com_o_contrato);
     RUN_TEST(test_status_diz_online_e_leva_o_que_o_hub_precisa);
+    RUN_TEST(test_status_no_pior_caso_cabe_no_buffer_do_cliente);
     RUN_TEST(test_lwt_e_offline);
     RUN_TEST(test_numeros_saem_curtos_e_estaveis);
     RUN_TEST(test_buffer_curto_falha_em_vez_de_truncar);

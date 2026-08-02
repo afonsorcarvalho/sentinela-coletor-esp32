@@ -51,10 +51,13 @@ int mqtt_montar_alarme(char *saida, size_t n, const char *sensor_id,
 }
 
 int mqtt_montar_status(char *saida, size_t n, unsigned config_version_aplicada,
-                       unsigned long uptime_s, unsigned long sd_livre_kb, int rssi) {
+                       unsigned long uptime_s, unsigned long sd_livre_kb, int rssi,
+                       unsigned long heap_int_min_b, unsigned long heap_dma_min_b) {
     int e = snprintf(saida, n,
                      "{\"estado\":\"online\",\"config_version_aplicada\":%u,"
-                     "\"uptime_s\":%lu,\"sd_livre_kb\":%lu,\"rssi\":%d}",
-                     config_version_aplicada, uptime_s, sd_livre_kb, rssi);
+                     "\"uptime_s\":%lu,\"sd_livre_kb\":%lu,\"rssi\":%d,"
+                     "\"heap_int_min_b\":%lu,\"heap_dma_min_b\":%lu}",
+                     config_version_aplicada, uptime_s, sd_livre_kb, rssi,
+                     heap_int_min_b, heap_dma_min_b);
     return coube(e, n);
 }
