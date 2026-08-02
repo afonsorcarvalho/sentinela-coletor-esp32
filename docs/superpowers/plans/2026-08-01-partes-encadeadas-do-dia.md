@@ -1479,15 +1479,33 @@ A COM3 está em soak com o N4 e não deve ser tocada. A COM9 é a placa de grava
 pio run -e coletor -t upload --upload-port COM9
 ```
 
-- [ ] **Step 2: Forçar o cenário**
+- [ ] **Step 2: Forçar o cenário sem tocar no cartão**
 
-Com a placa a correr e o cartão montado, criar à mão um dia selado antes de ela arrancar: pôr no cartão um `<hoje>_<hub>-<col>_leituras.txt` com cabeçalho e rodapé válidos — o mais fácil é copiar um dia selado real de `docs/provas/2026-08-01-t17/` e renomear a data para hoje.
+A versão original deste passo mandava pôr um dia selado no cartão à mão, o que
+obriga a remover o cartão fisicamente — ação do Afonso, e desnecessária.
 
-Reiniciar sem tocar em DTR/RTS:
+O firmware já tem a ferramenta: `COLETA_SELAGEM_FORCADA_S` sela o dia depois de
+N segundos. Foi assim que a T17 foi provada. A sequência não toca no cartão:
 
-```bash
-esptool --chip esp32s3 --port COM9 --after hard-reset chip-id
-```
+1. Gravar a COM9 com o dia a selar sozinho:
+   ```bash
+   PLATFORMIO_BUILD_FLAGS=-DCOLETA_SELAGEM_FORCADA_S=90 pio run -e coletor -t upload --upload-port COM9
+   ```
+2. Esperar a selagem (90 s), confirmada no serial.
+3. Reiniciar **sem** mexer em DTR/RTS:
+   ```bash
+   esptool --chip esp32s3 --port COM9 --after hard-reset chip-id
+   ```
+4. A placa arranca com o dia de hoje **já selado** — exatamente o estado do
+   incidente de 2026-08-01 — e tem de abrir a parte 2 em vez de emudecer.
+
+A `COL-ESP32-02` não tem o N4, portanto as leituras saem `sensor_offline`.
+Não faz mal: o que está a ser provado é o mecanismo das partes, não o
+transdutor. O da T17 já provou o transdutor.
+
+**Descobrir o IP da COM9:** o status retido do MQTT não carrega IP. Ele aparece
+no serial do arranque (`ligado IP=...`), e a captura do Step 3 já o apanha — ler
+antes de tentar o FTP.
 
 - [ ] **Step 3: Ler o serial numa única abertura**
 
