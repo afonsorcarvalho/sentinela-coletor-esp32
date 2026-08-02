@@ -204,7 +204,7 @@ void test_roda_quando_passa_do_tecto_e_preserva_o_conteudo(void) {
     eventos_registrar("linha pequena, bem abaixo do teto");
     /* Sem isto o guard do teto (`st.st_size < EVENTOS_TECTO_BYTES`) apagado
      * passa despercebido: o rodar_se_preciso passaria a rodar em TODA chamada
-     * em que o arquivo ja existe, e a asserçao la embaixo, que so olha se
+     * em que o arquivo ja existe, e a assercao la embaixo, que so olha se
      * ALGUMA rotacao aconteceu, "acertaria" por acidente — matando o guard
      * errado. */
     TEST_ASSERT_EQUAL_INT(-1, tamanho(EVENTOS_CAMINHO ".1"));

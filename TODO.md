@@ -224,9 +224,9 @@ projeto mais se apoia**: a ronda de mutacao.
   ronda existe para produzir.
 
   O cabecalho do `test/test_arquivo_cauda/test_cauda.c` ainda promete *"AO
-  CONTRARIO da test_target_arquivo, estes testes sao INDEPENDENTES: o setUp
-  limpa o directorio"* — promessa que so vale enquanto todos passam, que e
-  justamente quando nao e precisa.
+  CONTRARIO da test_target_arquivo, estes testes sao INDEPENDENTES"*, pelo
+  `setUp` que limpa o diretorio — promessa que so vale enquanto todos passam,
+  que e justamente quando nao e precisa.
 
   Saida provavel: fechar os descritores no `tearDown` (guardar os `arquivo_t`
   vivos num estatico do teste), ou conferir o retorno do `remove` no `setUp` e

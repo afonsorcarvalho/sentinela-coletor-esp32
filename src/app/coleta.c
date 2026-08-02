@@ -386,8 +386,20 @@ static void manter_arquivo(const char *data, int tem_data) {
     /* Um modelo preparado do instantaneo, e NAO o `s_arq[0]` como estava: num
      * arranque a frio o s_arq[0] ainda esta a zeros, o nome que o
      * arquivo_dia_tem_selado montaria com ids vazios e ilegal, e a resposta
-     * saia "nao ha nada selado" — em cima do reinicio, que e exactamente o
+     * saia "nao ha nada selado" — em cima do reinicio, que e exatamente o
      * caso do incidente. Mesmo padrao da varredura de orfaos logo acima. */
+    /*
+     * PERGUNTA-SE PELAS LEITURAS (tipo 0) e a resposta governa os DOIS. E uma
+     * escolha, nao um descuido: os dois tipos selam juntos no selar_dia,
+     * portanto so divergem se a selagem de um falhar e a do outro nao, e ai um
+     * reinicio no mesmo dia da uma parte 2 de alarmes com `origem: normal` num
+     * cabecalho v4 — rotulo errado, sem uma linha perdida (o arquivo_abrir
+     * escolhe a parte certa por tipo de qualquer forma, e a cadeia continua a
+     * fechar). Perguntar pelos dois custava um stat a mais por abertura e
+     * obrigava o abrir_dia a carregar duas origens, para acertar um rotulo num
+     * caso de dupla falha. Se algum dia o Hub passar a decidir auditoria por
+     * este campo, e aqui que se muda.
+     */
     arquivo_t modelo;
     preparar(&modelo, 0);
     int ja_selado = arquivo_dia_tem_selado(&modelo, data);
@@ -424,12 +436,35 @@ static void manter_arquivo(const char *data, int tem_data) {
  * rodape da anterior para semear a cadeia. Sem rodape, o arquivo_abrir recusa-se
  * a abrir (nao inventa elo) e o dia parava na mesma.
  *
- * ponytail: o tecto e um cartao cheio, em que cada volta paga uma reabertura
- * (reler o dia todo) para falhar outra vez — e agora paga tambem uma parte nova,
- * ate as ARQUIVO_PARTES_MAX do dia. Se isso vier a incomodar, o que falta e um
- * recuo exponencial aqui — nao mais estado no arquivo.c.
+ * UMA RECUPERACAO POR VOLTA, e nao por linha. O `gravar_leitura` corre por
+ * CANAL, e o `gravar_alarme` corre a seguir na mesma iteracao sem reavaliar o
+ * `s_arquivando` — sem esta trava, um cartao que recusa toda escrita paga uma
+ * selagem + uma parte nova POR LINHA. Com 16 canais o teto de
+ * ARQUIVO_PARTES_MAX queimava em ~7 voltas, e a seguir o arquivo_abrir devolve
+ * -1 e o coletor fica mudo ate a meia-noite: exatamente o incidente que estas
+ * partes existem para fechar. Tambem e o que mantem o eventos_registrar nas
+ * TRANSICOES e nao por leitura (eventos.h) — na tempestade seriam dois fopen
+ * por linha falhada num cartao cujo CS mora atras do expansor I2C.
+ *
+ * A segunda entrada LARGA e sai. Largar (e nao seguir) e o que impede o
+ * `selar_dia` de correr com o dia ja largado: ele limparia o `s_cfg_dia` e a
+ * reposicao la em baixo escreveria "" por cima, abrindo o portao da config a
+ * meio do dia — o defeito critico que o comentario do s_cfg_dia descreve.
+ *
+ * ponytail: o tecto e um cartao cheio, em que cada VOLTA paga uma reabertura
+ * (reler o dia todo) e uma parte nova para falhar outra vez. Se isso vier a
+ * incomodar, o que falta e um recuo exponencial aqui — nao mais estado no
+ * arquivo.c.
  */
+static int s_recuperou_nesta_volta;
+
 static void falha_de_gravacao(void) {
+    if (s_recuperou_nesta_volta) {
+        largar_arquivos();
+        return;
+    }
+    s_recuperou_nesta_volta = 1;
+
     ESP_LOGE(TAG, "gravacao falhou; largando o dia e abrindo parte nova");
     eventos_registrar("falha de gravacao em %s; abrindo parte nova",
                       s_arq[0].data_atual);
@@ -449,8 +484,13 @@ static void falha_de_gravacao(void) {
      * ficam por um caso so: o arquivo_selar devolve -1 no guard do
      * montar_caminhos ANTES de chegar ao seu proprio arquivo_fechar, e o
      * abrir_dia logo a seguir passa pelo preparar(), que faz memset do struct
-     * — o FILE* ficava perdido sem ninguem para o fechar. Duas linhas contra um
-     * descritor vazado por um caminho que hoje nao se alcanca.
+     * — o FILE* ficava perdido sem ninguem para o fechar.
+     *
+     * Ate a revisao desta task havia uma SEGUNDA entrada aqui na mesma volta
+     * (o gravar_alarme a seguir ao gravar_leitura), em que o selar_dia saltava
+     * os dois tipos e estas duas linhas eram a unica coisa a fechar os
+     * descritores. A trava por volta la em cima fechou esse caminho, e elas
+     * voltaram a ser puramente defensivas.
      */
     arquivo_fechar(&s_arq[0]);
     arquivo_fechar(&s_arq[1]);
@@ -459,7 +499,7 @@ static void falha_de_gravacao(void) {
     /*
      * O `selar_dia` limpa o `s_cfg_dia` porque para ele o dia ACABOU — e aqui
      * nao acabou. Sem repor, um `abrir_dia` que tambem falhe deixava o portao da
-     * config aberto a meio do dia, e e esse exactamente o defeito critico que o
+     * config aberto a meio do dia, e e esse exatamente o defeito critico que o
      * comentario do s_cfg_dia descreve: config nova com outro `hub_id` cria um
      * SEGUNDO arquivo para o mesmo dia e o primeiro fica com um nome que a
      * varredura de orfaos nunca mais consegue formar. No caminho feliz o
@@ -467,6 +507,12 @@ static void falha_de_gravacao(void) {
      */
     snprintf(s_cfg_dia, sizeof s_cfg_dia, "%s", dia);
 
+    /* Se o selar_dia acima falhou, o `.parcial` continua aberto e este
+     * abrir_dia RETOMA-O em vez de criar parte nova — e a retomada nao reescreve
+     * cabecalho, portanto esta origem e descartada em silencio e o corte fica
+     * sem causa declarada no header. E o mal menor: o outro caminho seria
+     * recusar-se a gravar, que e o defeito que esta task fecha. O evento no
+     * cartao, esse, fica na mesma. */
     (void)abrir_dia(dia, FORMATO_ORIGEM_FALHA_GRAV);
 }
 
@@ -509,6 +555,9 @@ static void gravar_alarme(const canal_cfg_t *c, const char *ts,
 static void ciclo_de_leitura(void) {
     size_t n = s_cfg.n_canais;
     if (n == 0) return;
+
+    /* A trava do falha_de_gravacao e POR VOLTA: e aqui que ela se arma. */
+    s_recuperou_nesta_volta = 0;
 
     leitura_t leituras[CONFIG_MAX_CANAIS];
     leitor_ler_dispositivo(ENDERECO, s_cfg.canais, n, leituras);

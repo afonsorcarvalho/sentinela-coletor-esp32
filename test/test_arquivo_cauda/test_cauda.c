@@ -387,6 +387,38 @@ void test_parte2_continua_o_seq_e_a_cadeia_da_parte1(void) {
 }
 
 /*
+ * O `arquivo_dia_tem_selado` e o `arquivo_abrir` DE VERDADE, um contra o outro,
+ * com arquivos de verdade.
+ *
+ * Sao as duas metades da decisao da coleta e viviam sem prova conjunta: no
+ * test_coleta_arquivo os dois sao de mentira e concordam por construcao, e aqui
+ * o tem_selado nunca era chamado. Se um dia divergirem — o tem_selado a dizer
+ * "nao ha nada" e o abrir a escolher a parte 2 — a coleta poe `origem: normal`
+ * num cabecalho v4, que e rotulo errado em prova assinada.
+ */
+void test_tem_selado_e_abrir_concordam_sobre_o_mesmo_dia(void) {
+    remove(P_L2); remove(T_L2);
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, DATA));   /* dia limpo */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    TEST_ASSERT_EQUAL_UINT(1, a.parte);
+
+    /* Um `.parcial` aberto nao e um dia selado. */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, DATA));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* Agora sim — e o abrir tem de concordar, escolhendo a parte 2. */
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(1, arquivo_dia_tem_selado(&b, DATA));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_UINT(2, b.parte);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    remove(P_L2); remove(T_L2);
+}
+
+/*
  * A releitura de uma parte 2 tem de dar os MESMOS valores com que ela foi
  * aberta. A cadeia dela semeia no hash_final da parte 1, nao no hash do proprio
  * cabecalho — e a reparacao de cauda passa por aqui tanto na retomada como na
@@ -956,6 +988,7 @@ int main(void) {
     RUN_TEST(test_parcial_vazio_e_recusado);
     RUN_TEST(test_abrir_recria_parcial_sem_cabecalho_completo);
     RUN_TEST(test_parte2_continua_o_seq_e_a_cadeia_da_parte1);
+    RUN_TEST(test_tem_selado_e_abrir_concordam_sobre_o_mesmo_dia);
     RUN_TEST(test_parte2_e_retomada_e_selada_sem_perder_linhas);
     RUN_TEST(test_parte2_sem_rodape_legivel_na_anterior_e_recusada);
     RUN_TEST(test_parte2_com_cabecalho_danificado_e_guardada_nao_apagada);

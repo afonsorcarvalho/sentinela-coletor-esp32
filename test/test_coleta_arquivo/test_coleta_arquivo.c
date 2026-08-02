@@ -200,10 +200,19 @@ const char *relogio_fonte(void) { return "NTP"; }
 int leitor_iniciar(int u, int tx, int rx, int de, int b, char p, int s) {
     (void)u; (void)tx; (void)rx; (void)de; (void)b; (void)p; (void)s; return 0;
 }
+/* O barramento mudo da COM9 e o default; os testes que precisam de um canal a
+ * ALARMAR trocam os dois — sem uma leitura "ok" o detector nunca emite evento e
+ * o `gravar_alarme` nunca corre. */
+static const char *g_status_leitura = "sensor_offline";
+static double g_valor_leitura;
+
 int leitor_ler_dispositivo(uint8_t e, canal_cfg_t *c, size_t n, leitura_t *saida) {
     (void)e; (void)c;
-    for (size_t i = 0; i < n; i++) { saida[i].valor = 0.0; saida[i].status = "sensor_offline"; }
-    return -1;
+    for (size_t i = 0; i < n; i++) {
+        saida[i].valor = g_valor_leitura;
+        saida[i].status = g_status_leitura;
+    }
+    return strcmp(g_status_leitura, "ok") == 0 ? 0 : -1;
 }
 int leitor_sondar(uint8_t e, uint8_t f, uint16_t r, uint16_t q, uint8_t *b, size_t m, int t) {
     (void)e; (void)f; (void)r; (void)q; (void)b; (void)m; (void)t; return 0;
@@ -330,6 +339,9 @@ void setUp(void) {
     g_partes_seladas = 0;
     g_total_selado = 0;
     g_ultima_origem[0] = '\0';
+    g_status_leitura = "sensor_offline";
+    g_valor_leitura = 0.0;
+    s_recuperou_nesta_volta = 0;
 
     /* O estado do modulo em teste. Sao estaticos de ficheiro e sobrevivem entre
      * testes; zera-los aqui e o que torna cada teste independente. */
@@ -454,7 +466,7 @@ void test_dia_sem_parte_selada_nasce_com_origem_normal(void) {
  * A pergunta "ha parte selada?" e feita com um modelo PREPARADO do instantaneo,
  * e nao com o `s_arq[0]` cru. Num arranque a frio o s_arq[0] esta a zeros, e um
  * nome montado com ids vazios e ilegal — a resposta saia "nao ha nada selado"
- * exactamente em cima do reinicio, que e o caso do incidente. O `hub=` no
+ * exatamente em cima do reinicio, que e o caso do incidente. O `hub=` no
  * diario e o que prova que os ids chegaram la.
  */
 void test_pergunta_pelo_dia_selado_leva_a_identidade_do_instantaneo(void) {
@@ -630,6 +642,83 @@ void test_falha_de_gravacao_com_reabertura_falhada_nao_deixa_entrar_config_nova(
     TEST_ASSERT_EQUAL_UINT(7, s_cfg.config_version);
 }
 
+/* Um canal que le "ok" e ACIMA do limite: e o que faz o detector emitir evento
+ * e portanto o que faz o ciclo chamar `gravar_alarme` logo a seguir ao
+ * `gravar_leitura`, na MESMA iteracao — o par que revelou o defeito. Com
+ * `alarme_n` a 1 nao ha histerese e a primeira avaliacao ja transiciona. */
+static void canal_em_alarme(void) {
+    config_com(7, "HUB-A", 1);
+    g_vigente.alarme_n = 1;
+    g_vigente.canais[0].tem_max = 1;
+    g_vigente.canais[0].limite_max = 10.0;
+    g_status_leitura = "ok";
+    g_valor_leitura = 99.0;
+}
+
+/*
+ * A SEGUNDA entrada em `falha_de_gravacao` na mesma iteracao.
+ *
+ * O `ciclo_de_leitura` avalia o `s_arquivando` UMA vez por canal e depois chama
+ * os dois gravadores. Se a leitura falha, a recuperacao corre e o `abrir_dia`
+ * tambem falha, o `preparar()` ja fez memset e a `data_atual` fica vazia — mas o
+ * `gravar_alarme` corre a mesma, falha, e entra em `falha_de_gravacao` outra
+ * vez, agora com o dia ja largado. Ai o `selar_dia` limpava o `s_cfg_dia` e a
+ * reposicao escrevia "" por cima: o portao da config abria a meio do dia, que e
+ * o defeito que o teste ao lado celebra ter fechado.
+ *
+ * O teste ao lado nao apanha isto porque o canal dele nunca alarma: o stub do
+ * leitor devolve `sensor_offline` e o detector nao emite evento nenhum. Passava
+ * por acidente de configuracao.
+ */
+void test_alarme_no_mesmo_ciclo_nao_abre_o_portao_da_config(void) {
+    canal_em_alarme();
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+
+    g_falhar_gravacao = 1;
+    g_ret_abrir = -1;                         /* a parte nova tambem nao abre */
+    ciclo_de_leitura();
+
+    /* Sem o evento de alarme este teste nao prova nada — fixa-o. */
+    TEST_ASSERT_EQUAL_INT(1, s_estado[0].em_alarme);
+    TEST_ASSERT_EQUAL_STRING("2026-07-30", s_cfg_dia);
+
+    /* E a prova de que o portao continua fechado, e nao so que a string ficou
+     * bonita: config nova com outro hub_id nao pode entrar. */
+    g_falhar_gravacao = 0;
+    g_ret_abrir = 0;
+    config_com(8, "HUB-B", 1);
+    g_n_diario = 0;
+    volta("2026-07-30");
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_FALSE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+}
+
+/*
+ * UMA parte nova por volta, e nao uma por linha.
+ *
+ * O `gravar_leitura` corre por CANAL. Sem a trava, um cartao que recusa toda
+ * escrita paga uma selagem + uma parte nova a cada linha: com 16 canais o teto
+ * de 99 partes queima em ~7 voltas e o coletor fica mudo ate a meia-noite —
+ * o incidente outra vez, por outra porta. E sao dois fopen do log por linha
+ * falhada, que e o que o aviso do eventos.h proibe.
+ */
+void test_uma_parte_nova_por_volta_e_nao_uma_por_linha(void) {
+    config_com(7, "HUB-A", 8);
+    volta("2026-07-30");
+    g_n_diario = 0;
+
+    g_falhar_gravacao = 1;
+    ciclo_de_leitura();
+
+    TEST_ASSERT_EQUAL_INT(1, quantos("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_EQUAL_INT(1, quantos("evento: falha de gravacao em 2026-07-30; abrindo parte nova"));
+    /* Depois da segunda falha o dia fica largado, e ai os canais seguintes nem
+     * chegam a tentar gravar — e o `manter_arquivo` da volta seguinte que
+     * reabre. */
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+}
+
 /* --------------------------------------------------------------------------
  * Varredura de orfaos
  * ----------------------------------------------------------------------- */
@@ -719,6 +808,8 @@ int main(void) {
     RUN_TEST(test_sem_hora_nao_abre_nada);
     RUN_TEST(test_falha_de_gravacao_sela_e_abre_parte_nova);
     RUN_TEST(test_falha_de_gravacao_com_reabertura_falhada_nao_deixa_entrar_config_nova);
+    RUN_TEST(test_alarme_no_mesmo_ciclo_nao_abre_o_portao_da_config);
+    RUN_TEST(test_uma_parte_nova_por_volta_e_nao_uma_por_linha);
     RUN_TEST(test_falha_de_gravacao_nao_deixa_entrar_config_nova_no_mesmo_dia);
     RUN_TEST(test_cartao_removido_nao_deixa_entrar_config_nova_no_mesmo_dia);
     RUN_TEST(test_config_nova_entra_na_viragem_do_dia);
