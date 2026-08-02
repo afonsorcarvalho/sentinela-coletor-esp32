@@ -453,15 +453,21 @@ void test_parse_rodape_extrai_total_e_hash(void) {
         "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065", hash);
 }
 
+/* total esperado e 0, entao o sentinela do total NAO pode ser 0: com 0 a
+ * asserção TEST_ASSERT_EQUAL_UINT(0, total) passa mesmo que a funcao nunca
+ * escreva em *total -- confirmado por mutacao (apagar `*total = (unsigned)v`
+ * so foi apanhado depois desta troca). */
 void test_parse_rodape_aceita_total_eventos(void) {
     const char *rodape =
         "# total_eventos: 0\n"
         "# hash_final: 6c9ca5f6fd1190ec9e57e6c8d2cf57e4cfd4665d9f892dd44413968b3c88f739\n"
         "# assinatura: MEQCIFkqOlw+Ox6GuF/QGVweHxj8fs0qo/4aJ96h97y0rNbd\n";
-    unsigned total = 0;
+    unsigned total = 0xDEADBEEF;
     char hash[FORMATO_HASH_HEX];
     TEST_ASSERT_EQUAL_INT(0, formato_parse_rodape(rodape, &total, hash));
     TEST_ASSERT_EQUAL_UINT(0, total);
+    TEST_ASSERT_EQUAL_STRING(
+        "6c9ca5f6fd1190ec9e57e6c8d2cf57e4cfd4665d9f892dd44413968b3c88f739", hash);
 }
 
 void test_parse_rodape_recusa_texto_sem_rodape(void) {
@@ -496,13 +502,9 @@ void test_parse_rodape_recusa_hash_com_caractere_invalido(void) {
     TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
 }
 
-/* strtoul sem nenhum digito (fim == t) e um caso distinto de "digitos seguidos
- * de lixo" (proximo teste) -- sao dois ramos do mesmo `if (fim == t || *fim
- * != '\n')`, e um mutante que apague so um dos dois lados sobrevive se so um
- * dos dois for exercitado. Valor VAZIO (marcador direto seguido de '\n') e o
- * unico jeito de isolar fim == t: com "abc\n" o *fim ('a') ja recusa sozinho
- * pelo outro lado do OR, e o mutante que apaga "fim == t" sobrevive escondido
- * atras dele -- confirmado por mutacao. */
+/* Valor vazio (marcador direto seguido de '\n'): o primeiro byte apos ": " ja
+ * nao e digito, e e o guard `*t < '0' || *t > '9'` que recusa antes mesmo de
+ * chamar strtoul. */
 void test_parse_rodape_recusa_total_nao_numerico(void) {
     const char *rodape =
         "# total_linhas: \n"
@@ -513,8 +515,7 @@ void test_parse_rodape_recusa_total_nao_numerico(void) {
     TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
 }
 
-/* Aqui strtoul consome "104" (fim != t) mas o proximo byte e 'x', nao '\n' --
- * o outro lado do OR acima. */
+/* Aqui strtoul consome "104" mas o proximo byte e 'x', nao '\n'. */
 void test_parse_rodape_recusa_total_com_lixo_apos_digitos(void) {
     const char *rodape =
         "# total_linhas: 104x\n"
@@ -536,9 +537,50 @@ void test_parse_rodape_recusa_sem_hash_final(void) {
     TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
 }
 
+/* strtoul aceita sinal: "-1" chegava como total = 4294967295, e esse numero
+ * virava o seq_inicial da parte seguinte. O rodape so pode trazer digitos
+ * colados ao ": ". */
+void test_parse_rodape_recusa_total_negativo(void) {
+    const char *rodape =
+        "# total_linhas: -1\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0xDEADBEEF;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* strtoul SATURA em ULONG_MAX em vez de transbordar, entao um total
+ * astronomico passava pelo `v > UINT_MAX` disfarcado de 4294967295. */
+void test_parse_rodape_recusa_total_que_transborda(void) {
+    const char *rodape =
+        "# total_linhas: 99999999999999999999\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0xDEADBEEF;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* Uma gravacao interrompida deixa o rodape novo pela metade: total escrito,
+ * hash_final ainda nao. Procurar o hash desde o inicio do texto emparelhava o
+ * total NOVO (104) com o hash do rodape ANTERIOR, e a parte seguinte semeava
+ * a cadeia no elo errado sem nada gritar. Tem de recusar. */
+void test_parse_rodape_recusa_total_sem_hash_depois_dele(void) {
+    const char *truncado =
+        "# total_linhas: 50\n"
+        "# hash_final: 111111111111111111111111111111111111111111111111111111111111111a\n"
+        "# assinatura: SIG1\n"
+        "# total_linhas: 104\n";
+    unsigned total = 0xDEADBEEF;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(truncado, &total, hash));
+}
+
 /* Hash com os 64 caracteres certos mas sem '\n' a seguir (fim do texto logo
- * depois) -- lado `!nl` do `if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX -
- * 1)`, distinto do lado "comprimento errado" (esse tem '\n', so que cedo demais). */
+ * depois) -- o texto acaba exatamente no NUL apos os 64 hex, entao
+ * h[FORMATO_HASH_HEX - 1] e esse NUL, nao um '\n'. Distinto do teste de
+ * "comprimento errado" (esse para no charset antes de chegar aos 64). */
 void test_parse_rodape_recusa_hash_sem_quebra_de_linha(void) {
     const char *rodape =
         "# total_linhas: 104\n"
@@ -622,6 +664,9 @@ int main(void) {
     RUN_TEST(test_parse_rodape_recusa_total_nao_numerico);
     RUN_TEST(test_parse_rodape_recusa_total_com_lixo_apos_digitos);
     RUN_TEST(test_parse_rodape_recusa_sem_hash_final);
+    RUN_TEST(test_parse_rodape_recusa_total_negativo);
+    RUN_TEST(test_parse_rodape_recusa_total_que_transborda);
+    RUN_TEST(test_parse_rodape_recusa_total_sem_hash_depois_dele);
     RUN_TEST(test_parse_rodape_recusa_hash_sem_quebra_de_linha);
     RUN_TEST(test_parse_rodape_usa_o_ultimo_rodape);
     RUN_TEST(test_parse_rodape_recusa_ponteiros_nulos);

@@ -1,3 +1,5 @@
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,10 +38,14 @@ static int origem_valida(const char *origem) {
  * 64 hex MINUSCULO, e o charset importa tanto quanto o comprimento: e ele que
  * barra o '\n'. NAO reduzir isto ao `strlen != 64` do assinador_assinar_hash —
  * la o hash vem do proprio sha256_hex, aqui vem do cartao. */
+static int eh_hex_min(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
 static int hash_valido(const char *h) {
     if (strlen(h) != 64) return 0;
     for (const char *p = h; *p; p++)
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+        if (!eh_hex_min(*p)) return 0;
     return 1;
 }
 
@@ -254,29 +260,44 @@ int formato_parse_rodape(const char *texto, unsigned *total,
     /* O ':' que strchr procura e o proprio ':' do marcador que acabou de dar
      * match -- "# total_linhas: " ja contem esse caractere, entao ele esta
      * sempre presente dentro dos bytes ja confirmados por strstr, nunca depois
-     * do fim de `texto`. +2 pula ": " e pousa no primeiro digito, ou no NUL se
-     * o marcador for a ultima coisa no texto -- e o `fim == t` abaixo apanha
-     * esse caso. */
+     * do fim de `texto`. +2 pula ": " e pousa no primeiro digito esperado. */
     t = strchr(t, ':') + 2;
+    /* strtoul sozinho aceita sinal ("-1" chega como 4294967295, "+7" como 7),
+     * espacos a mais e digitos numa linha SEGUINTE (procura para a frente ate
+     * achar um). Um rodape valido so traz digitos colados ao ": " -- exigir
+     * que o primeiro byte ja seja digito barra os tres de uma vez, e deixa o
+     * "fim == t" de uma versao anterior impossivel (sempre ha pelo menos um
+     * digito quando este guard passa). */
+    if (*t < '0' || *t > '9') return -1;
     char *fim = NULL;
+    errno = 0;
     unsigned long v = strtoul(t, &fim, 10);
-    if (fim == t || *fim != '\n') return -1;
-    /* unsigned long e 32 bits nesta plataforma (LLP64 do alvo Windows do
-     * env:native), entao strtoul satura em ULONG_MAX == 0xFFFFFFFF e nunca
-     * ultrapassa -- este guard e para quando `unsigned` for menor que
-     * `unsigned long` num outro host, e fica sem teste aqui pelo mesmo motivo
-     * do bloco de 192 bytes em formato_montar_cabecalho: nao ha entrada que o
-     * alcance nesta build. */
-    if (v > 0xFFFFFFFFUL) return -1;
+    /* strtoul SATURA em ULONG_MAX em vez de transbordar -- um total
+     * astronomico (ex.: 20 digitos de "9") nao passava de 4294967295, e por
+     * isso o `v > UINT_MAX` sozinho nunca disparava. E o errno == ERANGE que
+     * apanha a saturacao; o `v > UINT_MAX` fica so para uma plataforma onde
+     * `unsigned` for mais estreito que `unsigned long`. */
+    if (*fim != '\n' || errno == ERANGE || v > UINT_MAX) return -1;
 
-    const char *h = ultima_ocorrencia(texto, "# hash_final: ");
+    /* Procurado a partir de `t`, e nao do inicio de `texto`: o hash TEM de vir
+     * depois do total que acabou de ser lido (formato_rodape emite sempre
+     * nessa ordem). Buscar do inicio do texto emparelhava um rodape truncado
+     * a meio -- total NOVO escrito, hash_final ainda nao -- com o hash_final
+     * do rodape ANTERIOR, e devolvia sucesso com um par que nunca existiu
+     * junto: a parte seguinte semeava a cadeia no elo errado, calada. */
+    const char *h = ultima_ocorrencia(t, "# hash_final: ");
     if (!h) return -1;
     h += strlen("# hash_final: ");
-    const char *nl = strchr(h, '\n');
-    if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX - 1) return -1;
-    for (const char *p = h; p < nl; p++) {
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return -1;
-    }
+    /* Sem strchr nem calculo de comprimento por ponteiros: o laco para no
+     * primeiro byte que nao for hex, e o NUL terminador nao e hex -- portanto
+     * so se chega a ler h[64] depois de 64 bytes ja confirmados legiveis.
+     * Uma versao anterior usava `nl - h` com `nl` vindo de strchr, e um `nl`
+     * NULL (hash sem '\n' a seguir) virava subtracao por ponteiro NULL: UB
+     * que nem sempre um sanitizador acusa. */
+    for (size_t i = 0; i < FORMATO_HASH_HEX - 1; i++)
+        if (!eh_hex_min(h[i])) return -1;
+    if (h[FORMATO_HASH_HEX - 1] != '\n') return -1;
+
     memcpy(hash_final, h, FORMATO_HASH_HEX - 1);
     hash_final[FORMATO_HASH_HEX - 1] = '\0';
     *total = (unsigned)v;
