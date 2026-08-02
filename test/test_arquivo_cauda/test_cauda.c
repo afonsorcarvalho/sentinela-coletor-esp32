@@ -452,6 +452,167 @@ void test_parte2_sem_rodape_legivel_na_anterior_e_recusada(void) {
     TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
 }
 
+/*
+ * O cabecalho de parte 2 DANIFICADO: um byte nao-hex no `continua_de_hash`.
+ *
+ * "Nao ha bloco de parte" e "o bloco esta estragado" chegam os dois como -1 do
+ * formato_parse_cabecalho_parte, e tratar os dois igual mandava este arquivo
+ * semear no hash do proprio cabecalho — que nao bate na primeira linha, corta o
+ * corpo todo e devolve 0 como se nada fosse. Medido antes da correccao: duas
+ * linhas assinadas evaporadas (959 -> 611 bytes), `seq` de volta a 1 (a colidir
+ * com a numeracao da parte 1) e NADA guardado de parte. E o defeito que o
+ * semear() nasceu para corrigir, um passo ao lado — e o arquivo_selar passa
+ * pelo mesmo caminho, portanto a parte sairia selada com `total_linhas: 0` e um
+ * hash_final que nada produz.
+ *
+ * O que tem de acontecer e o mesmo do cabecalho ilegivel da parte 1: o que nao
+ * se consegue provar vai de parte, NAO por baixo de um arquivo novo. E a coleta
+ * segue — a parte nasce outra vez, com a cadeia lida do rodape da parte 1.
+ * Guardar a prova e continuar a gravar nao sao alternativas.
+ */
+void test_parte2_com_cabecalho_danificado_e_guardada_nao_apagada(void) {
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+
+    /* Parte 1 selada, e uma parte 2 de verdade com duas linhas assinadas. */
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX];
+    formato_linha_leitura(linha, sizeof linha, a.hash, a.seq,
+                          "2026-07-27T08:00:00-03:00", "SNR-01", "AREA-01",
+                          "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+                          0.965, -0.12, hash);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_UINT(2, b.parte);
+    for (unsigned i = 0; i < 2; i++) {
+        formato_linha_leitura(linha, sizeof linha, b.hash, b.seq,
+                              "2026-07-27T09:00:00-03:00", "SNR-01", "AREA-01",
+                              "temperatura", 20.1, "C", "4-20ma", "ok", 3,
+                              0.965, -0.12, hash);
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&b, linha, hash));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    /* Um byte do hash deixa de ser hex. O arquivo continua com tudo la. */
+    char conteudo[8192];
+    long tam = ler(P_L2, conteudo, sizeof conteudo);
+    TEST_ASSERT_GREATER_THAN_INT(0, tam);
+    char *p = strstr(conteudo, "# continua_de_hash: ");
+    TEST_ASSERT_NOT_NULL(p);
+    p[strlen("# continua_de_hash: ")] = 'z';        /* 'z' nao e hex */
+    escrever(P_L2, conteudo);
+
+    arquivo_t c = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&c, DATA, FORMATO_ORIGEM_NORMAL));
+
+    /* As duas linhas assinadas continuam a existir, postas de parte como manda
+     * a casa (test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado) — e com o
+     * arquivo INTEIRO, byte a byte, nao um resto truncado. */
+    char guardado[8192];
+    TEST_ASSERT_EQUAL_INT(tam, ler(P_L2 ".corrompido", guardado, sizeof guardado));
+    TEST_ASSERT_NOT_NULL(strstr(guardado, "|SNR-01|"));
+
+    /* E a parte 2 renasceu com a cadeia da parte 1, em vez de recomecar em 1 —
+     * que era o outro meio do defeito: `seq` repetido dentro do mesmo dia. */
+    TEST_ASSERT_EQUAL_UINT(2, c.parte);
+    TEST_ASSERT_EQUAL_UINT(2, c.seq);            /* 1 linha na parte 1, + 1 */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&c));
+
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+}
+
+/*
+ * O MESMO cabecalho danificado, mas numa parte 2 com ZERO linhas de corpo — a
+ * que a energia apanhou logo depois de criar o arquivo.
+ *
+ * Passa pelo outro ponto de semeadura do arquivo_reparar_cauda (o de depois do
+ * laco, quando nunca se chegou a uma linha), e sem este teste esse ramo ficava
+ * sem prova: nada e truncado, porque nao ha corpo, mas o `hash` e o `seq` saem
+ * do cabecalho errado. A primeira linha gravada a seguir encadeava fora da
+ * cadeia do dia e reusava um `seq` da parte 1 — calado, e assinado.
+ */
+void test_parte2_vazia_com_cabecalho_danificado_tambem_e_guardada(void) {
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX];
+    formato_linha_leitura(linha, sizeof linha, a.hash, a.seq,
+                          "2026-07-27T08:00:00-03:00", "SNR-01", "AREA-01",
+                          "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+                          0.965, -0.12, hash);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* Parte 2 criada e abandonada antes da primeira linha. */
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    char conteudo[8192];
+    long tam = ler(P_L2, conteudo, sizeof conteudo);
+    TEST_ASSERT_GREATER_THAN_INT(0, tam);
+    char *p = strstr(conteudo, "# continua_de_hash: ");
+    TEST_ASSERT_NOT_NULL(p);
+    p[strlen("# continua_de_hash: ")] = 'z';
+    escrever(P_L2, conteudo);
+
+    arquivo_t c = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&c, DATA, FORMATO_ORIGEM_NORMAL));
+    char guardado[8192];
+    TEST_ASSERT_EQUAL_INT(tam, ler(P_L2 ".corrompido", guardado, sizeof guardado));
+    TEST_ASSERT_EQUAL_UINT(2, c.seq);            /* continua a parte 1, nao 1 */
+    TEST_ASSERT_EQUAL_STRING(hash, c.hash);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&c));
+
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+}
+
+/*
+ * O caminho "posto de parte -> recriar" numa parte 2+.
+ *
+ * O `.parcial` da parte 2 existe mas nao tem cabecalho, entao e guardado e a
+ * parte nasce de novo — e e AI que ela precisa do rodape da parte 1. Enquanto o
+ * "vai criar?" foi adivinhado por `!ha_parcial`, este caso caia no criar() com
+ * a semente vazia, falhava, e o dia inteiro parava nesse ciclo (o abrir_dia
+ * larga leituras E alarmes) com um log a queixar-se do cabecalho — que nao era
+ * o que faltava.
+ */
+void test_parte2_posta_de_parte_renasce_com_a_cadeia_da_parte1(void) {
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX];
+    for (unsigned i = 0; i < 3; i++) {
+        formato_linha_leitura(linha, sizeof linha, a.hash, a.seq,
+                              "2026-07-27T08:00:00-03:00", "SNR-01", "AREA-01",
+                              "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+                              0.965, -0.12, hash);
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* A `.p2.parcial` que a energia apanhou a meio da criacao: sem hdr_sig. */
+    escrever(P_L2, "# schema_version: 4\n# tipo_arquivo: le");
+
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_UINT(2, b.parte);
+    TEST_ASSERT_EQUAL_UINT(4, b.seq);            /* continua as 3 da parte 1 */
+    TEST_ASSERT_EQUAL_STRING(hash, b.hash);      /* e no hash_final dela */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    /* O que estava la ficou de parte, nao por baixo do arquivo novo. */
+    char guardado[4096];
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(P_L2 ".corrompido", guardado, sizeof guardado));
+
+    remove(P_L2); remove(T_L2); remove(P_L2 ".corrompido");
+}
+
 /* -------------------------------------- recusas do arquivo_abrir --------- */
 
 /*
@@ -797,6 +958,9 @@ int main(void) {
     RUN_TEST(test_parte2_continua_o_seq_e_a_cadeia_da_parte1);
     RUN_TEST(test_parte2_e_retomada_e_selada_sem_perder_linhas);
     RUN_TEST(test_parte2_sem_rodape_legivel_na_anterior_e_recusada);
+    RUN_TEST(test_parte2_com_cabecalho_danificado_e_guardada_nao_apagada);
+    RUN_TEST(test_parte2_vazia_com_cabecalho_danificado_tambem_e_guardada);
+    RUN_TEST(test_parte2_posta_de_parte_renasce_com_a_cadeia_da_parte1);
     RUN_TEST(test_abrir_recusa_origem_nula_ao_retomar);
     RUN_TEST(test_parcial_ilegivel_nao_e_recriado_por_cima);
     RUN_TEST(test_parcial_sem_cabecalho_que_nao_se_consegue_guardar_nao_e_recriado);

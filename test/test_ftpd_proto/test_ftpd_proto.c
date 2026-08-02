@@ -475,7 +475,7 @@ void test_resolver_aceita_o_nome_mais_longo_que_o_coletor_gera(void) {
     TEST_ASSERT_EQUAL_INT(0, resolver("/", nome, p, FTP_CAMINHO_MAX));
     TEST_ASSERT_EQUAL_STRING(esperado, p);
 
-    /* E o `.corrompido` do arquivo.c:350, que e o que mais se quer poder
+    /* E o `.corrompido` do arquivo.c:367, que e o que mais se quer poder
      * puxar daqui — e o mais longo de todos. */
     char aparte[NOME_FOLGA];
     snprintf(aparte, sizeof aparte, "%s.corrompido", nome);

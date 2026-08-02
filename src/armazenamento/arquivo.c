@@ -176,18 +176,31 @@ static unsigned proxima_parte(const arquivo_t *a, const char *data,
  * cabecalho, nao batia na PRIMEIRA linha, e truncava a parte inteira — e nao
  * so na retomada: o arquivo_selar tambem passa por aqui, portanto cada parte
  * 2+ seria selada com zero linhas e um hash_final que nada produz.
+ *
+ * Devolve -1 quando nao ha semente de que se possa ter certeza. Quem chama
+ * trata isso como ARQUIVO_ERRO_SEM_CABECALHO, ou seja poe o arquivo de parte em
+ * vez de lhe passar por cima — e o mesmo caminho do cabecalho ilegivel.
  */
-static void semear(const char *cabecalho, char h[FORMATO_HASH_HEX],
-                   unsigned *primeiro_seq) {
+static int semear(const char *cabecalho, char h[FORMATO_HASH_HEX],
+                  unsigned *primeiro_seq) {
     unsigned seq_inicial = 0;
     char continua[FORMATO_HASH_HEX];
     if (formato_parse_cabecalho_parte(cabecalho, &seq_inicial, continua) == 0) {
         memcpy(h, continua, FORMATO_HASH_HEX);
         *primeiro_seq = seq_inicial;
-        return;
+        return 0;
     }
+    /* Um cabecalho que DECLARA continuar de alguem, mas cujo par nao se le, nao
+     * pode cair no ramo do v3: semear no proprio cabecalho nao bate na primeira
+     * linha e trunca a parte inteira — apaga a prova em vez de a guardar. E a
+     * diferenca entre "nao ha bloco" e "o bloco esta estragado", que o -1 do
+     * formato_parse_cabecalho_parte sozinho nao distingue. O "N/A" da parte 1
+     * anomala nao declara nada e segue pelo ramo de sempre. */
+    const char *c = strstr(cabecalho, "\n# continua_de_hash: ");
+    if (c && strncmp(c + strlen("\n# continua_de_hash: "), "N/A\n", 4) != 0) return -1;
     formato_hash_seed(cabecalho, h);
     *primeiro_seq = 1;
+    return 0;
 }
 
 /* fflush leva ao VFS, fsync leva ao cartao — os dois, como em sd.c. */
@@ -255,7 +268,7 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
             /* `seq` ainda esta em 1 aqui: nenhuma linha de corpo foi contada
              * antes desta, portanto po-lo no valor inicial nao perde contagem
              * nenhuma. */
-            semear(cab, h, &seq);
+            if (semear(cab, h, &seq) != 0) { fclose(f); return ARQUIVO_ERRO_SEM_CABECALHO; }
             semeado = 1;
         }
 
@@ -326,7 +339,7 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
     /* Ficheiro so com cabecalho: o laco acabou sem chegar a nenhuma linha. */
     if (!semeado) {
         cab[ncab] = '\0';
-        semear(cab, h, &seq);
+        if (semear(cab, h, &seq) != 0) { fclose(f); return ARQUIVO_ERRO_SEM_CABECALHO; }
     }
 
     fclose(f);
@@ -461,40 +474,6 @@ int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem)
         return -1;
     }
 
-    /*
-     * De onde a parte continua. Na parte 1 nao ha nada antes: `seq` comeca em 1
-     * e a cadeia semeia no proprio cabecalho, como sempre. Da 2 em diante a
-     * cadeia semeia no `hash_final` da parte anterior — e assim o DIA e uma
-     * cadeia so, mesmo partido em varios arquivos, e uma parte que suma passa a
-     * ser detectavel em vez de invisivel.
-     *
-     * SO quando se vai CRIAR. Se ja ha `.parcial`, esta parte ja tem cabecalho
-     * gravado e e dele que a retomada tira a semente e o primeiro seq — ler o
-     * rodape da anterior seria uma leitura a mais a cada reabertura e, pior,
-     * uma forma de a coleta parar por causa de um arquivo que ela nem ia
-     * escrever.
-     */
-    unsigned seq_inicial = 1;
-    char continua[FORMATO_HASH_HEX];
-    continua[0] = '\0';
-    if (parte > 1 && !ha_parcial) {
-        /* Este montar_caminhos NAO falha: a parte anterior ja passou por ele
-         * dentro do proxima_parte (o laco parou DEPOIS dela), com os mesmos
-         * ids, a mesma data e um sufixo mais curto. Verifica-se na mesma para
-         * que reordenar o codigo nao vire silencio — e por isso que nenhum
-         * teste o mata: nao ha entrada que o alcance. */
-        char ant_parcial[CAMINHO_MAX], ant_txt[CAMINHO_MAX];
-        if (montar_caminhos(a, data_referencia, parte - 1, ant_parcial, ant_txt) != 0) return -1;
-        unsigned total_ant = 0;
-        if (ler_rodape_do_txt(ant_txt, &total_ant, continua) != 0) {
-            /* Sem o rodape da anterior nao se sabe onde a cadeia continua, e
-             * inventar um elo era escrever prova falsa. */
-            ESP_LOGE(TAG, "parte %u sem rodape legivel em %s", parte - 1, ant_txt);
-            return -1;
-        }
-        seq_inicial = total_ant + 1;
-    }
-
     arquivo_fechar(a);
     a->parte = parte;
 
@@ -518,14 +497,50 @@ int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem)
     if (r == 0) {
         /* Retomada: o `seq` e o `hash` vem do arquivo_reparar_cauda, que os
          * tirou do cabecalho DESTA parte (ver semear()) — e nao do rodape da
-         * anterior, que nem se chegou a ler. Sao a mesma coisa quando esta tudo
+         * anterior, que nem se chega a ler. Sao a mesma coisa quando esta tudo
          * bem, e quando nao esta e o cabecalho gravado que manda: e ele que o
          * hdr_sig assina e que o servidor le. */
         a->f = fopen(parcial, "ab");
         if (!a->f) return -1;
-    } else if (criar(a, parcial, data_referencia, seq_inicial,
-                     parte > 1 ? continua : NULL, origem) != 0) {
-        return -1;
+    } else {
+        /*
+         * De onde a parte nova continua. Na parte 1 nao ha nada antes: `seq`
+         * comeca em 1 e a cadeia semeia no proprio cabecalho, como sempre. Da 2
+         * em diante semeia no `hash_final` da parte anterior — e assim o DIA e
+         * uma cadeia so, mesmo partido em varios arquivos, e uma parte que suma
+         * passa a ser detectavel em vez de invisivel.
+         *
+         * AQUI, e nao la em cima com um `!ha_parcial` a fazer de adivinho: so
+         * neste ramo se SABE que vai nascer parte nova. O proxy errava
+         * justamente no caso que interessa — o `.parcial` que existe, nao se le
+         * e acaba de ser posto de parte — e ai o criar() recebia um
+         * `continua_de_hash` vazio e falhava a queixar-se do cabecalho, que nao
+         * era o que faltava.
+         */
+        unsigned seq_inicial = 1;
+        char continua[FORMATO_HASH_HEX];
+        continua[0] = '\0';
+        if (parte > 1) {
+            /* Este montar_caminhos NAO falha: a parte anterior ja passou por
+             * ele dentro do proxima_parte (o laco parou DEPOIS dela), com os
+             * mesmos ids, a mesma data e um sufixo mais curto. Verifica-se na
+             * mesma para que reordenar o codigo nao vire silencio — e por isso
+             * que nenhum teste o mata: nao ha entrada que o alcance. */
+            char ant_parcial[CAMINHO_MAX], ant_txt[CAMINHO_MAX];
+            if (montar_caminhos(a, data_referencia, parte - 1, ant_parcial, ant_txt) != 0) return -1;
+            unsigned total_ant = 0;
+            if (ler_rodape_do_txt(ant_txt, &total_ant, continua) != 0) {
+                /* Sem o rodape da anterior nao se sabe onde a cadeia continua,
+                 * e inventar um elo era escrever prova falsa. */
+                ESP_LOGE(TAG, "parte %u sem rodape legivel em %s", parte - 1, ant_txt);
+                return -1;
+            }
+            seq_inicial = total_ant + 1;
+        }
+        if (criar(a, parcial, data_referencia, seq_inicial,
+                  parte > 1 ? continua : NULL, origem) != 0) {
+            return -1;
+        }
     }
 
     memcpy(a->data_atual, data_referencia, 11);
@@ -703,9 +718,17 @@ int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje) {
              * "nao ha nada" e a p2 ficava presa no cartao para sempre, que e o
              * mesmo buraco que esta varredura existe para tapar.
              *
-             * Para na primeira parte que nao tem nem `.parcial` nem `.txt`: e
-             * o fim do dia, e varrer as 99 a seco custava 198 stats por dia
-             * orfao num cartao FAT.
+             * Para na primeira parte que nao tem nem `.parcial` nem `.txt`, e
+             * isso NAO perde nada: um buraco (parte 1 selada, 2 ausente, 3
+             * aberta) e inalcancavel por construcao. O proxima_parte devolve
+             * sempre a primeira SEM `.txt`, portanto so se cria na ponta; um
+             * `.parcial` posto de parte ou um rename falhado deixam o numero
+             * livre para ser reusado, nao saltado; e o FTP e read-only, logo
+             * ninguem apaga do meio. Se um dia houver escrita de fora, esta
+             * parada passa a ser um limite e nao um atalho.
+             *
+             * Parar tambem custa menos: varrer as 99 a seco dava 198 stats por
+             * dia orfao num cartao FAT.
              */
             for (unsigned p = 1; p <= ARQUIVO_PARTES_MAX; p++) {
                 arquivo_t a = *modelo;

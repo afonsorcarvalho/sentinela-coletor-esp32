@@ -148,9 +148,9 @@ int arquivo_fechar(arquivo_t *a);
  * aberta, e olhar so para a 1 deixava-a presa no cartao para sempre.
  *
  * `modelo` so e lido para os ids e o `tz_offset`/`firmware`; o `tipo`, a
- * `parte`, a `data_atual` e o descritor sao postos por dentro. Devolve quantos selou, ou
- * -1 se nao conseguiu sequer ler a directoria. Um `.parcial` que nao consiga
- * selar (sem cabecalho, por exemplo) e saltado com log — nao apaga nada.
+ * `parte`, a `data_atual` e o descritor sao postos por dentro. Devolve quantos
+ * selou, ou -1 se nao conseguiu sequer ler o diretorio. Um `.parcial` que nao
+ * consiga selar (sem cabecalho, por exemplo) e saltado com log — nao apaga nada.
  */
 int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje);
 

@@ -311,9 +311,16 @@ int formato_parse_cabecalho_parte(const char *cabecalho, unsigned *seq_inicial,
     /* Os rotulos levam o '\n' DA FRENTE de proposito: e o que os prende ao
      * inicio de uma linha. Sem ele bastava um valor de config com um '\n' pelo
      * meio (o formato so valida os quatro ids; firmware, tz e o fingerprint
-     * entram crus) para forjar um "# continua_de_hash:" mais cedo no texto. E
-     * a ULTIMA ocorrencia pela mesma razao: o bloco de parte vem depois de
-     * todos esses campos, portanto o forjado ficaria sempre antes do real. */
+     * entram crus) para forjar um "# continua_de_hash:" mais cedo no texto.
+     *
+     * A ULTIMA ocorrencia porque o bloco de parte vem depois de todos esses
+     * campos: QUANDO HA BLOCO REAL, o forjado fica sempre antes dele. Num v3
+     * nao ha bloco, portanto a ultima e a unica e e a forjada — e por isso que
+     * quem chama nao pode tratar o 0 daqui como "isto e um v3": o semear() do
+     * arquivo.c recusa um cabecalho que declare continuar de alguem sem o par
+     * se ler, em vez de cair no ramo do v3. Hoje o forjado nem cabe (o
+     * config_agente.c recusa '\n' nos campos e o CABECALHO_MAX apara), mas a
+     * garantia esta la e nao aqui. */
     const char *c = ultima_ocorrencia(cabecalho, "\n# continua_de_hash: ");
     if (!c) return -1;
     c += strlen("\n# continua_de_hash: ");
