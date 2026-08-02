@@ -30,6 +30,10 @@ static int origem_valida(const char *origem) {
     return 0;
 }
 
+static int eh_hex_min(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
 /* `continua_de_hash` e o unico campo desta funcao que NAO vem da config (que
  * o config_agente.c ja limpa) — vem do hash_final da parte anterior, lido do
  * cartao. Por isso e validado aqui e nao la: um '\n' nele emite um
@@ -38,10 +42,6 @@ static int origem_valida(const char *origem) {
  * 64 hex MINUSCULO, e o charset importa tanto quanto o comprimento: e ele que
  * barra o '\n'. NAO reduzir isto ao `strlen != 64` do assinador_assinar_hash —
  * la o hash vem do proprio sha256_hex, aqui vem do cartao. */
-static int eh_hex_min(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-}
-
 static int hash_valido(const char *h) {
     if (strlen(h) != 64) return 0;
     for (const char *p = h; *p; p++)

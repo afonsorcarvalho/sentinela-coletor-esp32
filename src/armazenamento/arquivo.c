@@ -24,8 +24,17 @@
 static const char *TAG = "arquivo";
 
 /* "/sdcard/" + data(10) + '_' + hub(47) + '-' + coletor(47) + "_leituras" +
- * ".parcial" + NUL = 132. */
+ * ".p99" (o maior sufixo de parte, ver ARQUIVO_PARTES_MAX) + ".parcial" +
+ * NUL = 136. Os ids nao passam disto porque vem de campos char[48] do
+ * arquivo_t — o pior caso e sempre este, nunca maior. Ainda folgado dentro
+ * dos 160. */
 #define CAMINHO_MAX 160
+
+/* Tecto de partes por dia. Cada parte nasce de uma anomalia — dia selado ou
+ * falha de gravacao — portanto 99 num dia so ja e sinal de que ha outra coisa
+ * partida. O tecto existe para que uma anomalia em ciclo nao encha a
+ * directoria do cartao com milhares de arquivos de uma linha. */
+#define ARQUIVO_PARTES_MAX 99
 
 /* O cabecalho canonico maior possivel: rotulos fixos (~200) + 4 ids de 47 +
  * fingerprint de 95 + colunas de 155 + data/tz/firmware + o bloco da parte
@@ -75,16 +84,35 @@ static int segmento_valido(const char *s) {
     return strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
 }
 
-static int montar_caminhos(const arquivo_t *a, const char *data,
+static int montar_caminhos(const arquivo_t *a, const char *data, unsigned parte,
                            char parcial[CAMINHO_MAX], char txt[CAMINHO_MAX]) {
     if (strlen(data) != 10) return -1;
+    if (parte == 0 || parte > ARQUIVO_PARTES_MAX) return -1;
     if (!segmento_valido(data) || !segmento_valido(a->hub_id) ||
         !segmento_valido(a->coletor_id)) return -1;
-    int n = snprintf(parcial, CAMINHO_MAX, "%s/%s_%s-%s_%s.parcial",
-                     SD_PONTO_MONTAGEM, data, a->hub_id, a->coletor_id, tipo_str(a));
+
+    /* A parte 1 nao leva sufixo NENHUM: o dia comum tem de continuar a produzir
+     * o mesmo nome de sempre, senao o Hub e o FTP passam a ver um arquivo novo
+     * onde nada de novo aconteceu.
+     *
+     * sufixo[8]: ".p" + o maior `parte` (99, o tecto de ARQUIVO_PARTES_MAX, 2
+     * digitos) + NUL = 5 bytes. O guard de truncamento abaixo fica por isso
+     * INATINGIVEL por construcao — `parte` ja chegou aqui limitado a 99 pelo
+     * guard de cima — mas mede-se na mesma em vez de confiar de olho. */
+    char sufixo[8];
+    if (parte == 1) {
+        sufixo[0] = '\0';
+    } else if (snprintf(sufixo, sizeof sufixo, ".p%u", parte) >= (int)sizeof sufixo) {
+        return -1;
+    }
+
+    int n = snprintf(parcial, CAMINHO_MAX, "%s/%s_%s-%s_%s%s.parcial",
+                     SD_PONTO_MONTAGEM, data, a->hub_id, a->coletor_id,
+                     tipo_str(a), sufixo);
     if (n < 0 || n >= CAMINHO_MAX) return -1;
-    n = snprintf(txt, CAMINHO_MAX, "%s/%s_%s-%s_%s.txt",
-                 SD_PONTO_MONTAGEM, data, a->hub_id, a->coletor_id, tipo_str(a));
+    n = snprintf(txt, CAMINHO_MAX, "%s/%s_%s-%s_%s%s.txt",
+                 SD_PONTO_MONTAGEM, data, a->hub_id, a->coletor_id,
+                 tipo_str(a), sufixo);
     return (n < 0 || n >= CAMINHO_MAX) ? -1 : 0;
 }
 
@@ -306,8 +334,10 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia)
 int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
     if (!a || !data_referencia) return -1;
 
+    /* 1 fixo por agora: a Task 4 troca por o numero real da parte que a
+     * viragem do dia decidiu abrir. */
     char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-    if (montar_caminhos(a, data_referencia, parcial, txt) != 0) return -1;
+    if (montar_caminhos(a, data_referencia, 1, parcial, txt) != 0) return -1;
 
     int ha_txt = existe(txt);
     if (ha_txt < 0) { ESP_LOGE(TAG, "nao consegui ler a directoria de %s", txt); return -1; }
@@ -389,8 +419,10 @@ int arquivo_fechar(arquivo_t *a) {
 int arquivo_selar(arquivo_t *a) {
     if (!a || a->data_atual[0] == '\0') return -1;
 
+    /* 1 fixo por agora: Task 4 troca por a->parte. Selar a parte 1 quando a
+     * aberta e outra renomearia o arquivo errado. */
     char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-    if (montar_caminhos(a, a->data_atual, parcial, txt) != 0) return -1;
+    if (montar_caminhos(a, a->data_atual, 1, parcial, txt) != 0) return -1;
 
     arquivo_fechar(a);
 
@@ -517,8 +549,11 @@ int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje) {
             arquivo_t a = *modelo;
             a.f = NULL;                    /* nunca herdar o descritor do modelo */
             a.tipo = tipo;
+            /* 1 fixo por agora: esta varredura ainda nao sabe procurar partes
+             * 2+ de um dia orfao. Fica para quando a Task 4 der ao coletor a
+             * capacidade de as abrir de verdade. */
             char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-            if (montar_caminhos(&a, dias[i], parcial, txt) != 0) continue;
+            if (montar_caminhos(&a, dias[i], 1, parcial, txt) != 0) continue;
             if (existe(parcial) != 1) continue;   /* de outro coletor, ou nao ha */
             memcpy(a.data_atual, dias[i], 11);
             if (arquivo_selar(&a) == 0) {
