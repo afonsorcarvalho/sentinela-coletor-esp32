@@ -192,7 +192,18 @@ Entretanto a coleta continuou perfeita para todos os outros lados: MQTT a
 publicar `ok` de 5 em 5 s com valor real do N4 (71,9 C / 5,14 Pa), estado
 `online`, RSSI -52. Um Hub a olhar so para o MQTT via um coletor saudavel.
 **Sao ~14 000 leituras que existiram e nao ficaram em lado nenhum** — o MQTT de
-telemetria nao e retido.
+telemetria nao e retido. (O numero final foi **~15 000**: a placa so voltou a
+gravar na virada da meia-noite, 20 h 40 min depois.)
+
+- [x] **A causa esta corrigida e fundida em `f27ff2a` (2026-08-02).** Um dia
+  selado, ou largado por falha de gravacao, passa a abrir uma **parte nova
+  encadeada** do mesmo dia em vez de calar o coletor. O `s_dia_recusado` deixou
+  de existir. Provado na COL-ESP32-02: arranca com o dia ja selado e continua a
+  gravar em `seq=3329` — `docs/provas/2026-08-02-partes-encadeadas/`.
+  Desenho em `docs/superpowers/specs/2026-08-01-toda-medida-tem-destino-design.md`,
+  plano em `docs/superpowers/plans/2026-08-01-partes-encadeadas-do-dia.md`.
+  **O que continua em aberto e a OBSERVABILIDADE**, abaixo: a placa deixou de
+  emudecer, mas ainda nao sabe dizer que emudeceu.
 
 - [ ] **Levar "nao estou a gravar" ate fora da placa.** Um campo no
   `sentinela/status/coletor/<id>` (que ja e retido) do genero
@@ -985,6 +996,40 @@ so a task de ligacao a coleta pode fechar:
 - [ ] Decidir tratamento do "parcial órfão" (design §10) — não bloqueia firmware
 
 ## Feito
+
+- 2026-08-02 — **Partes encadeadas do dia: o coletor deixou de desistir**
+  (ramo `feat/partes-encadeadas-do-dia`, fundido em `f27ff2a`).
+
+  O defeito custou **~15 000 leituras** em 2026-08-01: dia selado as 03:28,
+  reinicio 34 s depois, `s_dia_recusado` carimbado, e a placa parou de olhar
+  para o cartao ate a meia-noite. Media, mostrava na tela e publicava no MQTT.
+  Guardava nada. **A recusa em reabrir um dia selado esta certa** — o defeito
+  era "nao tenho onde gravar" ser uma conclusao aceitavel para o codigo.
+
+  O que passou a existir: um dia selado ou largado por falha de gravacao abre
+  uma **parte nova encadeada** do mesmo dia. O dia comum continua a produzir o
+  arquivo `schema_version: 3` identico ao de sempre, byte a byte; so uma parte
+  nascida de anomalia sobe para o 4 e **declara no cabecalho assinado por que
+  existe**. A `seq` corre continua pelo dia e a cadeia semeia no `hash_final` da
+  parte anterior, portanto uma parte que suma passa a ser detectavel.
+  Mais o `armazenamento/eventos.{c,h}` — log tecnico no cartao, que nao e prova.
+
+  **Provado em hardware**, `COL-ESP32-02`: arranca com o dia ja selado e
+  continua a gravar em `seq=3329`, sem o `"nada mais se grava nele"` em lado
+  nenhum do log. `docs/provas/2026-08-02-partes-encadeadas/`.
+
+  **354 testes** de host, build do alvo SUCCESS. **As seis tasks foram
+  reprovadas na primeira revisao, todas**, e em todas o defeito estava no codigo
+  que o PLANO fornecia — nao no trabalho de quem executou. Os dois piores, os
+  dois achados por mutacao e nunca pelos testes que vinham com o codigo:
+  o `arquivo_abrir` devolvia sucesso **depois de apagar duas linhas assinadas do
+  cartao**, e uma segunda falha de gravacao na mesma iteracao reabria o portao
+  da config a meio do dia, criando um segundo arquivo para o mesmo dia e
+  deixando o primeiro orfao sob um nome que a varredura nunca mais forma.
+
+  Fica em aberto, e esta acima em `## Pendente`: a placa deixou de emudecer mas
+  ainda **nao sabe dizer que emudeceu** (`"gravando": false`), e o teto de 99
+  partes reintroduz o mesmo silencio num reinicio em ciclo.
 
 - 2026-07-30 — **O coletor produz prova** (ramo `feat/coletor-produz-prova`).
   A ligacao entre `coleta.c`, `config_agente`, `arquivo` e `assinador`. Antes
