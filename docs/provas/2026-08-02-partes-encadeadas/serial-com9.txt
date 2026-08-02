@@ -1,0 +1,31 @@
+Captura do serial da COL-ESP32-02 (COM9), 2026-08-02.
+Firmware do ramo feat/partes-encadeadas-do-dia.
+
+=== FASE 1 — firmware de bancada (-DCOLETA_SELAGEM_FORCADA_S=90) ===
+Sela o dia de proposito, e volta a selar em ciclo. Cada selagem poe a
+placa no estado do incidente: dia selado, coleta a querer gravar.
+
+I (154206) coleta: arquivo de 2026-08-02 aberto (config v10, 2 canais, COL-ESP32-02): leituras retoma em seq=3329, alarmes em seq=1
+E (154219) coleta: COLETA_SELAGEM_FORCADA_S=90 LIGADO - firmware de bancada
+E (154220) coleta: selagem FORCADA do dia 2026-08-02 (partes 13/13)
+I (154484) arquivo: selado /sdcard/2026-08-02_HUB-0001A2F5-COL-ESP32-02_leituras.p13.txt com 3328 linha(s)
+I (154752) arquivo: selado /sdcard/2026-08-02_HUB-0001A2F5-COL-ESP32-02_alarmes.p13.txt com 0 linha(s)
+# tipo_arquivo: leituras
+# parte: 14
+# origem: reabertura_pos_selagem
+# tipo_arquivo: alarmes
+# parte: 14
+# origem: reabertura_pos_selagem
+I (156737) coleta: arquivo de 2026-08-02 aberto (config v10, 2 canais, COL-ESP32-02): leituras retoma em seq=3329, alarmes em seq=1
+
+=== FASE 2 — firmware de producao, arranque com o dia ja selado ===
+E o cenario exato do incidente de 2026-08-01: a placa reinicia e encontra
+o dia da data corrente ja selado no cartao.
+
+I (7110)  coleta: arquivo de 2026-08-02 aberto (config v10, 2 canais, COL-ESP32-02): leituras retoma em seq=3329, alarmes em seq=1
+I (9912)  coleta: batimento: config v10, pilha livre 2260 B, heap int 80943 (min 77791), DMA 73183 (min 70031)
+I (33140) coleta: batimento: config v10, pilha livre 2260 B, heap int 80675 (min 77447), DMA 72915 (min 69687)
+I (66070) coleta: batimento: config v10, pilha livre 2260 B, heap int 80675 (min 77447), DMA 72915 (min 69687)
+
+Sem "o dia ja esta selado; nada mais se grava nele".
+Sem s_dia_recusado. A placa abriu a parte seguinte e continuou a gravar.
