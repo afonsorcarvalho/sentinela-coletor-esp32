@@ -257,12 +257,41 @@ interna.
   COM3 esta mudo pela armadilha do CDC e reiniciar a placa matava as 37 h de
   soak. Com a heap no MQTT, a resposta era imediata e sem cabo.
 
-**Ressalva honesta:** nao esta provado que o defeito e do coletor. As
-transferencias que falharam foram todas iniciadas por mim em rajada, e o
-`.parcial` de 6,2 MB e maior do que qualquer coisa que a T12 experimentou (a
-prova dela foi com 1,6 MB). Pode ser vazamento por aborto, pode ser so o
-tamanho, pode ser as duas coisas. **O que esta provado e o sintoma**, e que ele
-nao tocou na coleta.
+**CORRECCAO, 30 min depois: a leitura acima provavelmente esta ERRADA.**
+
+Ao investigar a fundo, a rede caiu por completo — e nao so a do coletor. Uma
+varredura de todo o `192.168.0.0/24` nao encontrou **nenhum** servidor FTP,
+**nenhum** broker MQTT e **nenhum** SSH, enquanto nove outros hosts continuavam a
+responder a ICMP e o gateway respondia em 1 ms. **O Pi (`.211`) desapareceu
+junto com o coletor (`.197`)** — SSH e MQTT, os dois. Dois aparelhos ao mesmo
+tempo nao e defeito de firmware de um deles.
+
+E o RSSI vinha a piorar: **-52 dBm** em 2026-08-01, **-67** ao meio da tarde
+de 02, e a queda do MQTT logo a seguir.
+
+Com isso, a ordem em que as coisas falharam deixa de apontar para heap e passa a
+descrever um **link de radio a degradar-se**, que e exactamente a ordem esperada:
+
+| o que falha primeiro | porque |
+|---|---|
+| `RETR` de 6,2 MB | precisa de debito sustentado por minutos |
+| `RETR` de 30 KB e 935 B | ja falha quando a perda sobe |
+| `LIST` (6,5 s, lento) | poucos pacotes, sobrevive com retransmissao |
+| ligacao de controlo | dois pacotes, e a ultima a cair |
+| tudo, incluindo o Pi | o segmento foi-se |
+
+- [ ] **Refazer a medicao com a rede sa antes de acusar o FTP de o que quer que
+  seja.** O procedimento: confirmar o Pi acessivel por SSH, confirmar RSSI
+  melhor que -60, e so entao tentar o `RETR` grande. Se falhar com o link bom,
+  ai sim ha defeito no servidor.
+- [ ] O que **continua** a valer independentemente disto: a T12 nunca testou
+  **o cliente a desistir a meio de um `RETR`** (testou o cartao a sair), e a
+  heap so existe no serial. As duas coisas continuam abertas.
+
+**Licao de metodo, e a mais cara do dia:** escrevi a entrada acima a acusar o
+servidor FTP com o coletor ainda em pe, sem ter verificado se o OUTRO aparelho da
+bancada estava acessivel. Um unico `ssh hub` no inicio teria mudado o
+diagnostico inteiro. Ver [[confirmar-a-rede-antes-de-culpar-o-firmware]].
 
 ### Apanhado na revisao da Task 4 — partes encadeadas (2026-08-02)
 
