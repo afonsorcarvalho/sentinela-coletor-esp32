@@ -445,6 +445,14 @@ fica em aberto:
   frases deixaram de ser verdade. §5 tambem ganha o `arquivo_selar_orfaos` e a
   regra do instantaneo. **Perguntar ao user antes de mexer** (CLAUDE.md do
   projecto).
+  **Acrescentou-se mais, com as partes encadeadas do dia (Task 4, 2026-08-01):**
+  um dia selado deixou de ser um beco — o `arquivo_abrir` abre a parte seguinte,
+  o nome ganha `.pN` da parte 2 em diante, o cabecalho dessa parte sobe a
+  `schema_version: 4` com `parte`/`seq_inicial`/`continua_de_hash`/`origem`, e a
+  cadeia do DIA passa a atravessar varios arquivos (a parte N semeia no
+  `hash_final` da N-1, nao no proprio cabecalho). O `total_linhas` do rodape
+  passou a ser CUMULATIVO do dia, nao da parte. Sao mudancas de contrato de
+  arquivo assinado, portanto §4/§5 e o que o doc diga sobre o nome do arquivo.
 
 ### Deixado em aberto pela T11 — agente de configuracao (2026-07-30)
 

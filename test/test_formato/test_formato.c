@@ -627,6 +627,185 @@ void test_parse_rodape_recusa_ponteiros_nulos(void) {
     TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, NULL));
 }
 
+/* ---------------------------------------------- parse do bloco de parte --- */
+
+/*
+ * O que a reparacao de cauda precisa de tirar do cabecalho de uma parte 2+:
+ * onde a cadeia semeia e em que numero o `seq` recomeca. Sem isto ela recalcula
+ * a cadeia a partir do hash do proprio cabecalho, nao bate na primeira linha, e
+ * trunca a parte inteira.
+ */
+void test_parse_cabecalho_parte_le_o_par_do_v4(void) {
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(0, formato_parse_cabecalho_parte(
+        CABECALHO_PARTE2_ESPERADO, &seq, h));
+    TEST_ASSERT_EQUAL_UINT(105, seq);
+    TEST_ASSERT_EQUAL_STRING(
+        "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065", h);
+}
+
+/* O dia comum nao tem bloco de parte nenhum, e continua a semear no proprio
+ * cabecalho — este -1 e o que preserva o comportamento de sempre. */
+void test_parse_cabecalho_parte_recusa_o_v3(void) {
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(
+        CABECALHO_ESPERADO, &seq, h));
+}
+
+/* Parte 1 com origem anomala: e v4, tem `seq_inicial`, mas nao continua de
+ * nada. Semeia no proprio cabecalho como a parte 1 comum. */
+void test_parse_cabecalho_parte_recusa_o_na(void) {
+    char cab[1024];
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_GREATER_THAN(0, formato_montar_cabecalho(
+        cab, sizeof cab, "leituras", "COL-TEST-01", "HUB-TEST-01", "9F:3A:7E:B1",
+        "2026-07-27", "-03:00", "0.1.0", "CLI-000123", "SITE-0001",
+        1, 1, NULL, "recuperacao_fila"));
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_hash_do_tamanho_errado(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# parte: 2\n"
+        "# seq_inicial: 105\n"
+        "# continua_de_hash: 5d92aafb\n"
+        "# origem: reabertura_pos_selagem\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+/*
+ * ATENCAO aos fixtures daqui para baixo: os rotulos sao procurados ANCORADOS no
+ * inicio de linha (o '\n' faz parte do marcador), portanto um rotulo na
+ * PRIMEIRA linha do texto nunca casa. Sem a linha de schema_version a abrir,
+ * estes testes passavam todos por "rotulo nao encontrado" em vez de pelo guard
+ * que dizem exercitar — foi o que a mutacao mostrou.
+ */
+
+/* 64 caracteres, mas um deles nao e hex minusculo. E o mesmo charset que o
+ * emissor exige — as duas peneiras sao deliberadas. */
+void test_parse_cabecalho_parte_recusa_hash_nao_hex(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: 105\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b40Z5\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+/* Semear no hash da parte anterior e recomecar o `seq` em 1 daria um arquivo
+ * com numeros repetidos e cadeia intacta: os dois campos ou nenhum. */
+void test_parse_cabecalho_parte_recusa_sem_seq_inicial(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# parte: 2\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_seq_inicial_zero(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: 0\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_seq_inicial_nao_numerico(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: +7\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_seq_inicial_com_lixo(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: 105x\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_seq_inicial_que_transborda(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: 99999999999999999999\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_hash_sem_quebra_de_linha(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# seq_inicial: 105\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+/*
+ * A injecao que os rotulos com '\n' a frente existem para barrar: um campo que
+ * o formato NAO valida (aqui o firmware_version) traz um "# continua_de_hash:"
+ * forjado. O real vem sempre depois, e e o ultimo que vale — semear no forjado
+ * mandava a parte inteira para o lixo na primeira releitura.
+ */
+void test_parse_cabecalho_parte_ignora_o_forjado_antes_do_real(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# firmware_version: 0.1.0\n"
+        "# continua_de_hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "# seq_inicial: 1\n"
+        "# parte: 2\n"
+        "# seq_inicial: 105\n"
+        "# continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(0, formato_parse_cabecalho_parte(cab, &seq, h));
+    TEST_ASSERT_EQUAL_UINT(105, seq);
+    TEST_ASSERT_EQUAL_STRING(
+        "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065", h);
+}
+
+/* Um rotulo colado ao meio de uma linha nao e um rotulo. Sem o '\n' da frente
+ * este texto passava. */
+void test_parse_cabecalho_parte_recusa_rotulo_no_meio_da_linha(void) {
+    const char *cab =
+        "# schema_version: 4\n"
+        "# firmware_version: 0.1.0 # seq_inicial: 105\n"
+        "# lixo: x # continua_de_hash: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n";
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(cab, &seq, h));
+}
+
+void test_parse_cabecalho_parte_recusa_ponteiros_nulos(void) {
+    unsigned seq = 0;
+    char h[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(NULL, &seq, h));
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(
+        CABECALHO_PARTE2_ESPERADO, NULL, h));
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_cabecalho_parte(
+        CABECALHO_PARTE2_ESPERADO, &seq, NULL));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_cabecalho_leituras_bate_com_o_python);
@@ -670,5 +849,19 @@ int main(void) {
     RUN_TEST(test_parse_rodape_recusa_hash_sem_quebra_de_linha);
     RUN_TEST(test_parse_rodape_usa_o_ultimo_rodape);
     RUN_TEST(test_parse_rodape_recusa_ponteiros_nulos);
+    RUN_TEST(test_parse_cabecalho_parte_le_o_par_do_v4);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_o_v3);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_o_na);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_hash_do_tamanho_errado);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_hash_nao_hex);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_sem_seq_inicial);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_seq_inicial_zero);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_seq_inicial_nao_numerico);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_seq_inicial_com_lixo);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_seq_inicial_que_transborda);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_hash_sem_quebra_de_linha);
+    RUN_TEST(test_parse_cabecalho_parte_ignora_o_forjado_antes_do_real);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_rotulo_no_meio_da_linha);
+    RUN_TEST(test_parse_cabecalho_parte_recusa_ponteiros_nulos);
     return UNITY_END();
 }

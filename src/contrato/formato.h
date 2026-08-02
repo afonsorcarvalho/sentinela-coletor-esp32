@@ -159,4 +159,22 @@ int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_fin
 int formato_parse_rodape(const char *texto, unsigned *total,
                          char hash_final[FORMATO_HASH_HEX]);
 
+/* Le `seq_inicial` e `continua_de_hash` do bloco de parte de um cabecalho
+ * canonico. `cabecalho` e o cabecalho canonico INTEIRO e terminado em '\0' --
+ * o mesmo texto que formato_hash_seed recebe, sem o `# hdr_sig:`.
+ *
+ * Devolve 0 so quando os DOIS campos estao la e sao validos; -1 caso
+ * contrario, que e tanto o schema_version 3 (parte 1 comum, sem bloco nenhum)
+ * como o "N/A" da parte 1 com origem anomala. Os dois juntos ou nenhum: semear
+ * a cadeia no hash da parte anterior e ao mesmo tempo recomecar o `seq` em 1
+ * daria um arquivo com numeros repetidos e cadeia intacta -- um erro que passa
+ * pelo validador.
+ *
+ * Existe para a reparacao de cauda. Da parte 2 em diante a cadeia NAO semeia no
+ * hash do proprio cabecalho, e quem relesse o arquivo sem estes dois campos
+ * recalcularia tudo a partir da semente errada, nao bateria na primeira linha e
+ * truncaria a parte inteira. */
+int formato_parse_cabecalho_parte(const char *cabecalho, unsigned *seq_inicial,
+                                  char continua_de_hash[FORMATO_HASH_HEX]);
+
 #endif

@@ -264,7 +264,10 @@ static void selar_dia(void) {
 static int abrir_dia(const char *data) {
     for (int t = 0; t < 2; t++) {
         preparar(&s_arq[t], t);
-        int r = arquivo_abrir(&s_arq[t], data);
+        /* FORMATO_ORIGEM_NORMAL fixo por agora: a Task 5 e que sabe distinguir
+         * um dia comum de uma reabertura depois de selagem ou de falha de
+         * gravacao. Na parte 1 este campo nem chega a ser emitido. */
+        int r = arquivo_abrir(&s_arq[t], data, FORMATO_ORIGEM_NORMAL);
         if (r != 0) {
             /* Um dos dois abriu e o outro nao: nao se grava metade do dia. */
             largar_arquivos();

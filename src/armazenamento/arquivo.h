@@ -27,9 +27,10 @@
  * distinguir de "o cartao esta partido":
  */
 
-/* O `.txt` do dia ja existe. Nao e avaria: e "este dia ja esta fechado, segue
- * para o proximo". Quem trata a viragem do dia precisa disto para nao tomar um
- * dia ja selado por um erro de cartao. */
+/* OBSOLETO desde as partes encadeadas. O `arquivo_abrir` nao devolve mais isto:
+ * um dia selado deixou de ser um beco e passou a ser "abre a parte seguinte".
+ * Fica definido para que um chamador antigo que ainda o compare nao passe a
+ * comparar com um valor de outra coisa. Remover quando nao restar comparacao. */
 #define ARQUIVO_JA_SELADO (-2)
 
 /* O `.parcial` nao tem um `# hdr_sig:` completo, com o seu '\n', portanto nao
@@ -67,6 +68,7 @@ typedef struct {
     char hash[FORMATO_HASH_HEX];      /* ultimo elo da cadeia */
     unsigned seq;                     /* seq da PROXIMA linha */
     int tipo;                         /* 0 leituras, 1 alarmes */
+    unsigned parte;                   /* 1 no dia comum; 2+ depois de uma anomalia */
 
     /* Privado. Nao estava na assinatura do plano; entrou porque o descritor tem
      * de sobreviver entre linhas (abrir/fechar por linha custa uma actualizacao
@@ -77,16 +79,21 @@ typedef struct {
 } arquivo_t;
 
 /*
- * Cria o `.parcial` do dia com cabecalho canonico + `# hdr_sig:`, ou retoma um
- * que ja exista REPARANDO A CAUDA primeiro. Deixa `hash`, `seq` e `data_atual`
- * prontos e o ficheiro aberto em append.
+ * Abre o dia para escrita, na primeira parte que ainda nao foi selada. Cria o
+ * `.parcial` dessa parte com cabecalho canonico + `# hdr_sig:`, ou retoma um
+ * que ja exista REPARANDO A CAUDA primeiro. Deixa `hash`, `seq`, `parte` e
+ * `data_atual` prontos e o arquivo aberto em append.
  *
- * Devolve ARQUIVO_JA_SELADO se o `.txt` do dia ja existir: um dia selado nao se
- * reabre, e escrever um `.parcial` por cima levaria a uma renomeacao que ou
- * falha ou destroi prova. Um `.parcial` sem cabecalho completo nao da erro — e
- * posto de parte (ver ARQUIVO_ERRO_SEM_CABECALHO) e o dia arranca de novo.
+ * Um dia ja selado NAO e um beco: abre-se a parte seguinte, que continua a
+ * cadeia da anterior (le-lhe o rodape para o `seq` e para a semente). Um
+ * `.parcial` sem cabecalho completo nao da erro — e posto de parte (ver
+ * ARQUIVO_ERRO_SEM_CABECALHO) e a parte arranca de novo.
+ *
+ * `origem` diz POR QUE esta parte esta a nascer, e so e usada quando a parte
+ * nao e a primeira: e o que vai para o cabecalho assinado e o que o Hub le
+ * para decidir auditoria. Passar FORMATO_ORIGEM_NORMAL no caminho comum.
  */
-int arquivo_abrir(arquivo_t *a, const char *data_referencia);
+int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem);
 
 /*
  * Assina `hash_novo` e grava `linha_sem_sig|<sig>\n`, com fflush + fsync antes
@@ -102,9 +109,15 @@ int arquivo_registrar_linha(arquivo_t *a, const char *linha_sem_sig,
                             const char *hash_novo);
 
 /*
- * Sela o dia: repara a cauda, assina o hash_final, grava o rodape
- * ("total_linhas" ou "total_eventos", conforme `tipo`) e renomeia
+ * Sela a PARTE aberta (`a->parte`): repara a cauda, assina o hash_final, grava
+ * o rodape ("total_linhas" ou "total_eventos", conforme `tipo`) e renomeia
  * `.parcial` -> `.txt`.
+ *
+ * `a->parte` tem de estar posta — um `arquivo_t` zerado a mao sela parte 0, que
+ * nao existe, e isso e recusado com -1 em vez de renomear o arquivo errado.
+ * O rodape leva o total do DIA e nao o da parte: numa parte 2+ o `seq` comeca
+ * onde a anterior parou, portanto o total sai cumulativo e serve de
+ * `seq_inicial` da parte seguinte.
  */
 int arquivo_selar(arquivo_t *a);
 
@@ -130,8 +143,12 @@ int arquivo_fechar(arquivo_t *a);
  * ficheiro leva a data e os ids, e `data_hoje` e o que impede a varredura de
  * selar o dia que ainda esta a ser escrito.
  *
+ * Sela TODAS as partes de cada dia orfao, e nao so a primeira: uma anomalia
+ * seguida de queda de energia deixa a parte 1 selada e uma `.p2.parcial`
+ * aberta, e olhar so para a 1 deixava-a presa no cartao para sempre.
+ *
  * `modelo` so e lido para os ids e o `tz_offset`/`firmware`; o `tipo`, a
- * `data_atual` e o descritor sao postos por dentro. Devolve quantos selou, ou
+ * `parte`, a `data_atual` e o descritor sao postos por dentro. Devolve quantos selou, ou
  * -1 se nao conseguiu sequer ler a directoria. Um `.parcial` que nao consiga
  * selar (sem cabecalho, por exemplo) e saltado com log — nao apaga nada.
  */
@@ -141,6 +158,13 @@ int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje);
  * Recalcula a cadeia do ficheiro linha a linha e TRUNCA a partir da primeira
  * que nao bate. Devolve o hash e o seq com que se retoma, e quantas linhas
  * foram deitadas fora.
+ *
+ * Onde a cadeia SEMEIA sai do proprio cabecalho do arquivo: no dia comum e o
+ * hash do cabecalho canonico, como sempre; num cabecalho de parte 2+ (v4) sao
+ * o `continua_de_hash` e o `seq_inicial` declarados la dentro, porque foi neles
+ * que as linhas dessa parte encadearam. Semear no hash do cabecalho de uma
+ * parte 2+ nao bate na primeira linha e trunca a parte inteira — o codigo que
+ * existe para salvar a prova apagava-a.
  *
  * DIVERGENCIA DELIBERADA da referencia: o hub/arquivo_diario.py
  * (`reconstruir_estado`) confia no conteudo do ficheiro e limita-se a somar os

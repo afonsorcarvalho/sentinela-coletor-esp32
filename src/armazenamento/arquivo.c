@@ -134,6 +134,62 @@ static int existe(const char *caminho) {
     return errno == ENOENT ? 0 : -1;
 }
 
+/*
+ * A primeira parte cujo `.txt` NAO existe. Um `.txt` presente e um trecho ja
+ * selado e fechado para sempre; um `.parcial` presente e um trecho ABERTO, e
+ * esse e o que se retoma — por isso a varredura olha so para o `.txt`.
+ *
+ * Fica DEPOIS do existe(), e nao junto do montar_caminhos como o resto da
+ * familia: chama os dois, e em C nao ha declaracao antes do uso sem a repetir.
+ *
+ * Devolve 0 se todas as ARQUIVO_PARTES_MAX estao seladas, ou se o diretorio
+ * nao se consegue ler. Zero NAO e uma parte valida (o montar_caminhos recusa-a),
+ * portanto quem chama tem de o tratar como erro e nunca como "parte zero".
+ *
+ * Devolve tambem os CAMINHOS da parte escolhida, que o laco ja montou. Devolver
+ * so o numero obrigava quem chama a repetir a chamada e a repetir o guard do
+ * -1 dela — e dois guards que morrem com a mesma entrada sao um a menos de
+ * prova, nao um a mais de seguranca. `parcial`/`txt` so tem conteudo util
+ * quando o retorno nao e zero.
+ */
+static unsigned proxima_parte(const arquivo_t *a, const char *data,
+                              char parcial[CAMINHO_MAX], char txt[CAMINHO_MAX]) {
+    for (unsigned p = 1; p <= ARQUIVO_PARTES_MAX; p++) {
+        if (montar_caminhos(a, data, p, parcial, txt) != 0) return 0;
+        int ha = existe(txt);
+        if (ha < 0) return 0;          /* diretorio ilegivel: nao inventar */
+        if (!ha) return p;
+    }
+    return 0;
+}
+
+/*
+ * Onde a cadeia deste arquivo semeia, e em que numero o `seq` comeca — lido do
+ * PROPRIO cabecalho canonico.
+ *
+ * No dia comum (v3) e o hash do cabecalho e o seq 1, como sempre foi. Num
+ * cabecalho de parte 2+ (v4) e o `continua_de_hash` e o `seq_inicial` que estao
+ * la declarados, porque foi neles que o criar() encadeou as linhas desta parte:
+ * a cadeia do DIA e uma so, e o cabecalho da parte nao e um elo dela.
+ *
+ * Sem isto a releitura de uma parte 2+ recalculava tudo a partir do hash do
+ * cabecalho, nao batia na PRIMEIRA linha, e truncava a parte inteira — e nao
+ * so na retomada: o arquivo_selar tambem passa por aqui, portanto cada parte
+ * 2+ seria selada com zero linhas e um hash_final que nada produz.
+ */
+static void semear(const char *cabecalho, char h[FORMATO_HASH_HEX],
+                   unsigned *primeiro_seq) {
+    unsigned seq_inicial = 0;
+    char continua[FORMATO_HASH_HEX];
+    if (formato_parse_cabecalho_parte(cabecalho, &seq_inicial, continua) == 0) {
+        memcpy(h, continua, FORMATO_HASH_HEX);
+        *primeiro_seq = seq_inicial;
+        return;
+    }
+    formato_hash_seed(cabecalho, h);
+    *primeiro_seq = 1;
+}
+
 /* fflush leva ao VFS, fsync leva ao cartao — os dois, como em sd.c. */
 static int forcar_ao_cartao(FILE *f) {
     if (fflush(f) != 0) return -1;
@@ -196,7 +252,10 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
         if (!semeado) {
             if (ncab == 0) { corte = inicio; break; }  /* so hdr_sig, sem cabecalho */
             cab[ncab] = '\0';
-            formato_hash_seed(cab, h);
+            /* `seq` ainda esta em 1 aqui: nenhuma linha de corpo foi contada
+             * antes desta, portanto po-lo no valor inicial nao perde contagem
+             * nenhuma. */
+            semear(cab, h, &seq);
             semeado = 1;
         }
 
@@ -267,7 +326,7 @@ int arquivo_reparar_cauda(const char *caminho, char hash_atual[FORMATO_HASH_HEX]
     /* Ficheiro so com cabecalho: o laco acabou sem chegar a nenhuma linha. */
     if (!semeado) {
         cab[ncab] = '\0';
-        formato_hash_seed(cab, h);
+        semear(cab, h, &seq);
     }
 
     fclose(f);
@@ -305,22 +364,47 @@ static int guardar_de_parte(const char *parcial) {
     return 0;
 }
 
-/* Escreve cabecalho canonico + hdr_sig num `.parcial` novo e deixa-o aberto. */
-static int criar(arquivo_t *a, const char *parcial, const char *data_referencia) {
+/* Escreve cabecalho canonico + hdr_sig num `.parcial` novo e deixa-o aberto.
+ * A parte vem de `a->parte`; `seq_inicial` e `continua_de_hash` dizem de onde
+ * esta parte continua (NULL na primeira, que nao continua de nada). */
+static int criar(arquivo_t *a, const char *parcial, const char *data_referencia,
+                 unsigned seq_inicial, const char *continua_de_hash,
+                 const char *origem) {
     char fp[ASSINADOR_FP_MAX], cab[CABECALHO_MAX], sig[ASSINADOR_SIG_B64_MAX];
     if (assinador_fingerprint(fp) != 0) return -1;
     if (formato_montar_cabecalho(cab, sizeof cab, tipo_str(a), a->coletor_id,
                                  a->hub_id, fp, data_referencia, a->tz_offset,
                                  a->firmware, a->cliente_id, a->site_id,
-                                 1, 1, NULL, FORMATO_ORIGEM_NORMAL) < 0) {
+                                 a->parte, seq_inicial, continua_de_hash,
+                                 origem) < 0) {
         ESP_LOGE(TAG, "cabecalho invalido ou grande demais");
         return -1;
     }
-    /* A semente e sobre o cabecalho canonico, ANTES do hdr_sig — e o hdr_sig
-     * que assina a semente, nao o contrario. Trocar a ordem produz um ficheiro
-     * que o validador recusa inteiro, sem sintoma nenhum aqui. */
-    formato_hash_seed(cab, a->hash);
-    if (assinador_assinar_hash(a->hash, sig, sizeof sig) != 0) return -1;
+    /* O `hdr_sig` assina SEMPRE o hash do cabecalho canonico, em toda parte:
+     * e ele que prova que este cabecalho e nosso, e o servidor recalcula-o dos
+     * bytes do arquivo. Numa parte 2+ a cadeia semeia noutro lugar (abaixo),
+     * mas isso nao muda o que o hdr_sig cobre — assinar ali o hash da parte
+     * anterior deixava o cabecalho desta sem assinatura nenhuma. */
+    char seed[FORMATO_HASH_HEX];
+    formato_hash_seed(cab, seed);
+    if (assinador_assinar_hash(seed, sig, sizeof sig) != 0) return -1;
+
+    /*
+     * A semente da CADEIA. Na parte 1 e o proprio cabecalho, como sempre foi.
+     * Da 2 em diante e o `hash_final` da parte anterior: o dia tem de encadear
+     * DE PONTA A PONTA, senao partir o arquivo apagava a prova de que as partes
+     * pertencem uma a outra e uma parte que sumisse ficava invisivel.
+     *
+     * O `continua_de_hash` ja passou por duas peneiras — o formato_parse_rodape
+     * exigiu 64 hex ao le-lo do cartao e o formato_montar_cabecalho exige o
+     * mesmo ao escreve-lo. A redundancia e deliberada: sao dois lados
+     * diferentes do mesmo campo, e o dia em que um afrouxar o outro segura.
+     */
+    if (continua_de_hash) {
+        snprintf(a->hash, sizeof a->hash, "%s", continua_de_hash);
+    } else {
+        memcpy(a->hash, seed, FORMATO_HASH_HEX);
+    }
 
     a->f = fopen(parcial, "wb");
     if (!a->f) return -1;
@@ -330,35 +414,89 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia)
         a->f = NULL;
         return -1;
     }
-    a->seq = 1;
+    a->seq = seq_inicial;
     return 0;
 }
 
-int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
-    if (!a || !data_referencia) return -1;
+/*
+ * Le os ultimos bytes de um arquivo selado, o suficiente para conter o rodape.
+ * 512 cobrem as tres linhas do rodape (~200) com folga; ler o arquivo inteiro
+ * nao cabe na RAM desta placa — um dia sao dezenas de milhares de linhas.
+ *
+ * Se o arquivo for menor que 512 o fseek falha e le-se desde o principio. E de
+ * proposito que nao ha ftell nem conta de tamanho: era mais um par de ramos de
+ * erro para provar, e o rewind faz o mesmo trabalho.
+ */
+static int ler_rodape_do_txt(const char *txt, unsigned *total,
+                             char hash_final[FORMATO_HASH_HEX]) {
+    FILE *f = fopen(txt, "rb");
+    if (!f) return -1;
+    if (fseek(f, -512, SEEK_END) != 0) rewind(f);
+    char cauda[513];
+    size_t lidos = fread(cauda, 1, sizeof cauda - 1, f);
+    fclose(f);
+    /* O formato_parse_rodape le ate ao NUL: sem este terminador ele passava do
+     * fim do buffer (contrato/formato.h). */
+    cauda[lidos] = '\0';
+    return formato_parse_rodape(cauda, total, hash_final);
+}
 
-    /* 1 fixo por agora: a Task 4 troca pelo numero real da parte que a
-     * viragem do dia decidiu abrir. */
+int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem) {
+    if (!a || !data_referencia || !origem) return -1;
+
     char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-    if (montar_caminhos(a, data_referencia, 1, parcial, txt) != 0) return -1;
-
-    int ha_txt = existe(txt);
-    if (ha_txt < 0) { ESP_LOGE(TAG, "nao consegui ler a directoria de %s", txt); return -1; }
-    if (ha_txt) {
-        /* Um dia selado nao se reabre. Escrever um `.parcial` novo por cima
-         * levaria a uma renomeacao final que ou falha ou apaga o ficheiro
-         * assinado que ja la estava. */
-        ESP_LOGW(TAG, "%s ja esta selado; nao se reabre o dia", txt);
-        return ARQUIVO_JA_SELADO;
+    unsigned parte = proxima_parte(a, data_referencia, parcial, txt);
+    if (parte == 0) {
+        /* Nao ha parte livre, o diretorio nao se le, ou os ids/data nao dao um
+         * nome legal. Nao se escreve nada por cima de nada: e -1, e o log e
+         * quem diz a um humano porque e que o dia parou. */
+        ESP_LOGE(TAG, "sem parte livre para %s (teto %d)",
+                 data_referencia, ARQUIVO_PARTES_MAX);
+        return -1;
     }
 
     int ha_parcial = existe(parcial);
     if (ha_parcial < 0) {
-        ESP_LOGE(TAG, "nao consegui ler a directoria de %s", parcial);
+        ESP_LOGE(TAG, "nao consegui ler o diretorio de %s", parcial);
         return -1;
     }
 
+    /*
+     * De onde a parte continua. Na parte 1 nao ha nada antes: `seq` comeca em 1
+     * e a cadeia semeia no proprio cabecalho, como sempre. Da 2 em diante a
+     * cadeia semeia no `hash_final` da parte anterior — e assim o DIA e uma
+     * cadeia so, mesmo partido em varios arquivos, e uma parte que suma passa a
+     * ser detectavel em vez de invisivel.
+     *
+     * SO quando se vai CRIAR. Se ja ha `.parcial`, esta parte ja tem cabecalho
+     * gravado e e dele que a retomada tira a semente e o primeiro seq — ler o
+     * rodape da anterior seria uma leitura a mais a cada reabertura e, pior,
+     * uma forma de a coleta parar por causa de um arquivo que ela nem ia
+     * escrever.
+     */
+    unsigned seq_inicial = 1;
+    char continua[FORMATO_HASH_HEX];
+    continua[0] = '\0';
+    if (parte > 1 && !ha_parcial) {
+        /* Este montar_caminhos NAO falha: a parte anterior ja passou por ele
+         * dentro do proxima_parte (o laco parou DEPOIS dela), com os mesmos
+         * ids, a mesma data e um sufixo mais curto. Verifica-se na mesma para
+         * que reordenar o codigo nao vire silencio — e por isso que nenhum
+         * teste o mata: nao ha entrada que o alcance. */
+        char ant_parcial[CAMINHO_MAX], ant_txt[CAMINHO_MAX];
+        if (montar_caminhos(a, data_referencia, parte - 1, ant_parcial, ant_txt) != 0) return -1;
+        unsigned total_ant = 0;
+        if (ler_rodape_do_txt(ant_txt, &total_ant, continua) != 0) {
+            /* Sem o rodape da anterior nao se sabe onde a cadeia continua, e
+             * inventar um elo era escrever prova falsa. */
+            ESP_LOGE(TAG, "parte %u sem rodape legivel em %s", parte - 1, ant_txt);
+            return -1;
+        }
+        seq_inicial = total_ant + 1;
+    }
+
     arquivo_fechar(a);
+    a->parte = parte;
 
     int r = ARQUIVO_ERRO_SEM_CABECALHO;   /* sem `.parcial`, o caminho e criar */
     if (ha_parcial) {
@@ -378,9 +516,15 @@ int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
     }
 
     if (r == 0) {
+        /* Retomada: o `seq` e o `hash` vem do arquivo_reparar_cauda, que os
+         * tirou do cabecalho DESTA parte (ver semear()) — e nao do rodape da
+         * anterior, que nem se chegou a ler. Sao a mesma coisa quando esta tudo
+         * bem, e quando nao esta e o cabecalho gravado que manda: e ele que o
+         * hdr_sig assina e que o servidor le. */
         a->f = fopen(parcial, "ab");
         if (!a->f) return -1;
-    } else if (criar(a, parcial, data_referencia) != 0) {
+    } else if (criar(a, parcial, data_referencia, seq_inicial,
+                     parte > 1 ? continua : NULL, origem) != 0) {
         return -1;
     }
 
@@ -422,10 +566,13 @@ int arquivo_fechar(arquivo_t *a) {
 int arquivo_selar(arquivo_t *a) {
     if (!a || a->data_atual[0] == '\0') return -1;
 
-    /* 1 fixo por agora: Task 4 troca por a->parte. Selar a parte 1 quando a
-     * aberta e outra renomearia o arquivo errado. */
+    /* `a->parte` e nao 1: selar a parte 1 quando a aberta e a 3 renomearia o
+     * arquivo errado — o `.parcial` da 3 ficava por selar e o `.txt` da 1
+     * levava um rodape que nao e o dele. Um `arquivo_t` montado a mao sem
+     * `parte` cai no guard do montar_caminhos e sai com -1, que e ruidoso; um
+     * default de 1 aqui teria sido silencioso e errado. */
     char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-    if (montar_caminhos(a, a->data_atual, 1, parcial, txt) != 0) return -1;
+    if (montar_caminhos(a, a->data_atual, a->parte, parcial, txt) != 0) return -1;
 
     arquivo_fechar(a);
 
@@ -549,20 +696,37 @@ int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje) {
     int selados = 0;
     for (int i = 0; i < n_dias; i++) {
         for (int tipo = 0; tipo < 2; tipo++) {
-            arquivo_t a = *modelo;
-            a.f = NULL;                    /* nunca herdar o descritor do modelo */
-            a.tipo = tipo;
-            /* 1 fixo por agora: esta varredura ainda nao sabe procurar partes
-             * 2+ de um dia orfao. Fica para quando a Task 4 der ao coletor a
-             * capacidade de as abrir de verdade. */
-            char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
-            if (montar_caminhos(&a, dias[i], 1, parcial, txt) != 0) continue;
-            if (existe(parcial) != 1) continue;   /* de outro coletor, ou nao ha */
-            memcpy(a.data_atual, dias[i], 11);
-            if (arquivo_selar(&a) == 0) {
-                selados++;
-            } else {
-                ESP_LOGE(TAG, "orfao %s ficou por selar", parcial);
+            /*
+             * Por PARTES, e nao so a 1. Um dia orfao pode ter a parte 1 selada
+             * e uma `.p2.parcial` aberta — e exactamente o que uma anomalia
+             * seguida de queda de energia deixa. Olhar so para a parte 1 dava
+             * "nao ha nada" e a p2 ficava presa no cartao para sempre, que e o
+             * mesmo buraco que esta varredura existe para tapar.
+             *
+             * Para na primeira parte que nao tem nem `.parcial` nem `.txt`: e
+             * o fim do dia, e varrer as 99 a seco custava 198 stats por dia
+             * orfao num cartao FAT.
+             */
+            for (unsigned p = 1; p <= ARQUIVO_PARTES_MAX; p++) {
+                arquivo_t a = *modelo;
+                a.f = NULL;                /* nunca herdar o descritor do modelo */
+                a.tipo = tipo;
+                a.parte = p;
+                char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
+                if (montar_caminhos(&a, dias[i], p, parcial, txt) != 0) break;
+                if (existe(parcial) != 1) {
+                    /* Nem aberta nem selada: nao ha mais partes deste dia. Um
+                     * `existe` a -1 ("nao se sabe") vem por aqui de proposito —
+                     * parar e mais barato que insistir num cartao que nao le. */
+                    if (existe(txt) != 1) break;
+                    continue;              /* ja selada: ver a seguinte */
+                }
+                memcpy(a.data_atual, dias[i], 11);
+                if (arquivo_selar(&a) == 0) {
+                    selados++;
+                } else {
+                    ESP_LOGE(TAG, "orfao %s ficou por selar", parcial);
+                }
             }
         }
     }

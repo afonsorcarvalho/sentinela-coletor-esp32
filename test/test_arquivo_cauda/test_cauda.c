@@ -22,9 +22,12 @@
 #if defined(_WIN32)
 #include <direct.h>
 #define criar_dir(p) _mkdir(p)
+#define remover_dir(p) _rmdir(p)
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define criar_dir(p) mkdir(p, 0777)
+#define remover_dir(p) rmdir(p)
 #endif
 
 #include "armazenamento/arquivo.h"
@@ -36,7 +39,15 @@
  * O que o alvo fornece e o host nao. Tem de estar declarado ANTES do #include
  * do .c la em baixo, porque o arquivo.c chama-os.
  */
-int assinador_fingerprint(char *saida) { strcpy(saida, "AA:BB:CC:DD"); return 0; }
+/* Ligavel pelo teste, para exercitar o ramo em que o criar() falha. E o unico
+ * jeito de o alcancar: tudo o resto dentro do criar() depende do cartao. */
+static int g_falha_fingerprint;
+
+int assinador_fingerprint(char *saida) {
+    if (g_falha_fingerprint) return -1;
+    strcpy(saida, "AA:BB:CC:DD");
+    return 0;
+}
 int assinador_assinar_hash(const char *hash_hex, char *sig_b64, size_t max) {
     if (!hash_hex || !sig_b64 || strlen(hash_hex) != 64 || max < 16) return -1;
     snprintf(sig_b64, max, "SIG%.16s", hash_hex);
@@ -60,10 +71,15 @@ int armazenamento_montado(void) { return 1; }
 #define T_L   DIR_T "/" DATA "_HUB-TEST-01-COL-TEST-01_leituras.txt"
 #define P_A   DIR_T "/" DATA "_HUB-TEST-01-COL-TEST-01_alarmes.parcial"
 #define T_A   DIR_T "/" DATA "_HUB-TEST-01-COL-TEST-01_alarmes.txt"
+/* A parte 2 do mesmo dia: `.p2` antes da extensao. */
+#define P_L2  DIR_T "/" DATA "_HUB-TEST-01-COL-TEST-01_leituras.p2.parcial"
+#define T_L2  DIR_T "/" DATA "_HUB-TEST-01-COL-TEST-01_leituras.p2.txt"
 
 void setUp(void) {
+    g_falha_fingerprint = 0;
     criar_dir(DIR_T);
     remove(P_L); remove(T_L); remove(P_A); remove(T_A);
+    remove(P_L2); remove(T_L2);
     remove(P_L ".corrompido"); remove(P_A ".corrompido");
 }
 void tearDown(void) {}
@@ -219,6 +235,7 @@ void test_selar_repetido_nao_empilha_rodapes(void) {
 
     arquivo_t a = novo(1);
     memcpy(a.data_atual, DATA, sizeof DATA);
+    a.parte = 1;   /* quem monta o struct a mao diz que parte esta a selar */
 
     long tamanhos[3];
     char buf[4096];
@@ -278,7 +295,7 @@ void test_abrir_recria_parcial_sem_cabecalho_completo(void) {
         escrever(P_L, rasgados[i]);
 
         arquivo_t a = novo(0);
-        TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA));
+        TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
         TEST_ASSERT_EQUAL_UINT(1, a.seq);
 
         char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX];
@@ -300,12 +317,216 @@ void test_abrir_recria_parcial_sem_cabecalho_completo(void) {
 
 /* ------------------------------------------------------ codigos de retorno */
 
-void test_txt_selado_devolve_codigo_proprio(void) {
-    escrever(T_L, "ja selado\n");
+/*
+ * O CORACAO das partes encadeadas, ponta a ponta e com arquivos de verdade:
+ * grava tres linhas na parte 1, sela, reabre o mesmo dia, e a parte 2 tem de
+ * nascer com `seq` = total da parte 1 + 1 e com a cadeia semeada no
+ * `hash_final` da parte 1.
+ *
+ * Sao os dois valores que fazem do dia partido uma cadeia so. Sem eles o
+ * arquivo abre na mesma e parece saudavel — e o Hub recebe duas provas que nao
+ * se ligam uma a outra, com uma parte a poder sumir sem que nada acuse.
+ */
+void test_parte2_continua_o_seq_e_a_cadeia_da_parte1(void) {
+    remove(P_L2); remove(T_L2);
+
     arquivo_t a = novo(0);
-    /* -2 e nao -1: quem trata a viragem do dia precisa de distinguir "ja esta
-     * selado, seguir em frente" de "o cartao esta partido". */
-    TEST_ASSERT_EQUAL_INT(ARQUIVO_JA_SELADO, arquivo_abrir(&a, DATA));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    TEST_ASSERT_EQUAL_UINT(1, a.parte);
+    char hash[FORMATO_HASH_HEX] = {0};
+    for (unsigned i = 1; i <= 3; i++) {
+        char linha[FORMATO_LINHA_MAX];
+        TEST_ASSERT_GREATER_THAN_INT(0, formato_linha_leitura(
+            linha, sizeof linha, a.hash, a.seq, "2026-07-27T08:00:00-03:00",
+            "SNR-01", "AREA-01", "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+            0.965, -0.12, hash));
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* O `.txt` da parte 1 esta la e nao se toca; o dia continua na parte 2. */
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_UINT(2, b.parte);
+    TEST_ASSERT_EQUAL_UINT(4, b.seq);              /* 3 linhas + 1 */
+    TEST_ASSERT_EQUAL_STRING(hash, b.hash);        /* o hash_final da parte 1 */
+
+    /* E o cabecalho declara-o, assinado, para o Hub poder ver o mesmo. */
+    char cab[4096];
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(P_L2, cab, sizeof cab));
+    TEST_ASSERT_NOT_NULL(strstr(cab, "# schema_version: 4\n"));
+    TEST_ASSERT_NOT_NULL(strstr(cab, "# parte: 2\n"));
+    TEST_ASSERT_NOT_NULL(strstr(cab, "# seq_inicial: 4\n"));
+    TEST_ASSERT_NOT_NULL(strstr(cab, "# origem: reabertura_pos_selagem\n"));
+    char esperado[128];
+    snprintf(esperado, sizeof esperado, "# continua_de_hash: %s\n", hash);
+    TEST_ASSERT_NOT_NULL(strstr(cab, esperado));
+
+    /*
+     * E o `# hdr_sig:` assina o hash DESTE cabecalho, nao o da parte anterior.
+     * Sao dois valores diferentes numa parte 2+ — a cadeia semeia num, a
+     * assinatura do cabecalho cobre o outro — e troca-los deixava o cabecalho
+     * desta parte sem assinatura nenhuma, com o servidor a recusar o arquivo
+     * inteiro e nada a acusar deste lado.
+     */
+    char *fim_cab = strstr(cab, "# hdr_sig: ");
+    TEST_ASSERT_NOT_NULL(fim_cab);
+    char canonico[4096];
+    size_t n_can = (size_t)(fim_cab - cab);
+    memcpy(canonico, cab, n_can);
+    canonico[n_can] = '\0';
+    char h_cab[FORMATO_HASH_HEX], sig_cab[ASSINADOR_SIG_B64_MAX], linha_sig[256];
+    formato_hash_seed(canonico, h_cab);
+    TEST_ASSERT_EQUAL_INT(0, assinador_assinar_hash(h_cab, sig_cab, sizeof sig_cab));
+    snprintf(linha_sig, sizeof linha_sig, "# hdr_sig: %s\n", sig_cab);
+    TEST_ASSERT_NOT_NULL(strstr(cab, linha_sig));
+
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    remove(P_L2); remove(T_L2);
+}
+
+/*
+ * A releitura de uma parte 2 tem de dar os MESMOS valores com que ela foi
+ * aberta. A cadeia dela semeia no hash_final da parte 1, nao no hash do proprio
+ * cabecalho — e a reparacao de cauda passa por aqui tanto na retomada como na
+ * SELAGEM. Com a semente errada nada bate na primeira linha, a parte inteira e
+ * truncada, e o rodape sai com zero linhas: o codigo que existe para salvar a
+ * prova era o que a apagava.
+ */
+void test_parte2_e_retomada_e_selada_sem_perder_linhas(void) {
+    remove(P_L2); remove(T_L2);
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    char hash1[FORMATO_HASH_HEX] = {0};
+    for (unsigned i = 1; i <= 3; i++) {
+        char linha[FORMATO_LINHA_MAX];
+        formato_linha_leitura(linha, sizeof linha, a.hash, a.seq,
+                              "2026-07-27T08:00:00-03:00", "SNR-01", "AREA-01",
+                              "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+                              0.965, -0.12, hash1);
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash1));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* Parte 2 com duas linhas, e depois um reboot no meio dela. */
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_POS_SELAGEM));
+    char hash2[FORMATO_HASH_HEX] = {0};
+    for (unsigned i = 1; i <= 2; i++) {
+        char linha[FORMATO_LINHA_MAX];
+        formato_linha_leitura(linha, sizeof linha, b.hash, b.seq,
+                              "2026-07-27T09:00:00-03:00", "SNR-01", "AREA-01",
+                              "temperatura", 20.1, "C", "4-20ma", "ok", 3,
+                              0.965, -0.12, hash2);
+        TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&b, linha, hash2));
+    }
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    arquivo_t c = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&c, DATA, FORMATO_ORIGEM_NORMAL));
+    TEST_ASSERT_EQUAL_UINT(2, c.parte);            /* retomou, nao abriu a 3 */
+    TEST_ASSERT_EQUAL_UINT(6, c.seq);              /* 3 da parte 1 + 2 + 1 */
+    TEST_ASSERT_EQUAL_STRING(hash2, c.hash);       /* e a cadeia nao recomecou */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&c));
+
+    /* O rodape da parte 2 leva o total do DIA — e ele que vira o seq_inicial da
+     * parte 3 — e o hash_final tem de ser o elo da ultima linha, nao o de uma
+     * cadeia recalculada do zero. */
+    char selado[8192];
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(T_L2, selado, sizeof selado));
+    TEST_ASSERT_NOT_NULL(strstr(selado, "\n# total_linhas: 5\n"));
+    char esperado[128];
+    snprintf(esperado, sizeof esperado, "\n# hash_final: %s\n", hash2);
+    TEST_ASSERT_NOT_NULL(strstr(selado, esperado));
+
+    remove(P_L2); remove(T_L2);
+}
+
+/* Sem o rodape da anterior nao se sabe onde a cadeia continua. Inventar um elo
+ * era escrever prova falsa, entao recusa-se a abrir. */
+void test_parte2_sem_rodape_legivel_na_anterior_e_recusada(void) {
+    escrever(T_L, "ja selado, mas sem rodape nenhum\n");
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+}
+
+/* -------------------------------------- recusas do arquivo_abrir --------- */
+
+/*
+ * `origem` nula e recusada MESMO no caminho de retomada, que e o unico em que
+ * ela nunca chegaria ao formato_montar_cabecalho. Sem este guard uma retomada
+ * com origem nula passava calada e so quebrava na proxima parte que nascesse.
+ */
+void test_abrir_recusa_origem_nula_ao_retomar(void) {
+    char seed[FORMATO_HASH_HEX], fim[FORMATO_HASH_HEX];
+    montar_parcial(P_L, 0, 1, seed, fim);
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, NULL));
+    TEST_ASSERT_NULL(a.f);
+}
+
+/*
+ * O `.parcial` que a reparacao nao consegue sequer LER — cabecalho maior que o
+ * CABECALHO_MAX, sem hdr_sig a vista. Isso e -1 e nao ARQUIVO_ERRO_SEM_CABECALHO,
+ * e a diferenca custa um dia: tratar o -1 como "sem cabecalho" mandava o
+ * arquivo_abrir criar um `.parcial` novo POR CIMA de linhas assinadas.
+ */
+void test_parcial_ilegivel_nao_e_recriado_por_cima(void) {
+    char enorme[4096];
+    size_t n = 0;
+    while (n < 2000) {
+        n += (size_t)snprintf(enorme + n, sizeof enorme - n,
+                              "# preenchimento_%04u: xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+                              (unsigned)n);
+    }
+    escrever(P_L, enorme);
+    char antes[8192];
+    long tam = ler(P_L, antes, sizeof antes);
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+
+    char depois[8192];
+    TEST_ASSERT_EQUAL_INT(tam, ler(P_L, depois, sizeof depois));
+    TEST_ASSERT_EQUAL_STRING(antes, depois);
+}
+
+/*
+ * O `.parcial` sem cabecalho que nao se consegue por de parte. Se o
+ * `<nome>.corrompido` estiver ocupado por um diretorio com coisas dentro, o
+ * remove nao o tira e o rename falha — e ai NAO se segue para o criar(), que
+ * escreveria "wb" por cima do arquivo que nao se conseguiu salvar.
+ */
+void test_parcial_sem_cabecalho_que_nao_se_consegue_guardar_nao_e_recriado(void) {
+    escrever(P_L, "# schema_version: 3\n# tipo_arquivo: le");
+    char antes[4096];
+    long tam = ler(P_L, antes, sizeof antes);
+
+    /* Diretorio NAO VAZIO no lugar do destino: em POSIX o remove() faz rmdir e
+     * levava um diretorio vazio; com um arquivo dentro falha nos dois sistemas. */
+    criar_dir(P_L ".corrompido");
+    escrever(P_L ".corrompido/ocupado", "x\n");
+
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+
+    char depois[4096];
+    TEST_ASSERT_EQUAL_INT(tam, ler(P_L, depois, sizeof depois));
+    TEST_ASSERT_EQUAL_STRING(antes, depois);
+
+    remove(P_L ".corrompido/ocupado");
+    remover_dir(P_L ".corrompido");
+}
+
+/* O criar() a falhar tem de sair como -1 e sem descritor: um 0 aqui deixava a
+ * coleta a escrever por um `a->f` nulo a cada leitura. */
+void test_abrir_com_criar_a_falhar_devolve_erro(void) {
+    arquivo_t a = novo(0);
+    g_falha_fingerprint = 1;
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
+    TEST_ASSERT_NULL(a.f);
 }
 
 void test_segmento_de_caminho_invalido_e_recusado(void) {
@@ -313,12 +534,12 @@ void test_segmento_de_caminho_invalido_e_recusado(void) {
     for (unsigned i = 0; i < sizeof MAUS / sizeof MAUS[0]; i++) {
         arquivo_t a = novo(0);
         snprintf(a.hub_id, sizeof a.hub_id, "%s", MAUS[i]);
-        TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA));
+        TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
     }
     /* E a data tem de ter exactamente 10 caracteres. */
     arquivo_t a = novo(0);
-    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, "2026-7-27"));
-    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, "../../etc"));
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, "2026-7-27", FORMATO_ORIGEM_NORMAL));
+    TEST_ASSERT_EQUAL_INT(-1, arquivo_abrir(&a, "../../etc", FORMATO_ORIGEM_NORMAL));
 }
 
 /* --------------------------------------------------- variantes de cauda ma */
@@ -409,7 +630,7 @@ void test_cr_no_cabecalho_nao_apaga_o_dia(void) {
     char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX], buf[8192];
     arquivo_t a = novo(0);
     strcpy(a.firmware, "0.1.0\r");
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));
     for (unsigned i = 1; i <= 3; i++) {
         TEST_ASSERT_GREATER_THAN_INT(0, formato_linha_leitura(
             linha, sizeof linha, a.hash, a.seq, "2026-07-27T08:00:00-03:00",
@@ -423,7 +644,7 @@ void test_cr_no_cabecalho_nao_apaga_o_dia(void) {
     /* Reboot: outro struct, o mesmo dia. */
     arquivo_t b = novo(0);
     strcpy(b.firmware, "0.1.0\r");
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, DATA, FORMATO_ORIGEM_NORMAL));
     TEST_ASSERT_EQUAL_UINT(4, b.seq);            /* as 3 leituras continuam contadas */
     TEST_ASSERT_EQUAL_STRING(hash, b.hash);      /* e a cadeia continua nelas */
     TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
@@ -444,7 +665,7 @@ void test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado(void) {
     escrever(P_L, buf);
 
     arquivo_t a = novo(0);
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA));   /* o dia arranca de novo */
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA, FORMATO_ORIGEM_NORMAL));   /* o dia arranca de novo */
     TEST_ASSERT_EQUAL_UINT(1, a.seq);
     TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&a));
 
@@ -461,6 +682,9 @@ void test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado(void) {
 #define O_AT   DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_alarmes.txt"
 /* Mesmo dia, mesmo hub, OUTRO coletor: esta no cartao mas nao e nosso. */
 #define O_X    DIR_T "/" ONTEM "_HUB-TEST-01-COL-VIZINHO_leituras.parcial"
+/* A parte 2 de ontem: existe porque a varredura passou a varrer partes. */
+#define O_L2   DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_leituras.p2.parcial"
+#define O_L2T  DIR_T "/" ONTEM "_HUB-TEST-01-COL-TEST-01_leituras.p2.txt"
 
 static int existe_ficheiro(const char *p) {
     FILE *f = fopen(p, "rb");
@@ -476,12 +700,15 @@ static int existe_ficheiro(const char *p) {
  *
  * As tres coisas que este teste prova sao as tres que se podem partir sozinhas:
  * selar o que ficou para tras, NAO selar o dia que ainda esta a ser escrito
- * (isso apagava a coleta do proprio dia — o arquivo_abrir passaria a devolver
- * ARQUIVO_JA_SELADO ate a meia-noite), e nao tocar no ficheiro de outro coletor
- * que esteja no mesmo cartao.
+ * (isso apagava a coleta do proprio dia — o dia selado empurrava a coleta para
+ * uma parte nova a cada volta), e nao tocar no arquivo de outro coletor que
+ * esteja no mesmo cartao.
  */
 void test_varredura_sela_orfaos_e_poupa_hoje_e_os_alheios(void) {
+    /* As partes 2 tambem: a varredura passou a varre-las, portanto uma que
+     * sobrasse de outro teste entrava na contagem deste. */
     remove(O_L); remove(O_LT); remove(O_A); remove(O_AT); remove(O_X);
+    remove(O_L2); remove(O_L2T);
 
     char seed[FORMATO_HASH_HEX], fim[FORMATO_HASH_HEX], buf[8192];
     montar_parcial_em(O_L, 0, ONTEM, 2, seed, fim);
@@ -513,6 +740,50 @@ void test_varredura_sela_orfaos_e_poupa_hoje_e_os_alheios(void) {
     remove(O_LT); remove(O_AT); remove(O_X);
 }
 
+/*
+ * O dia orfao que ja tinha sido partido: a parte 1 selada e a `.p2.parcial`
+ * apanhada pela queda de energia. A varredura que so olhasse para a parte 1
+ * dizia "nao ha nada aqui" e a p2 ficava presa no cartao para sempre — o mesmo
+ * buraco que esta varredura existe para tapar, so que uma parte adiante.
+ */
+void test_varredura_sela_tambem_as_partes_2_de_um_dia_orfao(void) {
+    remove(O_L); remove(O_LT); remove(O_A); remove(O_AT);
+    remove(O_L2); remove(O_L2T);
+
+    /* Parte 1 de ontem, com uma linha, selada. */
+    arquivo_t a = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, ONTEM, FORMATO_ORIGEM_NORMAL));
+    char linha[FORMATO_LINHA_MAX], hash[FORMATO_HASH_HEX];
+    formato_linha_leitura(linha, sizeof linha, a.hash, a.seq,
+                          "2026-07-26T08:00:00-03:00", "SNR-01", "AREA-01",
+                          "temperatura", 19.8, "C", "4-20ma", "ok", 3,
+                          0.965, -0.12, hash);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_registrar_linha(&a, linha, hash));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
+
+    /* Parte 2 aberta e abandonada: e o que a energia a ir-se deixa. */
+    arquivo_t b = novo(0);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&b, ONTEM, FORMATO_ORIGEM_POS_SELAGEM));
+    TEST_ASSERT_EQUAL_UINT(2, b.parte);
+    TEST_ASSERT_EQUAL_INT(0, arquivo_fechar(&b));
+
+    /* Um alarmes de ontem tambem, para o contador nao ficar ambiguo. */
+    char seed[FORMATO_HASH_HEX], fim[FORMATO_HASH_HEX];
+    montar_parcial_em(O_A, 1, ONTEM, 0, seed, fim);
+
+    arquivo_t modelo = novo(0);
+    TEST_ASSERT_EQUAL_INT(2, arquivo_selar_orfaos(&modelo, DATA));
+    TEST_ASSERT_EQUAL_INT(0, existe_ficheiro(O_L2));   /* deixou de ser parcial */
+    TEST_ASSERT_EQUAL_INT(1, existe_ficheiro(O_L2T));
+
+    /* E selada com a cadeia do dia inteiro: o total continua da parte 1. */
+    char buf[8192];
+    TEST_ASSERT_GREATER_THAN_INT(0, ler(O_L2T, buf, sizeof buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\n# total_linhas: 1\n"));
+
+    remove(O_LT); remove(O_L2T); remove(O_AT);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_saudavel_retoma_sem_truncar);
@@ -523,7 +794,13 @@ int main(void) {
     RUN_TEST(test_hdr_sig_truncado_e_recusado);
     RUN_TEST(test_parcial_vazio_e_recusado);
     RUN_TEST(test_abrir_recria_parcial_sem_cabecalho_completo);
-    RUN_TEST(test_txt_selado_devolve_codigo_proprio);
+    RUN_TEST(test_parte2_continua_o_seq_e_a_cadeia_da_parte1);
+    RUN_TEST(test_parte2_e_retomada_e_selada_sem_perder_linhas);
+    RUN_TEST(test_parte2_sem_rodape_legivel_na_anterior_e_recusada);
+    RUN_TEST(test_abrir_recusa_origem_nula_ao_retomar);
+    RUN_TEST(test_parcial_ilegivel_nao_e_recriado_por_cima);
+    RUN_TEST(test_parcial_sem_cabecalho_que_nao_se_consegue_guardar_nao_e_recriado);
+    RUN_TEST(test_abrir_com_criar_a_falhar_devolve_erro);
     RUN_TEST(test_segmento_de_caminho_invalido_e_recusado);
     RUN_TEST(test_crlf_no_corpo_e_cauda_invalida);
     RUN_TEST(test_comentario_depois_do_corpo_e_cauda);
@@ -532,5 +809,6 @@ int main(void) {
     RUN_TEST(test_cr_no_cabecalho_nao_apaga_o_dia);
     RUN_TEST(test_cabecalho_ilegivel_e_posto_de_parte_nao_apagado);
     RUN_TEST(test_varredura_sela_orfaos_e_poupa_hoje_e_os_alheios);
+    RUN_TEST(test_varredura_sela_tambem_as_partes_2_de_um_dia_orfao);
     return UNITY_END();
 }

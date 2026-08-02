@@ -303,3 +303,41 @@ int formato_parse_rodape(const char *texto, unsigned *total,
     *total = (unsigned)v;
     return 0;
 }
+
+int formato_parse_cabecalho_parte(const char *cabecalho, unsigned *seq_inicial,
+                                  char continua_de_hash[FORMATO_HASH_HEX]) {
+    if (!cabecalho || !seq_inicial || !continua_de_hash) return -1;
+
+    /* Os rotulos levam o '\n' DA FRENTE de proposito: e o que os prende ao
+     * inicio de uma linha. Sem ele bastava um valor de config com um '\n' pelo
+     * meio (o formato so valida os quatro ids; firmware, tz e o fingerprint
+     * entram crus) para forjar um "# continua_de_hash:" mais cedo no texto. E
+     * a ULTIMA ocorrencia pela mesma razao: o bloco de parte vem depois de
+     * todos esses campos, portanto o forjado ficaria sempre antes do real. */
+    const char *c = ultima_ocorrencia(cabecalho, "\n# continua_de_hash: ");
+    if (!c) return -1;
+    c += strlen("\n# continua_de_hash: ");
+    /* O laco para no primeiro byte que nao e hex, e o NUL nao e hex — so se
+     * chega a ler c[64] depois de 64 bytes ja confirmados legiveis. E o mesmo
+     * que barra o "N/A" da parte 1, que nao continua de nada. */
+    for (size_t i = 0; i < FORMATO_HASH_HEX - 1; i++)
+        if (!eh_hex_min(c[i])) return -1;
+    if (c[FORMATO_HASH_HEX - 1] != '\n') return -1;
+
+    const char *s = ultima_ocorrencia(cabecalho, "\n# seq_inicial: ");
+    if (!s) return -1;
+    s += strlen("\n# seq_inicial: ");
+    /* Mesmo cuidado do parse_rodape: exigir digito COLADO ao ": " barra de uma
+     * vez o sinal, os espacos a mais e os digitos de uma linha seguinte que o
+     * strtoul sozinho aceitaria. */
+    if (*s < '0' || *s > '9') return -1;
+    char *fim = NULL;
+    errno = 0;
+    unsigned long v = strtoul(s, &fim, 10);
+    if (*fim != '\n' || errno == ERANGE || v == 0 || v > UINT_MAX) return -1;
+
+    memcpy(continua_de_hash, c, FORMATO_HASH_HEX - 1);
+    continua_de_hash[FORMATO_HASH_HEX - 1] = '\0';
+    *seq_inicial = (unsigned)v;
+    return 0;
+}

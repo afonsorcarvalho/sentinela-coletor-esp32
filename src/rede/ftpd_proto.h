@@ -37,7 +37,7 @@
  *   "/sdcard" (7) + '/' + data (10) + '_' + hub (47) + '-' + coletor (47)
  *   + '_' + "leituras" (8) + ".p99" (4, o maior sufixo de parte, ver
  *   ARQUIVO_PARTES_MAX) + ".parcial" (8) + NUL = 136.
- * E o `.corrompido` que o arquivo.c:294 poe de parte acrescenta 11 -> 147, que
+ * E o `.corrompido` que o arquivo.c:350 poe de parte acrescenta 11 -> 147, que
  * e precisamente o ficheiro que mais se quer poder puxar daqui para perceber o
  * que se estragou. 160 cobre os dois com folga.
  */

@@ -102,13 +102,20 @@ int armazenamento_anexar_linha(const char *c, const char *l) { (void)c; (void)l;
 int armazenamento_montar_sd(void) { return 0; }
 
 /* --- armazenamento/arquivo --- */
-int arquivo_abrir(arquivo_t *a, const char *data) {
+/* A origem fica FORA do diario e num global proprio: o diario e comparado por
+ * igualdade exacta em oito asserçoes, e acrescentar um campo a linha obrigava a
+ * reescrever todas sem provar mais nada. */
+static char g_ultima_origem[32];
+
+int arquivo_abrir(arquivo_t *a, const char *data, const char *origem) {
     anotar("abrir %s %s hub=%s", data, a->tipo ? "alarmes" : "leituras", a->hub_id);
+    snprintf(g_ultima_origem, sizeof g_ultima_origem, "%s", origem ? origem : "(nulo)");
     if (g_ret_abrir != 0) return g_ret_abrir;
-    /* Como o de verdade: deixa data_atual e seq prontos, e o descritor aberto.
-     * O `f` nao e NULL para que o arquivo_fechar de mentira o veja. */
+    /* Como o de verdade: deixa data_atual, parte e seq prontos, e o descritor
+     * aberto. O `f` nao e NULL para que o arquivo_fechar de mentira o veja. */
     snprintf(a->data_atual, sizeof a->data_atual, "%s", data);
     a->seq = 1;
+    a->parte = 1;
     a->f = (FILE *)1;
     return 0;
 }
@@ -321,6 +328,10 @@ void test_abre_os_dois_arquivos_do_dia(void) {
     TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
     TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 alarmes hub=HUB-A"));
     TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+    /* O dia comum nasce com origem "normal". Passar aqui uma origem anomala
+     * poria um schema_version 4 num dia em que nada aconteceu — e a Task 5 e
+     * que troca isto por um valor decidido. */
+    TEST_ASSERT_EQUAL_STRING(FORMATO_ORIGEM_NORMAL, g_ultima_origem);
 }
 
 /* A viragem SELA primeiro. O arquivo_abrir fecha o descritor anterior sem selar,
