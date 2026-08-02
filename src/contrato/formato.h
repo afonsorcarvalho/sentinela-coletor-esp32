@@ -54,9 +54,38 @@
 
 int  formato_identificador_valido(const char *valor);
 
+/* Origens validas para o cabecalho de uma parte. Conjunto FECHADO: um valor
+ * fora desta lista e recusado com -1, porque `origem` entra dentro do
+ * `hdr_sig` e o Hub decide auditoria a partir dele. Uma origem inventada
+ * passaria a validacao de assinatura e nao teria significado do outro lado. */
+#define FORMATO_ORIGEM_NORMAL      "normal"
+#define FORMATO_ORIGEM_POS_SELAGEM "reabertura_pos_selagem"
+#define FORMATO_ORIGEM_FALHA_GRAV  "falha_de_gravacao"
+#define FORMATO_ORIGEM_REC_FILA    "recuperacao_fila"
+#define FORMATO_ORIGEM_REC_SEM_ANC "recuperacao_sem_ancora"
+/* Acrescentar aqui obriga a acrescentar tambem em origem_valida(), no
+ * formato.c — esquecer produz uma origem que o firmware recusa em silencio. */
+
 /* Monta o cabecalho canonico (schema_version, tipo_arquivo, ids, colunas...).
  * So coletor_id/hub_id/cliente_id/site_id sao validados — ver o comentario
  * em formato.c.
+ *
+ * PARTE E ORIGEM: `parte` 1 com `origem` "normal" emite o cabecalho de sempre,
+ * em schema_version 3, byte a byte. Qualquer outra combinacao emite
+ * schema_version 4 com `parte`, `seq_inicial`, `continua_de_hash` e `origem`
+ * entre firmware_version e colunas. E deliberado que o dia comum nao mude: o
+ * Hub so precisa aprender o formato novo para os arquivos que nasceram de uma
+ * anomalia, e um coletor que nunca falhe nunca emite um v4.
+ *
+ * `continua_de_hash` a NULL escreve "N/A" — e o caso da primeira parte, que
+ * nao continua de nada; qualquer `parte > 1` exige um `continua_de_hash` nao
+ * nulo, e quando presente ele tem de ser 64 hex (mesmo formato de
+ * sha256_hex) ou e recusado com -1. Sem essa checagem um `continua_de_hash`
+ * vindo do hash_final lido do cartao — o unico campo aqui que NAO passa pela
+ * limpeza do config_agente.c — poderia forjar um "# origem: normal" antes do
+ * real e enganar um parser que pega a primeira ocorrencia. `parte` e
+ * `seq_inicial` tambem sao recusados a zero.
+ *
  * Se `saida` for curto demais, devolve -1 mas `saida` fica com o cabecalho
  * TRUNCADO (mesmo caminho de formato_rodape, nao o de intocado das duas
  * funcoes de linha) — quem alimentar formato_hash_seed com isto sem checar
@@ -65,7 +94,9 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
                               const char *coletor_id, const char *hub_id,
                               const char *fingerprint, const char *data_referencia,
                               const char *timezone_offset, const char *firmware_version,
-                              const char *cliente_id, const char *site_id);
+                              const char *cliente_id, const char *site_id,
+                              unsigned parte, unsigned seq_inicial,
+                              const char *continua_de_hash, const char *origem);
 
 /* Semeia a cadeia de hash: SHA-256 do cabecalho canonico. Alimentar com o
  * cabecalho ANTES de acrescentar hdr_sig — o seed e sobre o cabecalho
@@ -115,5 +146,35 @@ int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
  * nao gravar `saida` nesse caminho. */
 int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
                    const char *assinatura_b64, const char *campo_total);
+
+/* Le `total` e `hash_final` de um rodape ja selado. `texto` e a CAUDA do
+ * arquivo, nao o arquivo inteiro -- quem chama le os ultimos bytes, TERMINA O
+ * BUFFER EM '\0' e passa-o aqui, porque um dia com 30000 linhas nao cabe na
+ * RAM desta placa. Sem o terminador isto le para alem do buffer.
+ *
+ * Aceita "total_linhas" (leituras) e "total_eventos" (alarmes). Devolve 0 em
+ * sucesso, -1 se nao ha rodape reconhecivel ou se o hash nao tem os 64 hex
+ * exatos -- um hash curto semeava a cadeia da parte seguinte com lixo, e o dia
+ * inteiro deixava de encadear sem que nada gritasse. */
+int formato_parse_rodape(const char *texto, unsigned *total,
+                         char hash_final[FORMATO_HASH_HEX]);
+
+/* Le `seq_inicial` e `continua_de_hash` do bloco de parte de um cabecalho
+ * canonico. `cabecalho` e o cabecalho canonico INTEIRO e terminado em '\0' --
+ * o mesmo texto que formato_hash_seed recebe, sem o `# hdr_sig:`.
+ *
+ * Devolve 0 so quando os DOIS campos estao la e sao validos; -1 caso
+ * contrario, que e tanto o schema_version 3 (parte 1 comum, sem bloco nenhum)
+ * como o "N/A" da parte 1 com origem anomala. Os dois juntos ou nenhum: semear
+ * a cadeia no hash da parte anterior e ao mesmo tempo recomecar o `seq` em 1
+ * daria um arquivo com numeros repetidos e cadeia intacta -- um erro que passa
+ * pelo validador.
+ *
+ * Existe para a reparacao de cauda. Da parte 2 em diante a cadeia NAO semeia no
+ * hash do proprio cabecalho, e quem relesse o arquivo sem estes dois campos
+ * recalcularia tudo a partir da semente errada, nao bateria na primeira linha e
+ * truncaria a parte inteira. */
+int formato_parse_cabecalho_parte(const char *cabecalho, unsigned *seq_inicial,
+                                  char continua_de_hash[FORMATO_HASH_HEX]);
 
 #endif

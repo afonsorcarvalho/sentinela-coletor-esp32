@@ -449,7 +449,7 @@ void test_resolver_recusa_dois_pontos(void) {
  * VERDADEIRO no comprimento maximo de ids, e nao a fronteira de um `max`
  * inventado pelo teste.
  *
- * Formato do arquivo.h:18 — `<data>_<hub>-<coletor>_<tipo>.<ext>`, a data
+ * Formato do arquivo.h:18 — `<data>_<hub>-<coletor>_<tipo>[.pN].<ext>`, a data
  * PRIMEIRO — com hub_id e coletor_id a 47 (char[48] no config_agente.h). Com
  * o buffer a 128 isto dava 550 a um RETR de um `.parcial` legitimo, e quem
  * fosse debugar ia procurar credenciais e ACLs, nao comprimento de caminho.
@@ -466,18 +466,20 @@ void test_resolver_aceita_o_nome_mais_longo_que_o_coletor_gera(void) {
     memset(id_h, 'H', 47); id_h[47] = '\0';
     memset(id_c, 'C', 47); id_c[47] = '\0';
 
-    snprintf(nome, sizeof nome, "2026-07-31_%s-%s_leituras.parcial", id_h, id_c);
-    TEST_ASSERT_EQUAL_INT(123, (int)strlen(nome));
+    /* `.p99` incluido: com as partes encadeadas o coletor gera mesmo este nome,
+     * e e ele o mais longo — a parte 99 e o teto do ARQUIVO_PARTES_MAX. */
+    snprintf(nome, sizeof nome, "2026-07-31_%s-%s_leituras.p99.parcial", id_h, id_c);
+    TEST_ASSERT_EQUAL_INT(127, (int)strlen(nome));
     snprintf(esperado, sizeof esperado, RAIZ "/%s", nome);
     /* `max` e o buffer real da sessao, que e o que o ftp_processar usa. */
     TEST_ASSERT_EQUAL_INT(0, resolver("/", nome, p, FTP_CAMINHO_MAX));
     TEST_ASSERT_EQUAL_STRING(esperado, p);
 
-    /* E o `.corrompido` do arquivo.c:266, que e o que mais se quer poder
+    /* E o `.corrompido` do arquivo.c:367, que e o que mais se quer poder
      * puxar daqui — e o mais longo de todos. */
     char aparte[NOME_FOLGA];
     snprintf(aparte, sizeof aparte, "%s.corrompido", nome);
-    TEST_ASSERT_EQUAL_INT(134, (int)strlen(aparte));
+    TEST_ASSERT_EQUAL_INT(138, (int)strlen(aparte));
     snprintf(esperado, sizeof esperado, RAIZ "/%s", aparte);
     TEST_ASSERT_EQUAL_INT(0, resolver("/", aparte, p, FTP_CAMINHO_MAX));
     TEST_ASSERT_EQUAL_STRING(esperado, p);
@@ -488,7 +490,7 @@ void test_retr_do_parcial_mais_longo_e_servido(void) {
     char id_h[48], id_c[48], linha[NOME_FOLGA];
     memset(id_h, 'H', 47); id_h[47] = '\0';
     memset(id_c, 'C', 47); id_c[47] = '\0';
-    snprintf(linha, sizeof linha, "RETR 2026-07-31_%s-%s_leituras.parcial",
+    snprintf(linha, sizeof linha, "RETR 2026-07-31_%s-%s_leituras.p99.parcial",
              id_h, id_c);
     autenticar();
     TEST_ASSERT_EQUAL_INT(0, cmd(linha));

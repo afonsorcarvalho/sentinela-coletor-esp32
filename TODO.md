@@ -202,6 +202,37 @@ telemetria nao e retido.
 - [ ] Decidir o que fazer com as leituras do resto do dia: hoje evaporam. Uma
   saida barata e um `<dia>_leituras.txt.pos-selagem` que o validador ignora mas
   que ao menos guarda o que se mediu.
+- [ ] **O teto de 99 partes reintroduz este mesmo defeito.** `ARQUIVO_PARTES_MAX`
+  (`src/armazenamento/arquivo.c:37`) faz o `montar_caminhos` recusar a parte 100 e
+  a Task 4 trata isso como erro de abertura. Um reboot em ciclo com o dia ja
+  selado gasta uma parte por arranque: a partir da 99a o coletor volta a ficar
+  mudo ate a meia-noite. Sem codigo agora — entra no mesmo aviso de
+  `"gravando": false`, que e o que faz o caso deixar de ser silencioso.
+
+### Apanhado na revisao da Task 4 — partes encadeadas (2026-08-02)
+
+Nao bloqueia nada e nao se corrigiu agora, mas corrompe **a tecnica em que este
+projeto mais se apoia**: a ronda de mutacao.
+
+- [ ] **No Windows, `remove()` de um arquivo com descritor aberto falha em
+  SILENCIO, e a falha aparece no teste errado.** Um teste que rebente antes do
+  seu `arquivo_fechar` deixa o descritor aberto — o `TEST_ASSERT` do Unity faz
+  `longjmp` para fora da funcao — e entao o `remove` do `tearDown` e o do `setUp`
+  seguinte falham calados. **O teste seguinte le os bytes do anterior.** Em ronda
+  de mutacao falhar e o NORMAL, portanto a cascata dispara sempre e faz
+  mis-atribuir qual teste matou qual mutante — que e precisamente o numero que a
+  ronda existe para produzir.
+
+  O cabecalho do `test/test_arquivo_cauda/test_cauda.c` ainda promete *"AO
+  CONTRARIO da test_target_arquivo, estes testes sao INDEPENDENTES"*, pelo
+  `setUp` que limpa o diretorio — promessa que so vale enquanto todos passam,
+  que e justamente quando nao e precisa.
+
+  Saida provavel: fechar os descritores no `tearDown` (guardar os `arquivo_t`
+  vivos num estatico do teste), ou conferir o retorno do `remove` no `setUp` e
+  falhar alto em vez de seguir. Enquanto nao se fizer: **desconfiar da primeira
+  falha em cascata de uma ronda de mutacao no Windows** e re-correr o teste
+  suspeito sozinho (`pio test -e native -f <suite>`) antes de acreditar nele.
 
 ### Nada do coletor chega ao Hub, e nada do Hub chega ao server (2026-08-01)
 
@@ -439,6 +470,14 @@ fica em aberto:
   frases deixaram de ser verdade. §5 tambem ganha o `arquivo_selar_orfaos` e a
   regra do instantaneo. **Perguntar ao user antes de mexer** (CLAUDE.md do
   projecto).
+  **Acrescentou-se mais, com as partes encadeadas do dia (Task 4, 2026-08-01):**
+  um dia selado deixou de ser um beco — o `arquivo_abrir` abre a parte seguinte,
+  o nome ganha `.pN` da parte 2 em diante, o cabecalho dessa parte sobe a
+  `schema_version: 4` com `parte`/`seq_inicial`/`continua_de_hash`/`origem`, e a
+  cadeia do DIA passa a atravessar varios arquivos (a parte N semeia no
+  `hash_final` da N-1, nao no proprio cabecalho). O `total_linhas` do rodape
+  passou a ser CUMULATIVO do dia, nao da parte. Sao mudancas de contrato de
+  arquivo assinado, portanto §4/§5 e o que o doc diga sobre o nome do arquivo.
 
 ### Deixado em aberto pela T11 — agente de configuracao (2026-07-30)
 
@@ -872,6 +911,28 @@ so a task de ligacao a coleta pode fechar:
 - [x] T14 — UI: detalhe, diagnóstico, alarme, provisionamento — as quatro telas existem
   (`ui_detalhe.c`, `ui_diag.c`, `ui_alarmes.c`, `ui_config.c`) e foram usadas em bancada.
 - [ ] T15 — Loop principal, rollover, watchdog
+  — **o rollover esta PROVADO em 2026-08-02, num arranque so.** A `COL-ESP32-01`
+  passou 20 h 40 min de soak sem um unico reinicio (uptime 73 546 s medido pelo
+  status retido do MQTT) e virou a meia-noite sozinha:
+  ```
+  2026-08-02_HUB-0001A2F3-COL-ESP32-01_leituras.parcial   nascido 00:00
+  2|2026-08-02T00:00:05-03:00|SNR-ESP32-02|...|5.021|Pa|modbus_rtu|ok
+  174|2026-08-02T00:07:55-03:00|SNR-ESP32-02|...|5.084|Pa|modbus_rtu|ok
+  corpo: 174 linhas   ok: 174   sensor_offline: 0
+  ```
+  Diferente da virada do dia 31, que aconteceu num dia com reinicios no meio,
+  esta foi **limpa**: a mesma instancia do laco que arrancou as 03:28:57 do dia
+  1 fechou o dia e abriu o seguinte. Baixado por FTP no minuto seguinte, nao no
+  dia seguinte — ver [[baixar-a-prova-assim-que-sela]].
+
+  **O que esta virada NAO prova, e vale dizer:** ela abriu um dia novo depois de
+  20 h em que a placa nao gravou NADA, porque o `2026-08-01` estava selado desde
+  as 03:28 e o `s_dia_recusado` a fez parar de olhar para o cartao. A virada
+  funcionou; o dia inteiro antes dela e o defeito que o plano das partes
+  encadeadas esta a consertar.
+
+  Falta da T15: o watchdog, e exercitar a virada de proposito em vez de esperar
+  por ela.
 - [ ] T16 — Flash encryption + secure boot v2
 - [x] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
   — **CUMPRIDO em 2026-08-01**, placa `COL-ESP32-01` com o N4AIB16 no barramento:

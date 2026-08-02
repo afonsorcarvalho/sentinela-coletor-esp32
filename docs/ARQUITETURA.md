@@ -152,6 +152,7 @@ câmara.
 |---|---|---|
 | SD | `armazenamento/sd.{c,h}` | Monta via SPI (CS pelo CH422G), sonda presença nos dois sentidos (sem pino dedicado), append com flush obrigatório por linha. SD é arquivo permanente — nunca formatado em falha de montagem. Desde a T12 tem **dois donos** (a coleta escreve, o servidor FTP lê) e é isso que desenha o módulo: trava de barramento, lista de ganchos de desmontagem e contador de geração. Ver §4.2. |
 | Arquivo diário | `armazenamento/arquivo.{c,h}` | O `.parcial` com cabeçalho e `hdr_sig`, uma linha assinada por leitura, retoma da cadeia, reparação de cauda e selagem para `.txt`. Verifica CADA linha ao retomar, ao contrário do `hub/arquivo_diario.py`, que confia no ficheiro — no FatFs um corte de energia deixa cauda truncada ou lixo. **Nunca apaga um ficheiro que não consegue provar que não vale nada:** um `.parcial` ilegível vai para `.corrompido`, não é escrito por cima. Ver §4.1 e §5. |
+| Log de eventos | `armazenamento/eventos.{c,h}` | `eventos.log` no cartão, com teto de 256 KB e uma geração de rotação. **Não é prova**: não assinado, não encadeado, apagável sem que nada no dossiê mude. Existe para responder "o que aconteceu aqui" a quem olhar o cartão dias depois — que foi exatamente o que faltou em 2026-08-01. Falha em silêncio de propósito: um log que impeça a coleta de correr seria pior do que não haver log. Quem precisa de rastro **auditável** escreve o `origem` no cabeçalho assinado (§5), não aqui. |
 | Padrão de aviso | `aviso/padrao.{c,h}` | Módulo puro (sem hardware/FreeRTOS/LVGL): decide *quando* soar, por origem (sensor/sistema) e política de silêncio. |
 | Buzzer | `aviso/buzzer.{c,h}` | Aciona DO0 conforme `padrao.c`; é aqui que vive a inversão de polaridade. |
 
@@ -273,6 +274,21 @@ encontrado em revisão ou na bancada:
   `map`, portanto os seus canais comparariam contagens cruas de ADC contra
   18–22 °C. `config_identidade_completa()` nomeia esse estado e a UI mostra
   "por configurar" em vez de um número que não quer dizer nada.
+- **O laço nunca desiste do dia** — *acrescentado em 2026-08-02, e é a quinta
+  regra porque custou 15 000 leituras*. Havia um `s_dia_recusado`: quando o
+  `arquivo_abrir` dizia que o dia já estava selado, a coleta carimbava a data e
+  **saía antes de olhar para o cartão** até a meia-noite. Em 2026-08-01 a
+  `COL-ESP32-01` mediu 20 h 40 min assim — `online` no MQTT, valores certos na
+  tela, RSSI -52, e nada gravado. O único sinal foi um `ESP_LOGW` no serial,
+  uma vez. Apagar o arquivo do cartão não adiantava: a recusa vivia na RAM.
+  Hoje o dia selado abre uma parte nova (§5) e a falha de gravação também.
+- **Uma recuperação por volta, não por linha.** O `gravar_leitura` corre **por
+  canal**, portanto sem trava uma falha de escrita abria uma parte por linha:
+  com 16 canais o teto de 99 partes queimava em ~7 voltas e o coletor voltava a
+  emudecer — o defeito que a regra acima existe para fechar, por porta nova.
+  `s_recuperou_nesta_volta` limita a uma; a segunda entrada larga e sai.
+- **`eventos_registrar` só nas transições.** São dois `fopen` num cartão cujo CS
+  mora atrás do expansor I2C. Nunca por leitura.
 
 Tudo isto corre na **tarefa de coleta**, e tem de continuar assim — mas a razão
 mudou na T12. **Já não é o barramento**: o `sd.c` passou a serializá-lo, e é
@@ -343,11 +359,12 @@ Formalmente definido no repositório Python `odoo_sentinela`
 reimplementado byte a byte em `src/contrato/formato.{c,h}` +
 `src/crypto/{sha256,base64,assinador}`.
 
-**Formato do arquivo** (schema_version 3 — divergente do spec histórico
+**Formato do arquivo** (schema_version 3 e 4 — divergente do spec histórico
 `esp32_coletor_spec.md`, que descreve WiFi/Ethernet e assinatura por dia, já
 desatualizado):
 
-- Dois arquivos diários por coletor: leituras e alarmes.
+- Dois arquivos diários por coletor: leituras e alarmes. **Um dia pode ocupar
+  mais de um arquivo** — ver "Partes do dia" abaixo.
 - Colunas de leitura (`COLUNAS_LEITURAS`):
   `seq|timestamp|sensor_id|area_id|tipo_medida|valor|unidade|protocolo_origem|status_leitura|cert_ver|cal_ganho|cal_offset|hash|sig`
 - Colunas de alarme (`COLUNAS_ALARMES`):
@@ -360,7 +377,9 @@ desatualizado):
 - **Cadeia de hash**: semente = `SHA256(cabeçalho canônico)`
   (`formato_hash_seed`); cada linha = `SHA256(hash_anterior + linha sem hash
   e sem sig)`. A cadeia não atravessa a meia-noite — cada dia começa uma
-  cadeia nova a partir do próprio cabeçalho.
+  cadeia nova. **Mas atravessa arquivos dentro do mesmo dia**: a semente de uma
+  parte 2+ é o `hash_final` da parte anterior, e não o hash do próprio
+  cabeçalho.
 - **Assinatura**: ECDSA P-256/SHA-256, **por linha**, não uma assinatura
   diária. O rodapé (`formato_rodape`) sela o arquivo com
   `total_linhas`/`total_eventos`, `hash_final` (hash da última linha) e uma
@@ -378,6 +397,46 @@ desatualizado):
   recomeçar; arquivo de alarmes é gerado e selado todo dia mesmo com zero
   eventos (prova positiva de monitoramento); timestamps ISO-8601 com offset,
   segundos, sem microssegundos.
+
+**Partes do dia** (schema_version 4) — *acrescentado em 2026-08-02*
+
+Um dia selado não se reabre: escrever por cima de um arquivo assinado é perder
+prova. Mas parar de gravar por causa disso também é. A saída é um arquivo novo
+para o mesmo dia, encadeado ao anterior.
+
+Nasce uma parte nova em dois casos, e os dois vêm de anomalia:
+
+| gatilho | `origem` no cabeçalho |
+|---|---|
+| o dia já estava selado quando a coleta o foi abrir | `reabertura_pos_selagem` |
+| uma gravação falhou e o dia foi largado | `falha_de_gravacao` |
+
+- **O dia comum não muda.** Parte 1 com `origem: normal` emite o cabeçalho
+  `schema_version: 3` de sempre, byte a byte, no caminho de sempre. Um coletor
+  que nunca falhe nunca emite um v4. Foi decisão deliberada: o Hub só precisa
+  aprender o formato novo para os arquivos que nasceram de um problema.
+- **Nome:** `<data>_<hub>-<coletor>_<tipo>[.pN].<parcial|txt>`, com `.pN` só da
+  parte 2 em diante, `N` até `ARQUIVO_PARTES_MAX` (99).
+- **Cabeçalho v4** acrescenta, entre `firmware_version` e `colunas` e dentro do
+  `hdr_sig`: `parte`, `seq_inicial`, `continua_de_hash` e `origem`. `origem` é
+  um conjunto **fechado** — um valor fora dele é recusado em vez de assinado,
+  porque é por ele que o Hub decide auditoria.
+- **`seq` é contínua ao longo do dia**, atravessando as partes. Um `seq` que
+  pula é buraco, não estilo.
+- **O `total_linhas` do rodapé passou a ser cumulativo do DIA**, não da parte.
+  Uma parte 2 com duas linhas declara `total_linhas: 5` se a parte 1 teve três.
+  Isso muda a conferência anti-truncamento de lugar: deixa de ser
+  `len(corpo) == total_linhas` por arquivo e passa a ser do ingestor, sobre o
+  dia encadeado. **Um validador que insista na igualdade por arquivo recusa toda
+  parte 2+.**
+- **Teto de 99 partes**, e ele reintroduz o defeito original: um reinício em
+  ciclo com o dia selado gasta uma parte por arranque, e da 99ª em diante o
+  coletor volta a ficar mudo até a meia-noite. Registrado no `TODO.md`; o
+  conserto é o aviso de `gravando: false`, que faz o caso deixar de ser
+  silencioso.
+
+Desenho completo em
+`docs/superpowers/specs/2026-08-01-toda-medida-tem-destino-design.md`.
 
 **Identidade e assinatura** (`crypto/assinador.{c,h}`):
 

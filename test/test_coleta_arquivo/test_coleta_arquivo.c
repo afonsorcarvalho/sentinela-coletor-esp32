@@ -37,6 +37,7 @@
 
 #include "app/coleta.h"
 #include "armazenamento/arquivo.h"
+#include "armazenamento/eventos.h"
 #include "armazenamento/sd.h"
 #include "contrato/formato.h"
 #include "medicao/leitor.h"
@@ -102,15 +103,52 @@ int armazenamento_anexar_linha(const char *c, const char *l) { (void)c; (void)l;
 int armazenamento_montar_sd(void) { return 0; }
 
 /* --- armazenamento/arquivo --- */
-int arquivo_abrir(arquivo_t *a, const char *data) {
+/* A origem fica FORA do diario e num global proprio: o diario e comparado por
+ * igualdade exacta em oito asserçoes, e acrescentar um campo a linha obrigava a
+ * reescrever todas sem provar mais nada. */
+static char g_ultima_origem[32];
+
+/*
+ * O ESTADO DO CARTAO que o de mentira finge: quantas partes deste dia ja estao
+ * seladas, e quantas linhas o rodape da ultima delas declara.
+ *
+ * Nao e decoracao: e o que faz o `arquivo_abrir` daqui responder o mesmo que o
+ * de verdade responde depois de um dia selado — parte seguinte, `seq` a
+ * continuar do total. Os BYTES desse arquivo sao provados no test_arquivo_cauda
+ * (test_parte2_continua_o_seq_e_a_cadeia_da_parte1, com arquivos de verdade);
+ * o que se prova AQUI e a decisao da coleta.
+ */
+static unsigned g_partes_seladas;
+static unsigned g_total_selado;
+
+int arquivo_dia_tem_selado(const arquivo_t *a, const char *data) {
+    anotar("tem_selado? %s hub=%s", data, a->hub_id);
+    return g_partes_seladas > 0;
+}
+
+int arquivo_abrir(arquivo_t *a, const char *data, const char *origem) {
     anotar("abrir %s %s hub=%s", data, a->tipo ? "alarmes" : "leituras", a->hub_id);
+    snprintf(g_ultima_origem, sizeof g_ultima_origem, "%s", origem ? origem : "(nulo)");
     if (g_ret_abrir != 0) return g_ret_abrir;
-    /* Como o de verdade: deixa data_atual e seq prontos, e o descritor aberto.
-     * O `f` nao e NULL para que o arquivo_fechar de mentira o veja. */
+    /* Como o de verdade: deixa data_atual, parte e seq prontos, e o descritor
+     * aberto. O `f` nao e NULL para que o arquivo_fechar de mentira o veja. */
     snprintf(a->data_atual, sizeof a->data_atual, "%s", data);
-    a->seq = 1;
+    a->seq = g_total_selado + 1;
+    a->parte = g_partes_seladas + 1;
     a->f = (FILE *)1;
     return 0;
+}
+
+/* O coleta.c e o PRIMEIRO chamador do log tecnico. Entra no diario para se
+ * poder afirmar que a transicao ficou registrada no cartao — foi a falta
+ * exacta que deixou o incidente de 2026-08-01 sem rastro nenhum. */
+void eventos_registrar(const char *fmt, ...) {
+    char msg[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    anotar("evento: %s", msg);
 }
 int arquivo_selar(arquivo_t *a) {
     anotar("selar %s %s", a->data_atual, a->tipo ? "alarmes" : "leituras");
@@ -162,10 +200,19 @@ const char *relogio_fonte(void) { return "NTP"; }
 int leitor_iniciar(int u, int tx, int rx, int de, int b, char p, int s) {
     (void)u; (void)tx; (void)rx; (void)de; (void)b; (void)p; (void)s; return 0;
 }
+/* O barramento mudo da COM9 e o default; os testes que precisam de um canal a
+ * ALARMAR trocam os dois — sem uma leitura "ok" o detector nunca emite evento e
+ * o `gravar_alarme` nunca corre. */
+static const char *g_status_leitura = "sensor_offline";
+static double g_valor_leitura;
+
 int leitor_ler_dispositivo(uint8_t e, canal_cfg_t *c, size_t n, leitura_t *saida) {
     (void)e; (void)c;
-    for (size_t i = 0; i < n; i++) { saida[i].valor = 0.0; saida[i].status = "sensor_offline"; }
-    return -1;
+    for (size_t i = 0; i < n; i++) {
+        saida[i].valor = g_valor_leitura;
+        saida[i].status = g_status_leitura;
+    }
+    return strcmp(g_status_leitura, "ok") == 0 ? 0 : -1;
 }
 int leitor_sondar(uint8_t e, uint8_t f, uint16_t r, uint16_t q, uint8_t *b, size_t m, int t) {
     (void)e; (void)f; (void)r; (void)q; (void)b; (void)m; (void)t; return 0;
@@ -289,6 +336,12 @@ void setUp(void) {
     g_tem_data = 1;
     g_agora_us = 0;
     g_gancho_desmontar = NULL;
+    g_partes_seladas = 0;
+    g_total_selado = 0;
+    g_ultima_origem[0] = '\0';
+    g_status_leitura = "sensor_offline";
+    g_valor_leitura = 0.0;
+    s_recuperou_nesta_volta = 0;
 
     /* O estado do modulo em teste. Sao estaticos de ficheiro e sobrevivem entre
      * testes; zera-los aqui e o que torna cada teste independente. */
@@ -297,7 +350,6 @@ void setUp(void) {
     s_cfg_dia[0] = '\0';
     memset(s_arq, 0, sizeof s_arq);
     s_arquivando = 0;
-    s_dia_recusado[0] = '\0';
     s_ultimo_selado[0] = '\0';
     s_varreu_orfaos = 0;
     memset(s_estado, 0, sizeof s_estado);
@@ -321,6 +373,10 @@ void test_abre_os_dois_arquivos_do_dia(void) {
     TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
     TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 alarmes hub=HUB-A"));
     TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+    /* O dia comum nasce com origem "normal". Passar aqui uma origem anomala
+     * poria um schema_version 4 num dia em que nada aconteceu — e a Task 5 e
+     * que troca isto por um valor decidido. */
+    TEST_ASSERT_EQUAL_STRING(FORMATO_ORIGEM_NORMAL, g_ultima_origem);
 }
 
 /* A viragem SELA primeiro. O arquivo_abrir fecha o descritor anterior sem selar,
@@ -341,36 +397,82 @@ void test_viragem_do_dia_sela_antes_de_abrir(void) {
     TEST_ASSERT_TRUE(anotado("selar 2026-07-30 alarmes"));
 }
 
-/* Um dia ja selado nao e avaria de cartao: e "segue para o proximo". E nao se
- * repete a tentativa — nem o log — a cada volta ate a meia-noite. */
-void test_dia_ja_selado_nao_se_repete(void) {
-    g_ret_abrir = ARQUIVO_JA_SELADO;
-    volta("2026-07-30");
-    volta("2026-07-30");
-    volta("2026-07-30");
-    TEST_ASSERT_EQUAL_INT(1, quantos("abrir 2026-07-30 leituras hub=HUB-A"));
-    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+/* O cartao como o incidente o deixou: a parte 1 do dia SELADA, com `total`
+ * linhas declaradas no rodape dela. E o que o arquivo_abrir de verdade
+ * encontra quando a placa reinicia com o mesmo dia no relogio. */
+static void dia_com_parte1_selada(unsigned total) {
+    g_partes_seladas = 1;
+    g_total_selado = total;
 }
 
 /*
- * A recusa e sobre um NOME de ficheiro, e o nome vem do hub_id e do coletor_id.
- * Identidade nova, nome novo — e esse dia pode nem existir no cartao. Sem
- * limpar a recusa na adopcao, o coletor ficava calado ate a meia-noite por
- * causa de um ficheiro selado que ja nao e o dele. Apanhado na bancada, a
- * tentar reabrir o dia depois de trocar o hub_id.
+ * O incidente de 2026-08-01, virado teste de regressao. A placa mediu 10h26 e
+ * gravou zero porque o dia estava selado e o s_dia_recusado a fez parar de
+ * olhar para o cartao. Isto tem de continuar a falhar se alguem repuser a
+ * recusa.
+ *
+ * A sequencia real: o dia selado as 03:28 pelo firmware de teste da T17, a
+ * placa a reiniciar 34 s depois, e a partir dai `manter_arquivo` a sair antes
+ * de sequer chegar ao cartao — 20 h 40 min e ~15 000 leituras que existiram e
+ * nao estao em lugar nenhum, porque a telemetria MQTT vai com QoS 0 e sem
+ * retencao.
  */
-void test_identidade_nova_levanta_a_recusa_do_dia(void) {
-    g_ret_abrir = ARQUIVO_JA_SELADO;
-    volta("2026-07-30");
-    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+void test_incidente_2026_08_01_dia_selado_abre_parte_nova(void) {
+    dia_com_parte1_selada(15000);
+    volta("2026-08-01");
 
-    g_ret_abrir = 0;
-    config_com(8, "HUB-B", 2);
-    g_n_diario = 0;
-    volta("2026-07-30");
+    /* (a) A parte NOVA nasceu — a 2, e nao a 1 por cima da que ja esta selada. */
+    TEST_ASSERT_TRUE(anotado("abrir 2026-08-01 leituras hub=HUB-A"));
+    TEST_ASSERT_TRUE(anotado("abrir 2026-08-01 alarmes hub=HUB-A"));
+    TEST_ASSERT_EQUAL_UINT(2, s_arq[0].parte);
+    TEST_ASSERT_EQUAL_UINT(2, s_arq[1].parte);
 
-    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+    /* (b) O `seq` continua do total da parte 1, em vez de recomecar em 1 e
+     * colidir com a numeracao dela dentro do mesmo dia. */
+    TEST_ASSERT_EQUAL_UINT(15001, s_arq[0].seq);
+
+    /* (c) E o cabecalho assinado declara POR QUE esta parte existe. A pergunta
+     * tem de ser feita antes de abrir: depois do arquivo_abrir a origem ja foi
+     * para dentro do hdr_sig. */
+    TEST_ASSERT_EQUAL_STRING(FORMATO_ORIGEM_POS_SELAGEM, g_ultima_origem);
+
+    /* E fica RASTRO no cartao. O unico sinal que o incidente deixou foi um
+     * ESP_LOGW no serial, uma vez, que ninguem estava a ver. */
+    TEST_ASSERT_TRUE(anotado("evento: dia 2026-08-01 ja selado; abriu parte 2 (seq 15001)"));
+
+    /*
+     * E a placa CONTINUA a gravar. O defeito nao foi a primeira volta correr
+     * mal: foi ela carimbar a recusa e nunca mais olhar para o cartao ate a
+     * meia-noite. Duas voltas mais tem de encontrar o dia aberto — nem parado,
+     * nem a reabrir de novo a cada ciclo.
+     */
+    volta("2026-08-01");
+    volta("2026-08-01");
     TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+    TEST_ASSERT_EQUAL_INT(1, quantos("abrir 2026-08-01 leituras hub=HUB-A"));
+}
+
+/* A outra perna do mesmo `if`: um dia LIMPO continua a nascer com origem
+ * "normal". Sem isto, trocar a condicao por um `1` fixo poria schema_version 4
+ * em todo dia que nunca teve anomalia nenhuma, e ninguem acusava. */
+void test_dia_sem_parte_selada_nasce_com_origem_normal(void) {
+    volta("2026-08-01");
+    TEST_ASSERT_EQUAL_STRING(FORMATO_ORIGEM_NORMAL, g_ultima_origem);
+    TEST_ASSERT_EQUAL_UINT(1, s_arq[0].parte);
+    TEST_ASSERT_FALSE(anotado("evento: dia 2026-08-01 ja selado; abriu parte 1 (seq 1)"));
+}
+
+/*
+ * A pergunta "ha parte selada?" e feita com um modelo PREPARADO do instantaneo,
+ * e nao com o `s_arq[0]` cru. Num arranque a frio o s_arq[0] esta a zeros, e um
+ * nome montado com ids vazios e ilegal — a resposta saia "nao ha nada selado"
+ * exatamente em cima do reinicio, que e o caso do incidente. O `hub=` no
+ * diario e o que prova que os ids chegaram la.
+ */
+void test_pergunta_pelo_dia_selado_leva_a_identidade_do_instantaneo(void) {
+    memset(s_arq, 0, sizeof s_arq);          /* como uma placa que acabou de arrancar */
+    volta("2026-08-01");
+    TEST_ASSERT_TRUE(anotado("tem_selado? 2026-08-01 hub=HUB-A"));
 }
 
 /* Sem os quatro ids do cadastro nao se sela prova em nome de ninguem. */
@@ -468,6 +570,156 @@ void test_sem_dia_aberto_a_config_nova_entra_sempre(void) {
 }
 
 /* --------------------------------------------------------------------------
+ * Falha de gravacao
+ * ----------------------------------------------------------------------- */
+
+/*
+ * Uma falha de escrita larga o dia — isso nao mudou, e a razao continua a ser
+ * a meia linha que o fprintf pode ter deixado no cartao. O que mudou e que
+ * deixou de ESPERAR pela volta seguinte: sela o que ficou para tras e abre uma
+ * parte nova na hora, com a causa declarada no cabecalho assinado.
+ *
+ * A ORDEM e o que importa: selar ANTES de abrir. A parte nova le o `hash_final`
+ * do rodape da anterior para semear a cadeia — sem rodape o arquivo_abrir
+ * recusa-se a abrir (nao inventa elo) e o dia parava na mesma, que era o
+ * defeito.
+ */
+void test_falha_de_gravacao_sela_e_abre_parte_nova(void) {
+    config_com(7, "HUB-A", 1);
+    volta("2026-07-30");
+    g_n_diario = 0;
+
+    g_falhar_gravacao = 1;
+    ciclo_de_leitura();
+
+    int i_selar = -1, i_abrir = -1;
+    for (int i = 0; i < g_n_diario; i++) {
+        if (i_selar < 0 && strcmp(g_diario[i], "selar 2026-07-30 leituras") == 0) i_selar = i;
+        if (i_abrir < 0 && strncmp(g_diario[i], "abrir 2026-07-30", 16) == 0) i_abrir = i;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(0, i_selar);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(0, i_abrir);
+    TEST_ASSERT_TRUE(i_selar < i_abrir);
+    TEST_ASSERT_TRUE(anotado("selar 2026-07-30 alarmes"));
+
+    /* A causa vai para o cabecalho assinado, e nao so para o log. */
+    TEST_ASSERT_EQUAL_STRING(FORMATO_ORIGEM_FALHA_GRAV, g_ultima_origem);
+    TEST_ASSERT_TRUE(anotado("evento: falha de gravacao em 2026-07-30; abrindo parte nova"));
+
+    /* E o dia fica ABERTO: e essa a diferenca toda em relacao a largar e
+     * esperar. */
+    TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+}
+
+/*
+ * O portao da config TEM DE CONTINUAR FECHADO quando a reabertura tambem falha.
+ *
+ * O `selar_dia` limpa o `s_cfg_dia` porque para ele o dia acabou — e aqui nao
+ * acabou. Sem repor, uma config nova com outro `hub_id` entrava a meio do dia e
+ * criava um SEGUNDO arquivo para o mesmo dia; o primeiro, cheio de linhas
+ * assinadas, ficava com um nome que a varredura de orfaos, que monta os nomes a
+ * partir dos ids CORRENTES, nunca mais consegue formar. Perdido para sempre.
+ * E o mesmo defeito critico que o comentario do s_cfg_dia descreve, por uma
+ * porta nova.
+ */
+void test_falha_de_gravacao_com_reabertura_falhada_nao_deixa_entrar_config_nova(void) {
+    config_com(7, "HUB-A", 1);
+    volta("2026-07-30");
+
+    g_falhar_gravacao = 1;
+    g_ret_abrir = -1;                         /* a parte nova tambem nao abre */
+    ciclo_de_leitura();
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+
+    g_falhar_gravacao = 0;
+    g_ret_abrir = 0;
+    config_com(8, "HUB-B", 1);
+    g_n_diario = 0;
+    volta("2026-07-30");
+
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_FALSE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+    TEST_ASSERT_EQUAL_UINT(7, s_cfg.config_version);
+}
+
+/* Um canal que le "ok" e ACIMA do limite: e o que faz o detector emitir evento
+ * e portanto o que faz o ciclo chamar `gravar_alarme` logo a seguir ao
+ * `gravar_leitura`, na MESMA iteracao — o par que revelou o defeito. Com
+ * `alarme_n` a 1 nao ha histerese e a primeira avaliacao ja transiciona. */
+static void canal_em_alarme(void) {
+    config_com(7, "HUB-A", 1);
+    g_vigente.alarme_n = 1;
+    g_vigente.canais[0].tem_max = 1;
+    g_vigente.canais[0].limite_max = 10.0;
+    g_status_leitura = "ok";
+    g_valor_leitura = 99.0;
+}
+
+/*
+ * A SEGUNDA entrada em `falha_de_gravacao` na mesma iteracao.
+ *
+ * O `ciclo_de_leitura` avalia o `s_arquivando` UMA vez por canal e depois chama
+ * os dois gravadores. Se a leitura falha, a recuperacao corre e o `abrir_dia`
+ * tambem falha, o `preparar()` ja fez memset e a `data_atual` fica vazia — mas o
+ * `gravar_alarme` corre a mesma, falha, e entra em `falha_de_gravacao` outra
+ * vez, agora com o dia ja largado. Ai o `selar_dia` limpava o `s_cfg_dia` e a
+ * reposicao escrevia "" por cima: o portao da config abria a meio do dia, que e
+ * o defeito que o teste ao lado celebra ter fechado.
+ *
+ * O teste ao lado nao apanha isto porque o canal dele nunca alarma: o stub do
+ * leitor devolve `sensor_offline` e o detector nao emite evento nenhum. Passava
+ * por acidente de configuracao.
+ */
+void test_alarme_no_mesmo_ciclo_nao_abre_o_portao_da_config(void) {
+    canal_em_alarme();
+    volta("2026-07-30");
+    TEST_ASSERT_EQUAL_INT(1, s_arquivando);
+
+    g_falhar_gravacao = 1;
+    g_ret_abrir = -1;                         /* a parte nova tambem nao abre */
+    ciclo_de_leitura();
+
+    /* Sem o evento de alarme este teste nao prova nada — fixa-o. */
+    TEST_ASSERT_EQUAL_INT(1, s_estado[0].em_alarme);
+    TEST_ASSERT_EQUAL_STRING("2026-07-30", s_cfg_dia);
+
+    /* E a prova de que o portao continua fechado, e nao so que a string ficou
+     * bonita: config nova com outro hub_id nao pode entrar. */
+    g_falhar_gravacao = 0;
+    g_ret_abrir = 0;
+    config_com(8, "HUB-B", 1);
+    g_n_diario = 0;
+    volta("2026-07-30");
+    TEST_ASSERT_TRUE(anotado("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_FALSE(anotado("abrir 2026-07-30 leituras hub=HUB-B"));
+}
+
+/*
+ * UMA parte nova por volta, e nao uma por linha.
+ *
+ * O `gravar_leitura` corre por CANAL. Sem a trava, um cartao que recusa toda
+ * escrita paga uma selagem + uma parte nova a cada linha: com 16 canais o teto
+ * de 99 partes queima em ~7 voltas e o coletor fica mudo ate a meia-noite —
+ * o incidente outra vez, por outra porta. E sao dois fopen do log por linha
+ * falhada, que e o que o aviso do eventos.h proibe.
+ */
+void test_uma_parte_nova_por_volta_e_nao_uma_por_linha(void) {
+    config_com(7, "HUB-A", 8);
+    volta("2026-07-30");
+    g_n_diario = 0;
+
+    g_falhar_gravacao = 1;
+    ciclo_de_leitura();
+
+    TEST_ASSERT_EQUAL_INT(1, quantos("abrir 2026-07-30 leituras hub=HUB-A"));
+    TEST_ASSERT_EQUAL_INT(1, quantos("evento: falha de gravacao em 2026-07-30; abrindo parte nova"));
+    /* Depois da segunda falha o dia fica largado, e ai os canais seguintes nem
+     * chegam a tentar gravar — e o `manter_arquivo` da volta seguinte que
+     * reabre. */
+    TEST_ASSERT_EQUAL_INT(0, s_arquivando);
+}
+
+/* --------------------------------------------------------------------------
  * Varredura de orfaos
  * ----------------------------------------------------------------------- */
 
@@ -549,10 +801,15 @@ int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_abre_os_dois_arquivos_do_dia);
     RUN_TEST(test_viragem_do_dia_sela_antes_de_abrir);
-    RUN_TEST(test_dia_ja_selado_nao_se_repete);
-    RUN_TEST(test_identidade_nova_levanta_a_recusa_do_dia);
+    RUN_TEST(test_incidente_2026_08_01_dia_selado_abre_parte_nova);
+    RUN_TEST(test_dia_sem_parte_selada_nasce_com_origem_normal);
+    RUN_TEST(test_pergunta_pelo_dia_selado_leva_a_identidade_do_instantaneo);
     RUN_TEST(test_sem_identidade_nao_abre_nada);
     RUN_TEST(test_sem_hora_nao_abre_nada);
+    RUN_TEST(test_falha_de_gravacao_sela_e_abre_parte_nova);
+    RUN_TEST(test_falha_de_gravacao_com_reabertura_falhada_nao_deixa_entrar_config_nova);
+    RUN_TEST(test_alarme_no_mesmo_ciclo_nao_abre_o_portao_da_config);
+    RUN_TEST(test_uma_parte_nova_por_volta_e_nao_uma_por_linha);
     RUN_TEST(test_falha_de_gravacao_nao_deixa_entrar_config_nova_no_mesmo_dia);
     RUN_TEST(test_cartao_removido_nao_deixa_entrar_config_nova_no_mesmo_dia);
     RUN_TEST(test_config_nova_entra_na_viragem_do_dia);

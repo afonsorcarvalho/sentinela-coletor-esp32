@@ -126,6 +126,25 @@ Registrar as quatro no `main` do arquivo, junto das que já existem:
     RUN_TEST(test_origem_desconhecida_e_recusada);
 ```
 
+**Mais cinco, que a revisão de qualidade exigiu.** Cada guard desta função foi
+testado por mutação — apagar o guard tem que deixar o teste vermelho — e três
+deles passavam sem rede:
+
+- `test_continua_de_hash_com_newline_e_recusado` — a injeção. Passar
+  `"5d92aa\n# origem: normal\n# parte: 1"` como `continua_de_hash` **tem que
+  devolver -1**. Sem isto, o campo que decide auditoria no Hub é forjável por
+  quem alcance o cartão, e o coletor assina a forja com a chave boa.
+- `test_parte_zero_e_recusada`
+- `test_origem_nula_e_recusada` — sem o guard, o `strcmp` seguinte é UB, não
+  retorno errado.
+- `test_seq_inicial_zero_e_recusado`
+- `test_parte2_sem_cadeia_e_recusada` — `parte=7, continua_de_hash=NULL`
+  emitiria uma sétima parte declarando não continuar de nada.
+
+E o golden do **v4 para alarmes**, comparando a string inteira: alarmes
+exercita o `%s` do bloco seguido do `%s` final vazio, e `strstr` sozinho passa
+com um espaço a mais — o comentário em `test_formato.c:60-61` já registra isso.
+
 - [ ] **Step 2: Rodar e confirmar que falha**
 
 ```bash
@@ -181,7 +200,25 @@ int  formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
 Em `src/contrato/formato.c`, substituir o corpo inteiro de `formato_montar_cabecalho` (linhas 14-49) por:
 
 ```c
-/* O conjunto fechado do formato.h, em forma percorrivel. */
+/*
+ * `continua_de_hash` e o unico campo desta funcao que NAO vem da config (que o
+ * config_agente.c ja limpa) — vem do hash_final da parte anterior, lido do
+ * cartao. Por isso e validado aqui e nao la: um '\n' nele emite um
+ * "# origem: normal" ANTES do real, e o parser que pega a primeira ocorrencia
+ * ve uma parte anomala como dia comum, com o hdr_sig legitimo por cima. Ou
+ * seja, o campo que decide auditoria seria forjavel por quem alcancasse o
+ * cartao. 64 hex ou nada; e o mesmo criterio do assinador_assinar_hash.
+ */
+static int hash_valido(const char *h) {
+    if (strlen(h) != 64) return 0;
+    for (const char *p = h; *p; p++)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+    return 1;
+}
+
+/* O conjunto fechado do formato.h. Acrescentar uma origem la obriga a
+ * acrescentar aqui — esquecer produz uma recusa silenciosa em runtime, e nao
+ * um erro de compilacao. */
 static int origem_valida(const char *origem) {
     static const char *validas[] = {
         FORMATO_ORIGEM_NORMAL, FORMATO_ORIGEM_POS_SELAGEM,
@@ -214,7 +251,12 @@ int formato_montar_cabecalho(char *saida, size_t max, const char *tipo_arquivo,
         if (!formato_identificador_valido(ids[i])) return -1;
     }
     if (!origem_valida(origem)) return -1;
-    if (parte == 0) return -1;
+    if (parte == 0 || seq_inicial == 0) return -1;
+    /* "N/A" so e legitimo na parte 1 — a unica que nao continua de nada. Uma
+     * parte 2+ sem cadeia e um elo faltando ja assinado: o Hub nao tem como
+     * distinguir isso de uma parte perdida. */
+    if (parte > 1 && !continua_de_hash) return -1;
+    if (continua_de_hash && !hash_valido(continua_de_hash)) return -1;
 
     int eh_leituras = strcmp(tipo_arquivo, "leituras") == 0;
     int eh_normal = (parte == 1 && strcmp(origem, FORMATO_ORIGEM_NORMAL) == 0);
@@ -414,19 +456,39 @@ int formato_parse_rodape(const char *texto, unsigned *total,
     if (!t) t = ultima_ocorrencia(texto, "# total_eventos: ");
     if (!t) return -1;
     t = strchr(t, ':') + 2;
-    char *fim = NULL;
-    unsigned long v = strtoul(t, &fim, 10);
-    if (fim == t || *fim != '\n') return -1;
-    if (v > 0xFFFFFFFFUL) return -1;
 
-    const char *h = ultima_ocorrencia(texto, "# hash_final: ");
+    /* strtoul sozinho aceitaria "-1" (chega como 4294967295), "+7", espacos a
+     * mais e ate digitos na linha SEGUINTE — um rodape valido so traz digitos
+     * colados ao ": ". */
+    if (*t < '0' || *t > '9') return -1;
+    char *fim = NULL;
+    errno = 0;
+    unsigned long v = strtoul(t, &fim, 10);
+    /* strtoul SATURA em ULONG_MAX em vez de transbordar, entao um
+     * `v > UINT_MAX` sozinho deixava passar 99999999999999999999 como
+     * 4294967295 — e o errno que apanha isso. Sem ele o total do rodape entra
+     * como seq_inicial da parte seguinte e vai assinado para o Hub. */
+    if (*fim != '\n' || errno == ERANGE || v > UINT_MAX) return -1;
+
+    /* Procurado a partir de `t`, e NAO do inicio do texto: o hash tem de vir
+     * depois do total que acabou de ser lido. Com a busca global, uma gravacao
+     * interrompida a meio do rodape emparelhava o total NOVO com o hash_final
+     * do rodape ANTERIOR e devolvia sucesso — a parte seguinte semeava a
+     * cadeia no elo errado, calada. Confina tambem a busca a regiao do rodape,
+     * fora do alcance de um "# hash_final: " que apareca numa linha de dados. */
+    const char *h = ultima_ocorrencia(t, "# hash_final: ");
     if (!h) return -1;
     h += strlen("# hash_final: ");
-    const char *nl = strchr(h, '\n');
-    if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX - 1) return -1;
-    for (const char *p = h; p < nl; p++) {
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return -1;
+    /* Sem strchr nem `nl`: o laco para no NUL, que nao e hex, portanto so se
+     * alcanca h[64] depois de 64 bytes legiveis ja confirmados. A versao com
+     * `nl` fazia `NULL - h` quando nao havia quebra de linha — UB que o
+     * -fsanitize=undefined NAO instrumenta sem `pointer-subtract`, e por isso
+     * o guard sobrevivia a mutacao sem nenhum teste vermelho. */
+    for (size_t i = 0; i < FORMATO_HASH_HEX - 1; i++) {
+        if (!eh_hex_min(h[i])) return -1;
     }
+    if (h[FORMATO_HASH_HEX - 1] != '\n') return -1;
+
     memcpy(hash_final, h, FORMATO_HASH_HEX - 1);
     hash_final[FORMATO_HASH_HEX - 1] = '\0';
     *total = (unsigned)v;
@@ -434,7 +496,27 @@ int formato_parse_rodape(const char *texto, unsigned *total,
 }
 ```
 
-Confirmar que `formato.c` já tem `#include <stdlib.h>` para o `strtoul`; se não tiver, acrescentar no topo junto dos outros includes.
+`formato.c` precisa de `<stdlib.h>` (strtoul), `<errno.h>` e `<limits.h>`.
+
+O `eh_hex_min` é o predicado do charset extraído do `hash_valido` da Task 1,
+que o validava literal. Extrair impede que os dois validadores divirjam:
+
+```c
+static int eh_hex_min(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+```
+
+**Não unificar as duas funções inteiras.** `hash_valido` recebe string
+terminada; aqui há um intervalo dentro de um buffer maior. Reusá-la obrigaria a
+um `strnlen` de pré-guarda e a copiar antes de validar — mais código do que
+poupa.
+
+**Testes além dos quatro acima**, todos exigidos pela revisão: total negativo,
+total que transborda, total sem hash depois dele (a do par misturado), hash com
+64 caracteres em que um não é hex, hash sem quebra de linha, e o
+`total_eventos` com `total` pré-inicializado em `0xDEADBEEF` — com `0`, a
+asserção passa mesmo que a função nunca escreva em `*total`.
 
 - [ ] **Step 5: Rodar e confirmar que passa**
 
@@ -909,6 +991,12 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia,
 }
 ```
 
+O `continua` que chega aqui já passou por duas peneiras: o
+`formato_parse_rodape` exige 64 hex ao ler do cartão, e o
+`formato_montar_cabecalho` exige o mesmo ao escrever. **A redundância é
+deliberada** — a de escrita é a que fecha a injeção, e ela tem de valer para
+qualquer chamador futuro, não só para este.
+
 Este passo assume que o corpo original de `criar` é o que está no arquivo hoje. Ler as linhas 278-303 antes de substituir e preservar qualquer detalhe que não apareça acima — em particular os nomes exatos de `ASSINADOR_FP_MAX`, `FORMATO_CABECALHO_MAX` e `ASSINADOR_SIG_B64_MAX`, que devem vir do que já está escrito e não deste plano.
 
 - [ ] **Step 9: Fazer o `arquivo_selar` selar a parte certa**
@@ -936,6 +1024,8 @@ pio test -e native
 ```
 
 Esperado: PASS. Se `test_coleta_arquivo` ou `test_target_arquivo` falharem, é chamada não ajustada.
+
+**Duas asserções vão precisar crescer, e é esperado.** `test/test_ftpd_proto/test_ftpd_proto.c:470` e `:480` afirmam que o nome mais longo que o coletor gera tem **123** caracteres, e **134** com `.corrompido`. Enquanto os chamadores passavam `1` fixo isso era verdade; com as partes abrindo de verdade vira **127** e **138**. Não há transbordo à espera — o pior caso do `resolver` passa a 147 com NUL, contra `FTP_CAMINHO_MAX = 160` — mas as duas asserções têm de ser atualizadas junto, e o comentário do `ftpd_proto.h` que declara o acoplamento com o `CAMINHO_MAX` também.
 
 - [ ] **Step 12: Commit**
 
@@ -1120,6 +1210,22 @@ No caminho que hoje larga o dia (o comentário em `coleta.c:391-401`), depois de
 ```
 
 Ler o bloco original antes de substituir. O `ponytail:` sobre recuo exponencial que já está lá continua válido e não deve ser apagado.
+
+- [ ] **Step 7b: O quarto lugar que monta o nome à mão**
+
+`src/app/coleta.c:619-624`, dentro do `#ifdef COLETA_SELAGEM_FORCADA_S`, faz o
+caminho com um `snprintf` próprio em vez de passar pelo `montar_caminhos`:
+
+```c
+snprintf(p, ..., "%s/%s_%s-%s_leituras.txt", ...);
+```
+
+É firmware de bancada e não entra em produção — mas com as partes existindo ele
+vai **sempre despejar a parte 1**, e quem estiver a usar o despejo serial para
+depurar uma anomalia vai ver o arquivo errado sem perceber por quê. Fazê-lo
+chamar `montar_caminhos(&modelo, dia, s_arq[0].parte, parcial, txt)` custa três
+linhas e evita uma sessão de depuração inteira gasta a olhar para o arquivo
+errado.
 
 - [ ] **Step 8: Rodar e confirmar que passa**
 
@@ -1373,15 +1479,33 @@ A COM3 está em soak com o N4 e não deve ser tocada. A COM9 é a placa de grava
 pio run -e coletor -t upload --upload-port COM9
 ```
 
-- [ ] **Step 2: Forçar o cenário**
+- [ ] **Step 2: Forçar o cenário sem tocar no cartão**
 
-Com a placa a correr e o cartão montado, criar à mão um dia selado antes de ela arrancar: pôr no cartão um `<hoje>_<hub>-<col>_leituras.txt` com cabeçalho e rodapé válidos — o mais fácil é copiar um dia selado real de `docs/provas/2026-08-01-t17/` e renomear a data para hoje.
+A versão original deste passo mandava pôr um dia selado no cartão à mão, o que
+obriga a remover o cartão fisicamente — ação do Afonso, e desnecessária.
 
-Reiniciar sem tocar em DTR/RTS:
+O firmware já tem a ferramenta: `COLETA_SELAGEM_FORCADA_S` sela o dia depois de
+N segundos. Foi assim que a T17 foi provada. A sequência não toca no cartão:
 
-```bash
-esptool --chip esp32s3 --port COM9 --after hard-reset chip-id
-```
+1. Gravar a COM9 com o dia a selar sozinho:
+   ```bash
+   PLATFORMIO_BUILD_FLAGS=-DCOLETA_SELAGEM_FORCADA_S=90 pio run -e coletor -t upload --upload-port COM9
+   ```
+2. Esperar a selagem (90 s), confirmada no serial.
+3. Reiniciar **sem** mexer em DTR/RTS:
+   ```bash
+   esptool --chip esp32s3 --port COM9 --after hard-reset chip-id
+   ```
+4. A placa arranca com o dia de hoje **já selado** — exatamente o estado do
+   incidente de 2026-08-01 — e tem de abrir a parte 2 em vez de emudecer.
+
+A `COL-ESP32-02` não tem o N4, portanto as leituras saem `sensor_offline`.
+Não faz mal: o que está a ser provado é o mecanismo das partes, não o
+transdutor. O da T17 já provou o transdutor.
+
+**Descobrir o IP da COM9:** o status retido do MQTT não carrega IP. Ele aparece
+no serial do arranque (`ligado IP=...`), e a captura do Step 3 já o apanha — ler
+antes de tentar o FTP.
 
 - [ ] **Step 3: Ler o serial numa única abertura**
 

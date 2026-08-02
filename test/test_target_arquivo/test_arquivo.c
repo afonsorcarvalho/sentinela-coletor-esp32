@@ -70,9 +70,9 @@ static arquivo_t novo_arquivo(void) {
 
 void test_abrir_cria_parcial_com_cabecalho_e_hdr_sig(void) {
     remove(PARCIAL);
-    remove(SELADO);   /* arquivo_abrir recusa-se a reabrir um dia ja selado */
+    remove(SELADO);   /* com o `.txt` la, o abrir passaria para a parte 2 */
     arquivo_t a = novo_arquivo();
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, "2026-07-27"));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, "2026-07-27", FORMATO_ORIGEM_NORMAL));
     FILE *f = fopen(PARCIAL, "r");
     TEST_ASSERT_NOT_NULL(f);
     /* static: 2 KB na pilha desta tarefa falseavam a marca de agua que o
@@ -90,7 +90,7 @@ void test_abrir_cria_parcial_com_cabecalho_e_hdr_sig(void) {
 
 void test_registrar_linha_grava_com_assinatura(void) {
     arquivo_t a = novo_arquivo();
-    arquivo_abrir(&a, "2026-07-27");
+    arquivo_abrir(&a, "2026-07-27", FORMATO_ORIGEM_NORMAL);
     /* FORMATO_LINHA_MAX e nao 512: o maximo que uma chamada BEM SUCEDIDA de
      * formato_linha_leitura produz e 577 bytes, e um buffer de 512 devolvia -1
      * em entrada longa mas legal — sem sintoma nenhum aqui. */
@@ -106,7 +106,7 @@ void test_registrar_linha_grava_com_assinatura(void) {
 
 void test_reabrir_retoma_a_cadeia_sem_recomecar(void) {
     arquivo_t a = novo_arquivo();
-    arquivo_abrir(&a, "2026-07-27");
+    arquivo_abrir(&a, "2026-07-27", FORMATO_ORIGEM_NORMAL);
     char hash_antes[FORMATO_HASH_HEX];
     strcpy(hash_antes, a.hash);
     unsigned seq_antes = a.seq;
@@ -117,7 +117,7 @@ void test_reabrir_retoma_a_cadeia_sem_recomecar(void) {
     TEST_ASSERT_EQUAL_UINT(2, seq_antes);
 
     arquivo_t b = novo_arquivo();
-    arquivo_abrir(&b, "2026-07-27");
+    arquivo_abrir(&b, "2026-07-27", FORMATO_ORIGEM_NORMAL);
     TEST_ASSERT_EQUAL_STRING(hash_antes, b.hash);
     TEST_ASSERT_EQUAL_UINT(seq_antes, b.seq);
     /* Fechar os dois: um descritor abandonado sobrevive a tarefa, e o
@@ -151,7 +151,7 @@ void test_cauda_corrompida_e_descartada_na_retomada(void) {
 
 void test_selar_grava_rodape_e_renomeia_para_txt(void) {
     arquivo_t a = novo_arquivo();
-    arquivo_abrir(&a, "2026-07-27");
+    arquivo_abrir(&a, "2026-07-27", FORMATO_ORIGEM_NORMAL);
     TEST_ASSERT_EQUAL_INT(0, arquivo_selar(&a));
     TEST_ASSERT_NULL(fopen(PARCIAL, "r"));
     FILE *f = fopen(SELADO, "r");
@@ -178,7 +178,7 @@ void test_despeja_arquivo_selado_para_o_validador(void) {
     remove(PARCIAL_X);
     remove(SELADO_X);
     arquivo_t a = novo_arquivo();
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA_X));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA_X, FORMATO_ORIGEM_NORMAL));
 
     static const struct { const char *ts; double v; } L[] = {
         {"2026-07-28T08:00:00-03:00", 19.8},
@@ -230,7 +230,7 @@ void test_alarmes_sem_eventos_sela_na_mesma(void) {
     remove(SELADO_A);
     arquivo_t a = novo_arquivo();
     a.tipo = 1;
-    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA_X));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_abrir(&a, DATA_X, FORMATO_ORIGEM_NORMAL));
     TEST_ASSERT_EQUAL_UINT(1, a.seq);
 
     /*

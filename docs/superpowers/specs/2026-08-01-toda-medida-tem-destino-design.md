@@ -209,6 +209,28 @@ Três mudanças no `~/odoo_sentinela`:
 - **Regra nova** — um dia com partes só está completo se todas encadearem. Uma
   parte faltando vira buraco detectável. Hoje um dia truncado passa sem ninguém
   notar.
+- **Regra nova, e a mais fácil de errar** — da parte 2 em diante, o
+  `total_linhas`/`total_eventos` do rodapé é o total do **DIA** até o fim
+  daquela parte, **não** o daquela parte. É ele que vira o `seq_inicial` da
+  parte seguinte, e é o que mantém o `seq` contínuo ao longo do dia.
+
+  Consequências para o Hub, todas obrigatórias:
+
+  - **Não somar os totais das partes** — dá contagem dupla. O total do dia é o
+    da **última** parte.
+  - As linhas de uma parte N são `total(N) - total(N-1)`.
+  - **A conferência de "não falta linha no fim" muda de lugar.** Hoje ela é por
+    arquivo: `len(corpo) == total_linhas`. Com partes isso passa a ser falso —
+    uma parte 2 com duas linhas declara `total_linhas: 5` — e um validador que
+    insista nessa igualdade **recusa toda parte 2+**. A checagem não
+    desaparece; ela sobe para o ingestor, que a faz sobre o dia encadeado
+    inteiro.
+
+  O `docs/CRIPTOGRAFIA-FAQ.md` explica que o rodapé existe porque "cortar
+  linhas do fim faz o arquivo truncado não bater mais com o rodapé". Isso
+  continua verdade para o **dia**, e deixa de ser verdade para o **arquivo**.
+  Quem for escrever o validador tem de ler esta regra antes de tocar no
+  `parse_arquivo`.
 
 ## Como isto conversa com a spec do RTC
 
