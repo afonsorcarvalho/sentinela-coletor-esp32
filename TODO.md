@@ -886,6 +886,28 @@ so a task de ligacao a coleta pode fechar:
 - [x] T14 — UI: detalhe, diagnóstico, alarme, provisionamento — as quatro telas existem
   (`ui_detalhe.c`, `ui_diag.c`, `ui_alarmes.c`, `ui_config.c`) e foram usadas em bancada.
 - [ ] T15 — Loop principal, rollover, watchdog
+  — **o rollover esta PROVADO em 2026-08-02, num arranque so.** A `COL-ESP32-01`
+  passou 20 h 40 min de soak sem um unico reinicio (uptime 73 546 s medido pelo
+  status retido do MQTT) e virou a meia-noite sozinha:
+  ```
+  2026-08-02_HUB-0001A2F3-COL-ESP32-01_leituras.parcial   nascido 00:00
+  2|2026-08-02T00:00:05-03:00|SNR-ESP32-02|...|5.021|Pa|modbus_rtu|ok
+  174|2026-08-02T00:07:55-03:00|SNR-ESP32-02|...|5.084|Pa|modbus_rtu|ok
+  corpo: 174 linhas   ok: 174   sensor_offline: 0
+  ```
+  Diferente da virada do dia 31, que aconteceu num dia com reinicios no meio,
+  esta foi **limpa**: a mesma instancia do laco que arrancou as 03:28:57 do dia
+  1 fechou o dia e abriu o seguinte. Baixado por FTP no minuto seguinte, nao no
+  dia seguinte — ver [[baixar-a-prova-assim-que-sela]].
+
+  **O que esta virada NAO prova, e vale dizer:** ela abriu um dia novo depois de
+  20 h em que a placa nao gravou NADA, porque o `2026-08-01` estava selado desde
+  as 03:28 e o `s_dia_recusado` a fez parar de olhar para o cartao. A virada
+  funcionou; o dia inteiro antes dela e o defeito que o plano das partes
+  encadeadas esta a consertar.
+
+  Falta da T15: o watchdog, e exercitar a virada de proposito em vez de esperar
+  por ela.
 - [ ] T16 — Flash encryption + secure boot v2
 - [x] T17 — Validação E2E contra `ingestao/validador.py` (**critério de aceitação**)
   — **CUMPRIDO em 2026-08-01**, placa `COL-ESP32-01` com o N4AIB16 no barramento:
