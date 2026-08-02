@@ -220,6 +220,50 @@ gravar na virada da meia-noite, 20 h 40 min depois.)
   mudo ate a meia-noite. Sem codigo agora — entra no mesmo aviso de
   `"gravando": false`, que e o que faz o caso deixar de ser silencioso.
 
+### O FTP para de transferir com o coletor de pe, e o MQTT cai junto (2026-08-02)
+
+Apanhado ao tentar puxar o arquivo do dia com **6,2 MB** no soak de 37 h da
+`COL-ESP32-01`. A coleta nao foi afectada em momento nenhum — o que degradou foi
+tudo o que precisa de uma ligacao de DADOS.
+
+O que se mediu, por ordem:
+
+| tentativa | resultado |
+|---|---|
+| `RETR` do `.parcial` de 6,2 MB | timeout, duas vezes |
+| `RETR` de 590 B, tres seguidos na mesma sessao | **OK**, ~1,2 s cada |
+| `RETR` de 30 KB e de 935 B, sessao nova | timeout **os dois** |
+| ligacao de controlo (porta 21, banner 220) | **sempre OK** |
+| `LIST` | falhou durante ~8 min, voltou a 6,5 s |
+| MQTT | caiu (LWT `offline`), voltou sozinho ~6 min depois |
+| uptime | **135 814 s = 37 h 43 min, sem um unico reinicio** |
+| arquivo do dia | continuou a crescer o tempo todo (6 153 378 -> 6 283 432 B) |
+
+**A ligacao de controlo nunca falha; a de dados falha sempre.** E o padrao de
+falta de heap capaz de DMA descrito na `MEMORY.md` — "quando acaba, falha
+disfarcada de cartao, Wi-Fi e MQTT" — e a mesma familia de sintoma que a T12 ja
+custou um dia a diagnosticar, quando 96 KB do pool do LVGL viviam em DRAM
+interna.
+
+- [ ] **Descobrir se um `RETR` abortado pelo CLIENTE liberta o que alocou.** A
+  T12 testou o cartao a sair a meio de um `RETR`; **nao testou o cliente a
+  desistir**. Os dois timeouts de 6 MB foram exactamente isso, e a degradacao
+  comeca a seguir a eles. Um Hub em Wi-Fi mau aborta transferencias como rotina:
+  se cada aborto vazar, a T18 traz este defeito para producao.
+- [ ] **Medir a heap durante uma transferencia grande**, e nao so em repouso. O
+  batimento de 2026-08-01 media 73 kB livres com o FTP **parado**.
+- [ ] **Este e o caso que torna urgente por `heap int min` e `DMA min` no status
+  retido do MQTT** (item ja aberto acima). Nao consegui o numero: o serial da
+  COM3 esta mudo pela armadilha do CDC e reiniciar a placa matava as 37 h de
+  soak. Com a heap no MQTT, a resposta era imediata e sem cabo.
+
+**Ressalva honesta:** nao esta provado que o defeito e do coletor. As
+transferencias que falharam foram todas iniciadas por mim em rajada, e o
+`.parcial` de 6,2 MB e maior do que qualquer coisa que a T12 experimentou (a
+prova dela foi com 1,6 MB). Pode ser vazamento por aborto, pode ser so o
+tamanho, pode ser as duas coisas. **O que esta provado e o sintoma**, e que ele
+nao tocou na coleta.
+
 ### Apanhado na revisao da Task 4 — partes encadeadas (2026-08-02)
 
 Nao bloqueia nada e nao se corrigiu agora, mas corrompe **a tecnica em que este
