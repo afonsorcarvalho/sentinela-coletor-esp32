@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "contrato/formato.h"
 #include "contrato/fmt_num.h"
@@ -233,4 +234,51 @@ int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_fin
                      campo_total, total, hash_final, assinatura_b64);
     if (n < 0 || (size_t)n >= max) return -1;
     return n;
+}
+
+/* Procura a ULTIMA ocorrencia do marcador: um arquivo reaberto por engano
+ * podia ter mais de um rodape, e o que vale e sempre o de baixo. */
+static const char *ultima_ocorrencia(const char *texto, const char *marcador) {
+    const char *achado = NULL, *p = texto;
+    while ((p = strstr(p, marcador)) != NULL) { achado = p; p += strlen(marcador); }
+    return achado;
+}
+
+int formato_parse_rodape(const char *texto, unsigned *total,
+                         char hash_final[FORMATO_HASH_HEX]) {
+    if (!texto || !total || !hash_final) return -1;
+
+    const char *t = ultima_ocorrencia(texto, "# total_linhas: ");
+    if (!t) t = ultima_ocorrencia(texto, "# total_eventos: ");
+    if (!t) return -1;
+    /* O ':' que strchr procura e o proprio ':' do marcador que acabou de dar
+     * match -- "# total_linhas: " ja contem esse caractere, entao ele esta
+     * sempre presente dentro dos bytes ja confirmados por strstr, nunca depois
+     * do fim de `texto`. +2 pula ": " e pousa no primeiro digito, ou no NUL se
+     * o marcador for a ultima coisa no texto -- e o `fim == t` abaixo apanha
+     * esse caso. */
+    t = strchr(t, ':') + 2;
+    char *fim = NULL;
+    unsigned long v = strtoul(t, &fim, 10);
+    if (fim == t || *fim != '\n') return -1;
+    /* unsigned long e 32 bits nesta plataforma (LLP64 do alvo Windows do
+     * env:native), entao strtoul satura em ULONG_MAX == 0xFFFFFFFF e nunca
+     * ultrapassa -- este guard e para quando `unsigned` for menor que
+     * `unsigned long` num outro host, e fica sem teste aqui pelo mesmo motivo
+     * do bloco de 192 bytes em formato_montar_cabecalho: nao ha entrada que o
+     * alcance nesta build. */
+    if (v > 0xFFFFFFFFUL) return -1;
+
+    const char *h = ultima_ocorrencia(texto, "# hash_final: ");
+    if (!h) return -1;
+    h += strlen("# hash_final: ");
+    const char *nl = strchr(h, '\n');
+    if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX - 1) return -1;
+    for (const char *p = h; p < nl; p++) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return -1;
+    }
+    memcpy(hash_final, h, FORMATO_HASH_HEX - 1);
+    hash_final[FORMATO_HASH_HEX - 1] = '\0';
+    *total = (unsigned)v;
+    return 0;
 }

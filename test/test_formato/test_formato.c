@@ -440,6 +440,151 @@ void test_origem_nula_e_recusada(void) {
     TEST_ASSERT_EQUAL_INT(-1, n);
 }
 
+void test_parse_rodape_extrai_total_e_hash(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUCIHseCONeJIU/wEEIQrbJvhnNeAHn72bTYU7E0nrZnHN9AiEA\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(0, formato_parse_rodape(rodape, &total, hash));
+    TEST_ASSERT_EQUAL_UINT(104, total);
+    TEST_ASSERT_EQUAL_STRING(
+        "5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065", hash);
+}
+
+void test_parse_rodape_aceita_total_eventos(void) {
+    const char *rodape =
+        "# total_eventos: 0\n"
+        "# hash_final: 6c9ca5f6fd1190ec9e57e6c8d2cf57e4cfd4665d9f892dd44413968b3c88f739\n"
+        "# assinatura: MEQCIFkqOlw+Ox6GuF/QGVweHxj8fs0qo/4aJ96h97y0rNbd\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(0, formato_parse_rodape(rodape, &total, hash));
+    TEST_ASSERT_EQUAL_UINT(0, total);
+}
+
+void test_parse_rodape_recusa_texto_sem_rodape(void) {
+    const char *corpo = "104|2026-08-01T03:28:23-03:00|SNR-ESP32-01|Bancada|temp|0.0|C\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(corpo, &total, hash));
+}
+
+void test_parse_rodape_recusa_hash_do_tamanho_errado(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# hash_final: 5d92aa\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* Um hash curto (teste acima) e recusado pelo comprimento antes de chegar ao
+ * laco de charset -- esse laco fica sem prova nenhuma. Aqui o hash tem os 64
+ * caracteres certos, com o ULTIMO trocado por maiuscula: passa pelo `!= 64` e
+ * so o laco de charset o pode recusar. Foi exatamente este buraco (charset
+ * sem prova propria) que a Task 1 teve na revisao. */
+void test_parse_rodape_recusa_hash_com_caractere_invalido(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b406A\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* strtoul sem nenhum digito (fim == t) e um caso distinto de "digitos seguidos
+ * de lixo" (proximo teste) -- sao dois ramos do mesmo `if (fim == t || *fim
+ * != '\n')`, e um mutante que apague so um dos dois lados sobrevive se so um
+ * dos dois for exercitado. Valor VAZIO (marcador direto seguido de '\n') e o
+ * unico jeito de isolar fim == t: com "abc\n" o *fim ('a') ja recusa sozinho
+ * pelo outro lado do OR, e o mutante que apaga "fim == t" sobrevive escondido
+ * atras dele -- confirmado por mutacao. */
+void test_parse_rodape_recusa_total_nao_numerico(void) {
+    const char *rodape =
+        "# total_linhas: \n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* Aqui strtoul consome "104" (fim != t) mas o proximo byte e 'x', nao '\n' --
+ * o outro lado do OR acima. */
+void test_parse_rodape_recusa_total_com_lixo_apos_digitos(void) {
+    const char *rodape =
+        "# total_linhas: 104x\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* total_linhas presente, hash_final ausente -- guard separado do "nenhum dos
+ * dois marcadores de total" do teste sem_rodape. */
+void test_parse_rodape_recusa_sem_hash_final(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* Hash com os 64 caracteres certos mas sem '\n' a seguir (fim do texto logo
+ * depois) -- lado `!nl` do `if (!nl || (size_t)(nl - h) != FORMATO_HASH_HEX -
+ * 1)`, distinto do lado "comprimento errado" (esse tem '\n', so que cedo demais). */
+void test_parse_rodape_recusa_hash_sem_quebra_de_linha(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, hash));
+}
+
+/* Um arquivo reaberto por engano pode ter dois rodapes -- o comentario de
+ * ultima_ocorrencia promete que vale o de baixo. Prova positiva: o primeiro
+ * rodape tem total=50/hash de 1s, o segundo tem total=104/hash de 2s, e o
+ * que sai tem de ser o segundo. Trocar ultima_ocorrencia por strstr simples
+ * faz este teste sair 50 em vez de 104. */
+void test_parse_rodape_usa_o_ultimo_rodape(void) {
+    const char *dois_rodapes =
+        "# total_linhas: 50\n"
+        "# hash_final: 111111111111111111111111111111111111111111111111111111111111111a\n"
+        "# assinatura: SIG1\n"
+        "# total_linhas: 104\n"
+        "# hash_final: 222222222222222222222222222222222222222222222222222222222222222b\n"
+        "# assinatura: SIG2\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(0, formato_parse_rodape(dois_rodapes, &total, hash));
+    TEST_ASSERT_EQUAL_UINT(104, total);
+    TEST_ASSERT_EQUAL_STRING(
+        "222222222222222222222222222222222222222222222222222222222222222b", hash);
+}
+
+/* `!texto || !total || !hash_final` sao tres condicoes independentes no mesmo
+ * if -- cada chamada abaixo deixa NULO so um dos tres ponteiros, com os
+ * outros dois validos, para que um mutante que apague so um dos tres termos
+ * nao sobreviva escondido atras dos outros dois. */
+void test_parse_rodape_recusa_ponteiros_nulos(void) {
+    const char *rodape =
+        "# total_linhas: 104\n"
+        "# hash_final: 5d92aafb42cb93df936f1a20594e6a24851184215bc5b2fdf30fdc40cb8b4065\n"
+        "# assinatura: MEUC\n";
+    unsigned total = 0;
+    char hash[FORMATO_HASH_HEX];
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(NULL, &total, hash));
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, NULL, hash));
+    TEST_ASSERT_EQUAL_INT(-1, formato_parse_rodape(rodape, &total, NULL));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_cabecalho_leituras_bate_com_o_python);
@@ -469,5 +614,16 @@ int main(void) {
     RUN_TEST(test_seq_inicial_zero_e_recusado);
     RUN_TEST(test_parte_maior_que_1_sem_continua_de_hash_e_recusada);
     RUN_TEST(test_origem_nula_e_recusada);
+    RUN_TEST(test_parse_rodape_extrai_total_e_hash);
+    RUN_TEST(test_parse_rodape_aceita_total_eventos);
+    RUN_TEST(test_parse_rodape_recusa_texto_sem_rodape);
+    RUN_TEST(test_parse_rodape_recusa_hash_do_tamanho_errado);
+    RUN_TEST(test_parse_rodape_recusa_hash_com_caractere_invalido);
+    RUN_TEST(test_parse_rodape_recusa_total_nao_numerico);
+    RUN_TEST(test_parse_rodape_recusa_total_com_lixo_apos_digitos);
+    RUN_TEST(test_parse_rodape_recusa_sem_hash_final);
+    RUN_TEST(test_parse_rodape_recusa_hash_sem_quebra_de_linha);
+    RUN_TEST(test_parse_rodape_usa_o_ultimo_rodape);
+    RUN_TEST(test_parse_rodape_recusa_ponteiros_nulos);
     return UNITY_END();
 }

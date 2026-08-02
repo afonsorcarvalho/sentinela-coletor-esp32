@@ -147,4 +147,15 @@ int formato_linha_alarme(char *saida, size_t max, const char *hash_anterior,
 int formato_rodape(char *saida, size_t max, unsigned total, const char *hash_final,
                    const char *assinatura_b64, const char *campo_total);
 
+/* Le `total` e `hash_final` de um rodape ja selado. `texto` e a CAUDA do
+ * arquivo, nao o arquivo inteiro -- quem chama le os ultimos bytes e passa-os
+ * aqui, porque um dia com 30 000 linhas nao cabe na RAM desta placa.
+ *
+ * Aceita "total_linhas" (leituras) e "total_eventos" (alarmes). Devolve 0 em
+ * sucesso, -1 se nao ha rodape reconhecivel ou se o hash nao tem os 64 hex
+ * exactos -- um hash curto semeava a cadeia da parte seguinte com lixo, e o dia
+ * inteiro deixava de encadear sem que nada gritasse. */
+int formato_parse_rodape(const char *texto, unsigned *total,
+                         char hash_final[FORMATO_HASH_HEX]);
+
 #endif
