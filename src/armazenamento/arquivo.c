@@ -32,8 +32,8 @@ static const char *TAG = "arquivo";
 
 /* Tecto de partes por dia. Cada parte nasce de uma anomalia — dia selado ou
  * falha de gravacao — portanto 99 num dia so ja e sinal de que ha outra coisa
- * partida. O tecto existe para que uma anomalia em ciclo nao encha a
- * directoria do cartao com milhares de arquivos de uma linha. */
+ * partida. O teto existe para que uma anomalia em ciclo nao encha o
+ * diretorio do cartao com milhares de arquivos de uma linha. */
 #define ARQUIVO_PARTES_MAX 99
 
 /* O cabecalho canonico maior possivel: rotulos fixos (~200) + 4 ids de 47 +
@@ -95,10 +95,13 @@ static int montar_caminhos(const arquivo_t *a, const char *data, unsigned parte,
      * o mesmo nome de sempre, senao o Hub e o FTP passam a ver um arquivo novo
      * onde nada de novo aconteceu.
      *
-     * sufixo[8]: ".p" + o maior `parte` (99, o tecto de ARQUIVO_PARTES_MAX, 2
-     * digitos) + NUL = 5 bytes. O guard de truncamento abaixo fica por isso
-     * INATINGIVEL por construcao — `parte` ja chegou aqui limitado a 99 pelo
-     * guard de cima — mas mede-se na mesma em vez de confiar de olho. */
+     * sufixo[8]: ".p" + o maior `parte` (99, o teto de ARQUIVO_PARTES_MAX, 2
+     * digitos) + NUL = 5 bytes. Os 8 sao folga de proposito, como no
+     * bloco[192] do formato.c: se um dia o teto subir para 999 o buffer
+     * aguenta sem que alguem tenha de refazer a conta. O guard de truncamento
+     * abaixo fica por isso INATINGIVEL por construcao — `parte` ja chegou
+     * aqui limitado a 99 pelo guard de cima — mas mede-se na mesma em vez de
+     * confiar de olho. */
     char sufixo[8];
     if (parte == 1) {
         sufixo[0] = '\0';
@@ -334,7 +337,7 @@ static int criar(arquivo_t *a, const char *parcial, const char *data_referencia)
 int arquivo_abrir(arquivo_t *a, const char *data_referencia) {
     if (!a || !data_referencia) return -1;
 
-    /* 1 fixo por agora: a Task 4 troca por o numero real da parte que a
+    /* 1 fixo por agora: a Task 4 troca pelo numero real da parte que a
      * viragem do dia decidiu abrir. */
     char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
     if (montar_caminhos(a, data_referencia, 1, parcial, txt) != 0) return -1;

@@ -3,11 +3,11 @@
  * e expo-la so para o teste seria pior.
  *
  * Os tres stubs abaixo (assinador_fingerprint, assinador_assinar_hash,
- * armazenamento_montado) nao vem usados por nenhum teste desta suite — so
+ * armazenamento_montado) nao sao usados por nenhum teste desta suite — so
  * montar_caminhos e exercitada aqui — mas o #include do .c traz para esta
  * unidade de compilacao TODAS as funcoes de arquivo.c, incluindo as que os
  * chamam (criar, arquivo_registrar_linha). Sem os stubs o link falha por
- * simbolo indefinido mesmo essas funcoes nunca sendo chamadas em runtime.
+ * simbolo indefinido mesmo que essas funcoes nunca sejam chamadas em runtime.
  * O host_posix.h resolve o mesmo problema para o fsync que forcar_ao_cartao
  * chama e que o CRT do Windows nao tem. */
 #include <unity.h>
@@ -104,6 +104,17 @@ void test_coletor_id_com_barra_e_recusado(void) {
     TEST_ASSERT_EQUAL_INT(-1, montar_caminhos(&a, "2026-08-01", 1, parcial, txt));
 }
 
+void test_parte_no_tecto_e_aceite(void) {
+    /* A fronteira do lado que PASSA. Sem isto, trocar `>` por `>=` no guard do
+     * teto perde a parte 99 e nenhum teste acusa (mutante verificado). */
+    arquivo_t a = modelo();
+    char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
+    TEST_ASSERT_EQUAL_INT(0, montar_caminhos(&a, "2026-08-01",
+                                             ARQUIVO_PARTES_MAX, parcial, txt));
+    TEST_ASSERT_EQUAL_STRING(
+        SD_PONTO_MONTAGEM "/2026-08-01_HUB-0001A2F3-COL-ESP32-01_leituras.p99.parcial", parcial);
+}
+
 /*
  * O que NAO tem teste, de proposito:
  *
@@ -128,5 +139,6 @@ int main(void) {
     RUN_TEST(test_data_com_barra_e_recusada);
     RUN_TEST(test_hub_id_com_barra_e_recusado);
     RUN_TEST(test_coletor_id_com_barra_e_recusado);
+    RUN_TEST(test_parte_no_tecto_e_aceite);
     return UNITY_END();
 }

@@ -15,8 +15,10 @@
  * levar o ficheiro, e e o que distingue "coletor a trabalhar" de "coletor que
  * caiu a meio" quando alguem olha para o cartao.
  *
- * Nome: `<data>_<hub_id>-<coletor_id>_<leituras|alarmes>.<parcial|txt>`. O
- * segmento `<hub>-<coletor>` e redundancia LEGIVEL, nao metadado — os dois ids
+ * Nome: `<data>_<hub_id>-<coletor_id>_<leituras|alarmes>[.pN].<parcial|txt>`. O
+ * `.pN` so aparece da parte 2 em diante (N de 2 a ARQUIVO_PARTES_MAX): o dia
+ * comum continua a produzir exatamente o nome de sempre. O segmento
+ * `<hub>-<coletor>` e redundancia LEGIVEL, nao metadado — os dois ids
  * podem conter '-', portanto o nome nao e reversivel sem ambiguidade. A unica
  * verdade e o cabecalho assinado la dentro; nao escrever parser sobre o nome.
  *

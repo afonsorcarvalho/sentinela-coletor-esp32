@@ -28,15 +28,16 @@
  */
 
 /*
- * A MESMA conta do CAMINHO_MAX do armazenamento/arquivo.c:28, e tem de ficar a
+ * A MESMA conta do CAMINHO_MAX do armazenamento/arquivo.c:31, e tem de ficar a
  * mesma: e este modulo que serve os ficheiros que aquele escreve, portanto se
  * um mudar, o outro muda.
  *
- * Nome (arquivo.h:18): `<data>_<hub_id>-<coletor_id>_<tipo>.<ext>` — a data
- * PRIMEIRO, e os dois ids sao char[48] no config_agente.h. Logo:
+ * Nome (arquivo.h:18): `<data>_<hub_id>-<coletor_id>_<tipo>[.pN].<ext>` — a
+ * data PRIMEIRO, e os dois ids sao char[48] no config_agente.h. Logo:
  *   "/sdcard" (7) + '/' + data (10) + '_' + hub (47) + '-' + coletor (47)
- *   + '_' + "leituras" (8) + ".parcial" (8) + NUL = 132.
- * E o `.corrompido` que o arquivo.c:266 poe de parte acrescenta 11 -> 143, que
+ *   + '_' + "leituras" (8) + ".p99" (4, o maior sufixo de parte, ver
+ *   ARQUIVO_PARTES_MAX) + ".parcial" (8) + NUL = 136.
+ * E o `.corrompido` que o arquivo.c:294 poe de parte acrescenta 11 -> 147, que
  * e precisamente o ficheiro que mais se quer poder puxar daqui para perceber o
  * que se estragou. 160 cobre os dois com folga.
  */

@@ -202,6 +202,12 @@ telemetria nao e retido.
 - [ ] Decidir o que fazer com as leituras do resto do dia: hoje evaporam. Uma
   saida barata e um `<dia>_leituras.txt.pos-selagem` que o validador ignora mas
   que ao menos guarda o que se mediu.
+- [ ] **O teto de 99 partes reintroduz este mesmo defeito.** `ARQUIVO_PARTES_MAX`
+  (`src/armazenamento/arquivo.c:37`) faz o `montar_caminhos` recusar a parte 100 e
+  a Task 4 trata isso como erro de abertura. Um reboot em ciclo com o dia ja
+  selado gasta uma parte por arranque: a partir da 99a o coletor volta a ficar
+  mudo ate a meia-noite. Sem codigo agora — entra no mesmo aviso de
+  `"gravando": false`, que e o que faz o caso deixar de ser silencioso.
 
 ### Nada do coletor chega ao Hub, e nada do Hub chega ao server (2026-08-01)
 
