@@ -10,7 +10,7 @@
  * exatamente o que faltou no incidente de 2026-08-01, em que o unico sinal
  * de que a placa tinha parado de gravar era um ESP_LOGW no serial, uma vez.
  *
- * Quem precisa de deixar rasto AUDITAVEL escreve no cabecalho assinado da
+ * Quem precisa de deixar rastro AUDITAVEL escreve no cabecalho assinado da
  * parte (`origem`), nao aqui.
  */
 
@@ -22,6 +22,8 @@
  * hora. Falha em silencio: um log que impede a coleta de correr seria pior
  * do que nao haver log. Sem cartao montado nao faz nada.
  */
+/* Para anomalias, nao para o ritmo da coleta: sao dois fopen por evento num
+ * cartao cujo CS mora atras do expansor I2C. Nao chamar por leitura. */
 void eventos_registrar(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #endif

@@ -348,6 +348,70 @@ void test_proxima_parte_e_zero_com_data_invalida(void) {
     TEST_ASSERT_EQUAL_UINT(0, proxima_parte(&a, "2026-8-1", parcial, txt));
 }
 
+/* ------------------------------------------- arquivo_dia_tem_selado ------ */
+
+/*
+ * A pergunta que a coleta faz ANTES de abrir, para escolher a `origem`. Olha so
+ * para a parte 1 — as partes selam-se por ordem — e por isso o `.txt` dela e a
+ * resposta inteira.
+ */
+void test_dia_tem_selado_ve_o_txt_da_parte1(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    stub_marcar(BASE ".txt");
+    TEST_ASSERT_EQUAL_INT(1, arquivo_dia_tem_selado(&a, "2026-08-01"));
+}
+
+void test_dia_vazio_nao_tem_selado(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, "2026-08-01"));
+}
+
+/*
+ * Um `.parcial` e um trecho ABERTO, nao selado. Confundi-los poria `origem:
+ * reabertura_pos_selagem` — e portanto um schema_version 4 — na retomada
+ * banal de um dia que a energia apanhou a meio, em que nada de anomalo
+ * aconteceu. E o que separa este `existe(txt)` de um `existe(parcial)`.
+ */
+void test_parcial_aberto_nao_conta_como_selado(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    stub_marcar(BASE ".parcial");
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, "2026-08-01"));
+}
+
+/*
+ * Cartao ilegivel e 0 e nao 1, e isso e uma decisao e nao um descuido: o
+ * `existe()` devolve -1 para "nao se sabe", e um `!= 0` no lugar do `== 1`
+ * lia-o como "esta selado". O pior que o 0 faz e nascer uma parte com `origem:
+ * normal`; o `== 1` ao contrario poria uma origem anomala num dia limpo. Quem
+ * NAO pode adivinhar e o arquivo_abrir, e esse tem o seu proprio guard.
+ */
+void test_cartao_ilegivel_nao_conta_como_selado(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    s_ilegivel = 1;
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, "2026-08-01"));
+}
+
+/* Nome ilegal nao chega a olhar para o cartao. Sem este guard o `txt` ia para o
+ * `existe()` por preencher. */
+void test_dia_tem_selado_com_data_invalida_e_zero(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    stub_marcar(BASE ".txt");
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, "2026-8-1"));
+}
+
+void test_dia_tem_selado_recusa_ponteiros_nulos(void) {
+    arquivo_t a = modelo();
+    stub_reset();
+    stub_marcar(BASE ".txt");
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(NULL, "2026-08-01"));
+    TEST_ASSERT_EQUAL_INT(0, arquivo_dia_tem_selado(&a, NULL));
+}
+
 /* ---------------------------------------------- guards do arquivo_abrir --- */
 
 void test_abrir_recusa_ponteiros_nulos(void) {
@@ -424,6 +488,12 @@ int main(void) {
     RUN_TEST(test_proxima_parte_e_zero_se_uma_parte_so_nao_se_le);
     RUN_TEST(test_proxima_parte_chega_ao_teto);
     RUN_TEST(test_proxima_parte_e_zero_com_data_invalida);
+    RUN_TEST(test_dia_tem_selado_ve_o_txt_da_parte1);
+    RUN_TEST(test_dia_vazio_nao_tem_selado);
+    RUN_TEST(test_parcial_aberto_nao_conta_como_selado);
+    RUN_TEST(test_cartao_ilegivel_nao_conta_como_selado);
+    RUN_TEST(test_dia_tem_selado_com_data_invalida_e_zero);
+    RUN_TEST(test_dia_tem_selado_recusa_ponteiros_nulos);
     RUN_TEST(test_abrir_recusa_ponteiros_nulos);
     RUN_TEST(test_abrir_recusa_parcial_com_estado_desconhecido);
     RUN_TEST(test_abrir_recusa_quando_nao_ha_parte_livre);

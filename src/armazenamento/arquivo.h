@@ -22,16 +22,10 @@
  * podem conter '-', portanto o nome nao e reversivel sem ambiguidade. A unica
  * verdade e o cabecalho assinado la dentro; nao escrever parser sobre o nome.
  *
- * CONVENCAO DE RETORNO: 0 em sucesso, negativo em erro. Dois erros tem codigo
- * proprio porque nao sao falhas — sao respostas que quem chama tem de saber
+ * CONVENCAO DE RETORNO: 0 em sucesso, negativo em erro. UM erro tem codigo
+ * proprio porque nao e uma falha — e uma resposta que quem chama tem de saber
  * distinguir de "o cartao esta partido":
  */
-
-/* OBSOLETO desde as partes encadeadas. O `arquivo_abrir` nao devolve mais isto:
- * um dia selado deixou de ser um beco e passou a ser "abre a parte seguinte".
- * Fica definido para que um chamador antigo que ainda o compare nao passe a
- * comparar com um valor de outra coisa. Remover quando nao restar comparacao. */
-#define ARQUIVO_JA_SELADO (-2)
 
 /* O `.parcial` nao tem um `# hdr_sig:` completo, com o seu '\n', portanto nao
  * ha cabecalho de onde tirar a semente da cadeia.
@@ -94,6 +88,27 @@ typedef struct {
  * para decidir auditoria. Passar FORMATO_ORIGEM_NORMAL no caminho comum.
  */
 int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem);
+
+/*
+ * 1 se este dia ja tem alguma parte SELADA, 0 se nao (e 0 tambem quando o
+ * cartao nao responde — ver abaixo).
+ *
+ * Existe para quem chama poder decidir a `origem` ANTES de abrir, que e a
+ * unica altura em que ela ainda entra no cabecalho assinado. Depois do
+ * arquivo_abrir o `a->parte` ja diz o mesmo, mas ai e tarde.
+ *
+ * Olha SO para a parte 1: as partes selam-se por ordem, portanto "a 1 esta
+ * selada" e "ha alguma selada" sao a mesma pergunta. Varrer as 99 custava 99
+ * stats num cartao FAT para responder ao que o primeiro ja respondeu.
+ *
+ * O cartao ilegivel devolve 0, e nao um terceiro valor, DE PROPOSITO: aqui o
+ * pior que isso faz e nascer uma parte com `origem: normal` em vez de
+ * `reabertura_pos_selagem`, e essa origem nem chega a ser emitida se a parte
+ * for a 1. Quem nao pode adivinhar e o arquivo_abrir, e esse ja tem o seu
+ * proprio guard — parar a coleta do dia por causa de um stat que falhou era
+ * repetir o defeito que as partes encadeadas vieram fechar.
+ */
+int arquivo_dia_tem_selado(const arquivo_t *a, const char *data);
 
 /*
  * Assina `hash_novo` e grava `linha_sem_sig|<sig>\n`, com fflush + fsync antes

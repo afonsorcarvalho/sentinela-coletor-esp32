@@ -44,31 +44,6 @@ static long long g_uptime_ms = 123456;
 int64_t esp_timer_get_time(void) { return g_uptime_ms * 1000; }
 
 /*
- * O guard `if (!f) return;` do rodar_se_preciso nao tem como ser morto por
- * um teste de caixa-preta NESTE host: o UCRT (llvm-mingw) valida o ponteiro
- * dentro do proprio fseek/ftell/fclose e devolve -1 em vez de rebentar —
- * verificado a mao fora da suite. Sem o guard, o `n` fica -1 e o `if (n <
- * EVENTOS_TECTO_BYTES) return;` seguinte absorve o erro do mesmo jeito, e o
- * comportamento observavel (nao roda nada) fica identico com ou sem o guard.
- * No alvo (newlib do ESP-IDF, sem essa validacao) o mesmo `fseek(NULL, ...)`
- * e o crash que o guard existe para evitar — so o host nao consegue provar
- * isso batendo so no sistema de ficheiros.
- *
- * Por isso a interceçao e por CHAMADA, no mesmo espirito do stub_stat do
- * test_arquivo_partes: o `fseek` real e chamado por baixo (o proprio
- * stub_fseek o faz, ANTES do #define seguinte reescrever esse nome — se o
- * #define viesse primeiro, a chamada dentro do stub virava recursao infinita
- * nela mesma), e so a variavel diz se algum caminho chegou a chamá-lo com um
- * ponteiro nulo. Guard presente: nunca chega a NULL. Guard apagado: chega.
- */
-static int g_fseek_com_nulo;
-static int stub_fseek(FILE *f, long off, int whence) {
-    if (!f) g_fseek_com_nulo = 1;
-    return fseek(f, off, whence);
-}
-#define fseek(f, off, whence) stub_fseek((f), (off), (whence))
-
-/*
  * Guard: o `if (!f) return;` do fopen de ANEXAR ("ab"), dentro de
  * eventos_registrar — distinto do fopen de LEITURA ("rb") do
  * rodar_se_preciso, que e o outro guard acima.
@@ -82,13 +57,12 @@ static int stub_fseek(FILE *f, long off, int whence) {
  * guards, uma so prova — exatamente o que a revisao pede para nao deixar
  * passar.
  *
- * Como o `fprintf`/`fputc`/`fclose` deste UCRT tambem sao gentis com um
- * FILE* nulo (devolvem -1 em vez de rebentar — verificado a mao, mesmo
- * motivo do comentario do stub_fseek acima), o tamanho do arquivo nao
- * distingue guard presente de guard ausente aqui: nos dois casos nada e
- * escrito. A prova certa e a mesma tecnica do stub_fseek, aplicada ao
- * PRIMEIRO ponto de escrita depois do guard — se ele e chamado com um
- * ponteiro nulo, o guard nao rodou.
+ * Como o `fprintf`/`fputc`/`fclose` deste UCRT sao gentis com um FILE* nulo
+ * (devolvem -1 em vez de rebentar — verificado a mao), o tamanho do arquivo
+ * nao distingue guard presente de guard ausente aqui: nos dois casos nada e
+ * escrito. A prova certa e por CHAMADA, no mesmo espirito do stub_stat do
+ * test_arquivo_partes, aplicada ao PRIMEIRO ponto de escrita depois do guard
+ * — se ele e chamado com um ponteiro nulo, o guard nao rodou.
  */
 static int g_forcar_falha_no_anexar;
 static FILE *stub_fopen(const char *caminho, const char *modo) {
@@ -108,15 +82,14 @@ static int stub_fprintf(FILE *f, const char *fmt, ...) {
 }
 #define fprintf(f, ...) stub_fprintf((f), __VA_ARGS__)
 
-/* host_posix.h nao e preciso aqui: o eventos.c so usa fopen/fclose/fseek/
- * ftell/remove/rename/fprintf/vfprintf, tudo CRT puro em qualquer host. */
+/* host_posix.h nao e preciso aqui: o eventos.c so usa stat/fopen/fclose/
+ * remove/rename/fprintf/vfprintf, tudo CRT puro em qualquer host. */
 #include "armazenamento/eventos.c"
 
 void setUp(void) {
     criar_dir_teste();
     g_montado = 1;
     g_relogio_valido = 1;
-    g_fseek_com_nulo = 0;
     g_forcar_falha_no_anexar = 0;
     g_fprintf_com_nulo = 0;
     remove(EVENTOS_CAMINHO);
@@ -163,17 +136,6 @@ void test_registra_uma_linha_com_o_texto(void) {
     TEST_ASSERT_EQUAL_CHAR('\n', buf[n - 1]);
 }
 
-/* Guard: o `if (!f) return;` do fopen de LEITURA dentro do rodar_se_preciso —
- * o caminho normal do PRIMEIRO registro do dia, quando eventos.log ainda nao
- * existe. Ver o comentario junto do stub_fseek: no host o `n` que sairia de
- * um fseek(NULL,...) sem guard e absorvido pelo `if (n < TECTO) return`
- * seguinte, e por isso nao ha diferenca de ARQUIVO para provar isto — so a
- * chamada em si. */
-void test_primeiro_registro_nao_chama_fseek_com_nulo(void) {
-    eventos_registrar("primeira linha do dia");
-    TEST_ASSERT_EQUAL_INT(0, g_fseek_com_nulo);
-}
-
 /* Guard: !armazenamento_montado(). Sem este guard a linha seria escrita na
  * mesma; com ele, nada toca no cartao — nem sequer o rodar_se_preciso corre. */
 void test_sem_cartao_nao_escreve_nada(void) {
@@ -204,7 +166,7 @@ void test_sem_hora_usa_uptime(void) {
     eventos_registrar("evento sem hora");
     char *conteudo = ler(EVENTOS_CAMINHO);
     TEST_ASSERT_NOT_NULL(conteudo);
-    TEST_ASSERT_EQUAL_INT(0, strncmp(conteudo, "uptime=987654 | ", 16));
+    TEST_ASSERT_EQUAL_INT(0, strncmp(conteudo, "uptime=987654ms | ", 18));
     TEST_ASSERT_NOT_NULL(strstr(conteudo, "evento sem hora"));
     size_t n = strlen(conteudo);
     TEST_ASSERT_EQUAL_CHAR('\n', conteudo[n - 1]);
@@ -225,31 +187,43 @@ void test_falha_ao_abrir_para_anexar_nao_chama_fprintf_com_nulo(void) {
     TEST_ASSERT_EQUAL_INT(-1, tamanho(EVENTOS_CAMINHO)); /* nada foi criado */
 }
 
-/* Guard: rotaciona ANTES de escrever, uma geracao so. Escreve uma marca,
- * depois enche o arquivo ate a PRIMEIRA rotacao (para no ato, nao continua
- * ate rodar duas vezes — a segunda rotacao apagaria a marca do .1, que e
- * exatamente o "roda de novo" que o "uma geracao so" existe para evitar) e
- * confere que o .1 tem o CONTEUDO antigo de verdade, nao so tamanho > 0. */
+/*
+ * Guard: rotaciona ANTES de escrever, uma geracao so. Escreve uma marca, enche
+ * o arquivo ate ao teto e confere que o .1 tem o CONTEUDO antigo de verdade,
+ * nao so tamanho > 0.
+ *
+ * SEM TESTE, de proposito: a perna `stat(...) != 0` do guard (o arquivo ainda
+ * nao existe, no primeiro registro de sempre). Apaga-la nao muda nada de
+ * observavel — o `st` fica por preencher, e mesmo que o ramo de rotacao corra,
+ * o `remove` e o `rename` de um arquivo que nao existe nao fazem nada. O que
+ * ela evita e ler memoria nao inicializada, que nem o ASAN nem o UBSan deste
+ * env acusam (era preciso MSan). Fica escrito para ser uma lacuna conhecida.
+ */
 void test_roda_quando_passa_do_tecto_e_preserva_o_conteudo(void) {
     eventos_registrar("MARCA_INICIAL");
     eventos_registrar("linha pequena, bem abaixo do teto");
-    /* Sem isto o guard C (`n < EVENTOS_TECTO_BYTES`) apagado passa despercebido:
-     * o rodar_se_preciso passaria a rodar em TODA chamada em que o arquivo ja
-     * existe, e o loop la embaixo, que so olha se ALGUMA rotacao aconteceu,
-     * "acertaria" na primeira volta por acidente — matando o guard errado. */
+    /* Sem isto o guard do teto (`st.st_size < EVENTOS_TECTO_BYTES`) apagado
+     * passa despercebido: o rodar_se_preciso passaria a rodar em TODA chamada
+     * em que o arquivo ja existe, e a asserçao la embaixo, que so olha se
+     * ALGUMA rotacao aconteceu, "acertaria" por acidente — matando o guard
+     * errado. */
     TEST_ASSERT_EQUAL_INT(-1, tamanho(EVENTOS_CAMINHO ".1"));
 
-    char gordo[200];
-    memset(gordo, 'x', sizeof gordo - 1);
-    gordo[sizeof gordo - 1] = '\0';
-
-    int total = (EVENTOS_TECTO_BYTES / 100) + 10;
-    int rodou = 0;
-    for (int i = 0; i < total && !rodou; i++) {
-        eventos_registrar("%s", gordo);
-        rodou = (tamanho(EVENTOS_CAMINHO ".1") > 0);
+    /* Enche ate ao teto de uma vez so: o que se prova aqui e a DECISAO de
+     * rodar, nao a capacidade de escrever 2 700 linhas. Pela via das chamadas
+     * este teste sozinho custava 31 s dos 80 s da suite, sob ASAN. */
+    FILE *g = fopen(EVENTOS_CAMINHO, "ab");
+    TEST_ASSERT_NOT_NULL(g);
+    char bloco[4096];
+    memset(bloco, 'x', sizeof bloco);
+    while (tamanho(EVENTOS_CAMINHO) < EVENTOS_TECTO_BYTES) {
+        TEST_ASSERT_EQUAL_UINT(sizeof bloco, fwrite(bloco, 1, sizeof bloco, g));
+        TEST_ASSERT_EQUAL_INT(0, fflush(g));
     }
-    TEST_ASSERT_TRUE(rodou);
+    fclose(g);
+
+    eventos_registrar("linha que dispara a rotacao");
+    TEST_ASSERT_TRUE(tamanho(EVENTOS_CAMINHO ".1") > 0);
     TEST_ASSERT_TRUE(tamanho(EVENTOS_CAMINHO) <= EVENTOS_TECTO_BYTES);
 
     char *velho = ler(EVENTOS_CAMINHO ".1");
@@ -261,7 +235,6 @@ void test_roda_quando_passa_do_tecto_e_preserva_o_conteudo(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_registra_uma_linha_com_o_texto);
-    RUN_TEST(test_primeiro_registro_nao_chama_fseek_com_nulo);
     RUN_TEST(test_sem_cartao_nao_escreve_nada);
     RUN_TEST(test_com_hora_usa_timestamp_iso8601);
     RUN_TEST(test_sem_hora_usa_uptime);

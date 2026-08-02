@@ -454,6 +454,13 @@ static int ler_rodape_do_txt(const char *txt, unsigned *total,
     return formato_parse_rodape(cauda, total, hash_final);
 }
 
+int arquivo_dia_tem_selado(const arquivo_t *a, const char *data) {
+    if (!a || !data) return 0;
+    char parcial[CAMINHO_MAX], txt[CAMINHO_MAX];
+    if (montar_caminhos(a, data, 1, parcial, txt) != 0) return 0;
+    return existe(txt) == 1;
+}
+
 int arquivo_abrir(arquivo_t *a, const char *data_referencia, const char *origem) {
     if (!a || !data_referencia || !origem) return -1;
 
@@ -686,9 +693,10 @@ int arquivo_selar_orfaos(const arquivo_t *modelo, const char *data_hoje) {
          * podia empurrar um dia mesmo por selar para o arranque seguinte. */
         if (!eh_data(data)) continue;
         /* O dia de hoje esta a ser escrito neste instante: sela-lo aqui punha o
-         * `.txt` no lugar e o arquivo_abrir passava a devolver ARQUIVO_JA_SELADO
-         * para o resto do dia — ou seja, a varredura de recuperacao apagava a
-         * coleta do proprio dia. */
+         * `.txt` no lugar debaixo do descritor que a coleta tem aberto, e a
+         * volta seguinte abria uma PARTE NOVA de um dia que nunca teve anomalia
+         * nenhuma — a varredura de recuperacao a partir o dia que ela devia
+         * deixar em paz. */
         if (strcmp(data, data_hoje) == 0) continue;
 
         int repetido = 0;

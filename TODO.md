@@ -209,6 +209,31 @@ telemetria nao e retido.
   mudo ate a meia-noite. Sem codigo agora — entra no mesmo aviso de
   `"gravando": false`, que e o que faz o caso deixar de ser silencioso.
 
+### Apanhado na revisao da Task 4 — partes encadeadas (2026-08-02)
+
+Nao bloqueia nada e nao se corrigiu agora, mas corrompe **a tecnica em que este
+projeto mais se apoia**: a ronda de mutacao.
+
+- [ ] **No Windows, `remove()` de um arquivo com descritor aberto falha em
+  SILENCIO, e a falha aparece no teste errado.** Um teste que rebente antes do
+  seu `arquivo_fechar` deixa o descritor aberto — o `TEST_ASSERT` do Unity faz
+  `longjmp` para fora da funcao — e entao o `remove` do `tearDown` e o do `setUp`
+  seguinte falham calados. **O teste seguinte le os bytes do anterior.** Em ronda
+  de mutacao falhar e o NORMAL, portanto a cascata dispara sempre e faz
+  mis-atribuir qual teste matou qual mutante — que e precisamente o numero que a
+  ronda existe para produzir.
+
+  O cabecalho do `test/test_arquivo_cauda/test_cauda.c` ainda promete *"AO
+  CONTRARIO da test_target_arquivo, estes testes sao INDEPENDENTES: o setUp
+  limpa o directorio"* — promessa que so vale enquanto todos passam, que e
+  justamente quando nao e precisa.
+
+  Saida provavel: fechar os descritores no `tearDown` (guardar os `arquivo_t`
+  vivos num estatico do teste), ou conferir o retorno do `remove` no `setUp` e
+  falhar alto em vez de seguir. Enquanto nao se fizer: **desconfiar da primeira
+  falha em cascata de uma ronda de mutacao no Windows** e re-correr o teste
+  suspeito sozinho (`pio test -e native -f <suite>`) antes de acreditar nele.
+
 ### Nada do coletor chega ao Hub, e nada do Hub chega ao server (2026-08-01)
 
 Verificado por `ssh hub` em 2026-08-01 13:50. Nao e uma falha nova — e o

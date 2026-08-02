@@ -55,6 +55,7 @@
 #include "alarme/detector.h"
 #include "app/coleta.h"
 #include "armazenamento/arquivo.h"
+#include "armazenamento/eventos.h"
 #include "armazenamento/sd.h"
 #include "aviso/padrao.h"
 #include "contrato/formato.h"
@@ -196,10 +197,6 @@ static int64_t s_alarme_desde[CONFIG_MAX_CANAIS];
 static arquivo_t s_arq[2];
 static int s_arquivando;
 
-/* Um dia ja selado nao se reabre (ARQUIVO_JA_SELADO), e isso NAO e avaria.
- * Guardar qual evita repetir a tentativa — e o log — a cada volta ate a
- * meia-noite. */
-static char s_dia_recusado[11];
 static char s_ultimo_selado[11];
 static int s_varreu_orfaos;
 
@@ -261,13 +258,15 @@ static void selar_dia(void) {
     s_cfg_dia[0] = '\0';
 }
 
-static int abrir_dia(const char *data) {
+/* `origem` diz POR QUE este dia esta a ser aberto agora, e vai para o cabecalho
+ * assinado das duas partes. Os dois tipos levam a MESMA origem: leituras e
+ * alarmes sao o mesmo dia e nascem da mesma anomalia — deixa-los divergir
+ * poria o Hub a auditar metade do dia. Na parte 1 o campo nem chega a ser
+ * emitido (formato.h). */
+static int abrir_dia(const char *data, const char *origem) {
     for (int t = 0; t < 2; t++) {
         preparar(&s_arq[t], t);
-        /* FORMATO_ORIGEM_NORMAL fixo por agora: a Task 5 e que sabe distinguir
-         * um dia comum de uma reabertura depois de selagem ou de falha de
-         * gravacao. Na parte 1 este campo nem chega a ser emitido. */
-        int r = arquivo_abrir(&s_arq[t], data, FORMATO_ORIGEM_NORMAL);
+        int r = arquivo_abrir(&s_arq[t], data, origem);
         if (r != 0) {
             /* Um dos dois abriu e o outro nao: nao se grava metade do dia. */
             largar_arquivos();
@@ -350,11 +349,6 @@ static void manter_arquivo(const char *data, int tem_data) {
         (s_cfg.config_version != config_versao_aplicada() && outro_dia)) {
         config_copiar_vigente(&s_cfg);
         s_cfg_carregada = 1;
-        /* O "este dia ja esta selado" era sobre um NOME de ficheiro, e o nome
-         * vem do hub_id e do coletor_id. Com identidade nova o nome e outro e o
-         * dia pode nem existir — manter a recusa deixava o coletor calado ate a
-         * meia-noite por causa de um ficheiro que ja nao e o dele. */
-        s_dia_recusado[0] = '\0';
         adoptar_canais();
         if (!config_identidade_completa(&s_cfg)) {
             ESP_LOGW(TAG, "sem identidade do cadastro: vigia mas nao alarma nem sela");
@@ -378,16 +372,38 @@ static void manter_arquivo(const char *data, int tem_data) {
         }
     }
 
-    if (strcmp(data, s_dia_recusado) == 0) return;
+    /*
+     * O DIA JA SELADO ABRE UMA PARTE NOVA. Aqui morava o `s_dia_recusado`, e
+     * foi ele o incidente de 2026-08-01: a placa selou o dia as 03:28, reiniciou
+     * 34 s depois com o mesmo dia no relogio, carimbou a recusa e passou a sair
+     * desta funcao ANTES de olhar para o cartao — 20 h 40 min e ~15 000 leituras
+     * que existiram e nao estao em lugar nenhum. Apagar o arquivo do cartao nao
+     * adiantava: a recusa vivia na RAM ate a meia-noite.
+     *
+     * A pergunta tem de ser feita ANTES de abrir, porque a `origem` entra no
+     * cabecalho assinado e depois do arquivo_abrir e tarde.
+     */
+    /* Um modelo preparado do instantaneo, e NAO o `s_arq[0]` como estava: num
+     * arranque a frio o s_arq[0] ainda esta a zeros, o nome que o
+     * arquivo_dia_tem_selado montaria com ids vazios e ilegal, e a resposta
+     * saia "nao ha nada selado" — em cima do reinicio, que e exactamente o
+     * caso do incidente. Mesmo padrao da varredura de orfaos logo acima. */
+    arquivo_t modelo;
+    preparar(&modelo, 0);
+    int ja_selado = arquivo_dia_tem_selado(&modelo, data);
+    const char *origem = ja_selado ? FORMATO_ORIGEM_POS_SELAGEM : FORMATO_ORIGEM_NORMAL;
 
-    int r = abrir_dia(data);
-    if (r == ARQUIVO_JA_SELADO) {
-        /* NAO e erro de cartao: o dia esta fechado e nao se reabre. Marcar para
-         * nao repetir a cada volta ate a meia-noite. */
-        snprintf(s_dia_recusado, sizeof s_dia_recusado, "%s", data);
-        ESP_LOGW(TAG, "o dia %s ja esta selado; nada mais se grava nele", data);
-    } else if (r != 0) {
+    int r = abrir_dia(data, origem);
+    if (r != 0) {
         ESP_LOGE(TAG, "arquivo de %s nao abriu (%d)", data, r);
+        return;
+    }
+    if (ja_selado) {
+        /* No cartao e nao so no serial: o incidente durou 20 h e o unico sinal
+         * de que alguma coisa se tinha passado foi um ESP_LOGW que ninguem
+         * estava a ver. So na transicao — nunca por leitura (eventos.h). */
+        eventos_registrar("dia %s ja selado; abriu parte %u (seq %u)",
+                          data, s_arq[0].parte, s_arq[0].seq);
     }
 }
 
@@ -398,10 +414,62 @@ static void manter_arquivo(const char *data, int tem_data) {
  * linhas seguintes depois de lixo, e o validador recusa o dia INTEIRO a partir
  * da primeira que nao encadeia.
  *
+ * O QUE MUDOU NA T15: largar deixou de querer dizer ESPERAR. Antes o dia ficava
+ * fechado ate a volta seguinte de `manter_arquivo`, e as leituras desse
+ * intervalo nao iam a lado nenhum. Agora sela-se o que ficou para tras e abre-se
+ * uma parte nova na hora, com `origem: falha_de_gravacao` no cabecalho assinado
+ * para o Hub saber que aquele corte teve causa.
+ *
+ * A SELAGEM E OBRIGATORIA e nao arrumacao: a parte nova le o `hash_final` do
+ * rodape da anterior para semear a cadeia. Sem rodape, o arquivo_abrir recusa-se
+ * a abrir (nao inventa elo) e o dia parava na mesma.
+ *
  * ponytail: o tecto e um cartao cheio, em que cada volta paga uma reabertura
- * (reler o dia todo) para falhar outra vez. Se isso vier a incomodar, o que
- * falta e um recuo exponencial aqui — nao mais estado no arquivo.c.
+ * (reler o dia todo) para falhar outra vez — e agora paga tambem uma parte nova,
+ * ate as ARQUIVO_PARTES_MAX do dia. Se isso vier a incomodar, o que falta e um
+ * recuo exponencial aqui — nao mais estado no arquivo.c.
  */
+static void falha_de_gravacao(void) {
+    ESP_LOGE(TAG, "gravacao falhou; largando o dia e abrindo parte nova");
+    eventos_registrar("falha de gravacao em %s; abrindo parte nova",
+                      s_arq[0].data_atual);
+
+    /* O `selar_dia` limpa a `data_atual` em sucesso; guardar antes. */
+    char dia[11];
+    snprintf(dia, sizeof dia, "%s", s_arq[0].data_atual);
+
+    /*
+     * Fechar antes de selar NAO impede o selar — a pergunta obvia, e a resposta
+     * esta no arquivo_selar: ele monta o caminho a partir da `data_atual` e da
+     * `parte`, REABRE o `.parcial` por caminho e ele proprio chama
+     * arquivo_fechar primeiro. O que ele precisa e da `data_atual`, e o
+     * arquivo_fechar so mexe no descritor.
+     *
+     * Sao redundantes no caminho feliz (mutante equivalente, verificado) e
+     * ficam por um caso so: o arquivo_selar devolve -1 no guard do
+     * montar_caminhos ANTES de chegar ao seu proprio arquivo_fechar, e o
+     * abrir_dia logo a seguir passa pelo preparar(), que faz memset do struct
+     * — o FILE* ficava perdido sem ninguem para o fechar. Duas linhas contra um
+     * descritor vazado por um caminho que hoje nao se alcanca.
+     */
+    arquivo_fechar(&s_arq[0]);
+    arquivo_fechar(&s_arq[1]);
+    selar_dia();
+
+    /*
+     * O `selar_dia` limpa o `s_cfg_dia` porque para ele o dia ACABOU — e aqui
+     * nao acabou. Sem repor, um `abrir_dia` que tambem falhe deixava o portao da
+     * config aberto a meio do dia, e e esse exactamente o defeito critico que o
+     * comentario do s_cfg_dia descreve: config nova com outro `hub_id` cria um
+     * SEGUNDO arquivo para o mesmo dia e o primeiro fica com um nome que a
+     * varredura de orfaos nunca mais consegue formar. No caminho feliz o
+     * abrir_dia repoe o mesmo valor logo a seguir; esta linha e para o outro.
+     */
+    snprintf(s_cfg_dia, sizeof s_cfg_dia, "%s", dia);
+
+    (void)abrir_dia(dia, FORMATO_ORIGEM_FALHA_GRAV);
+}
+
 static void gravar_leitura(const canal_cfg_t *c, const char *ts, const leitura_t *l) {
     /* FORMATO_LINHA_MAX e nao 512: 512 devolve -1 numa entrada longa mas
      * perfeitamente legal, e devolve-o sem sintoma local nenhum. */
@@ -413,10 +481,7 @@ static void gravar_leitura(const canal_cfg_t *c, const char *ts, const leitura_t
         ESP_LOGE(TAG, "linha de leitura de %s recusada pelo formato", c->sensor_id);
         return;
     }
-    if (arquivo_registrar_linha(&s_arq[0], linha, h) != 0) {
-        ESP_LOGE(TAG, "gravacao de leitura falhou; a largar o dia");
-        largar_arquivos();
-    }
+    if (arquivo_registrar_linha(&s_arq[0], linha, h) != 0) falha_de_gravacao();
 }
 
 static void gravar_alarme(const canal_cfg_t *c, const char *ts,
@@ -434,10 +499,7 @@ static void gravar_alarme(const canal_cfg_t *c, const char *ts,
         ESP_LOGE(TAG, "linha de alarme de %s recusada pelo formato", c->sensor_id);
         return;
     }
-    if (arquivo_registrar_linha(&s_arq[1], linha, h) != 0) {
-        ESP_LOGE(TAG, "gravacao de alarme falhou; a largar o dia");
-        largar_arquivos();
-    }
+    if (arquivo_registrar_linha(&s_arq[1], linha, h) != 0) falha_de_gravacao();
 }
 
 /* ---------------------------------------------------------------------------
@@ -608,7 +670,16 @@ static void tarefa_coleta(void *arg) {
             } else if (agora >= selagem_forcada_us) {
                 char dia[11];
                 snprintf(dia, sizeof dia, "%s", s_arq[0].data_atual);
-                ESP_LOGE(TAG, "selagem FORCADA do dia %s", dia);
+                /* A PARTE CORRENTE, guardada antes do selar_dia. Com as partes
+                 * encadeadas o dia deixou de ser um arquivo so, e um caminho
+                 * montado sem sufixo despeja sempre a parte 1 — quem usasse
+                 * este despejo para depurar uma anomalia estaria a olhar
+                 * precisamente para o arquivo em que ela NAO esta. Os dois
+                 * tipos guardam-se a parte porque nada obriga leituras e
+                 * alarmes a estarem na mesma parte. */
+                unsigned parte_l = s_arq[0].parte, parte_a = s_arq[1].parte;
+                ESP_LOGE(TAG, "selagem FORCADA do dia %s (partes %u/%u)",
+                         dia, parte_l, parte_a);
                 selar_dia();
 
                 /* Calar TODOS os logs durante o despejo. Uma linha de log de
@@ -618,12 +689,20 @@ static void tarefa_coleta(void *arg) {
                 esp_log_level_t antes = esp_log_level_get("*");
                 esp_log_level_set("*", ESP_LOG_NONE);
 
-                char p[160], pem[ASSINADOR_PEM_MAX];
-                snprintf(p, sizeof p, "%s/%s_%s-%s_leituras.txt", SD_PONTO_MONTAGEM,
-                         dia, s_cfg.hub_id, s_cfg.coletor_id);
+                /* O `.pN` so existe da parte 2 em diante — a parte 1 mantem o
+                 * nome de sempre (arquivo.h). O montar_caminhos do arquivo.c e
+                 * static e nao se expoe so para andaime de bancada; o que este
+                 * bloco precisa e de nao mentir sobre qual arquivo esta a ler. */
+                char p[160], sufixo[8], pem[ASSINADOR_PEM_MAX];
+                sufixo[0] = '\0';
+                if (parte_l > 1) snprintf(sufixo, sizeof sufixo, ".p%u", parte_l);
+                snprintf(p, sizeof p, "%s/%s_%s-%s_leituras%s.txt", SD_PONTO_MONTAGEM,
+                         dia, s_cfg.hub_id, s_cfg.coletor_id, sufixo);
                 despejar_selado(p, "ARQUIVO");
-                snprintf(p, sizeof p, "%s/%s_%s-%s_alarmes.txt", SD_PONTO_MONTAGEM,
-                         dia, s_cfg.hub_id, s_cfg.coletor_id);
+                sufixo[0] = '\0';
+                if (parte_a > 1) snprintf(sufixo, sizeof sufixo, ".p%u", parte_a);
+                snprintf(p, sizeof p, "%s/%s_%s-%s_alarmes%s.txt", SD_PONTO_MONTAGEM,
+                         dia, s_cfg.hub_id, s_cfg.coletor_id, sufixo);
                 despejar_selado(p, "ALARMES");
                 if (assinador_pubkey_pem(pem, sizeof pem) == 0) {
                     printf("===PEM-INICIO===\n%s===PEM-FIM===\n", pem);
