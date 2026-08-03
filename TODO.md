@@ -464,6 +464,23 @@ caminho todo por ligar. O coletor grava (quando grava) e fica com o arquivo.
   (`?(37)` se o IDF alargar o enum) porque sem ele um motivo novo era
   indiagnosticavel a partir do cartao.
 
+### Tres carimbos de tempo no mesmo cartao, em dois fusos (2026-08-03)
+
+- [ ] **O `arranques.txt` carimba em UTC; o `eventos.log` e os arquivos de prova
+  carimbam em -03:00.** Medido no mesmo cartao, com minutos de diferenca:
+  ```
+  arranques.txt   2026-08-03T04:30:49+00:00 | coletor arrancou | reset=USB(11)
+  eventos.log     2026-08-03T01:31:56-03:00 | heap int 69227 (min 66059), ...
+  ```
+  Sao o MESMO instante. A causa e conhecida e defensavel: o `arranques.txt`
+  escreve-se no arranque, **antes** de a config com o `timezone_offset` chegar
+  por MQTT retido — nao ha fuso para aplicar ainda. Mas quem alinhar os tres
+  arquivos para reconstruir um incidente vai ver 3 h de salto onde nao houve
+  nenhum, que foi exactamente o tipo de confusao que custou caro em 2026-08-02.
+  Decidir uma das duas: carimbar tudo em UTC com `Z` explicito, ou o arranque
+  esperar pela config. A primeira e mais honesta — no arranque nao se SABE o
+  fuso, e fingir que se sabe e pior do que dizer UTC.
+
 ### `mtime` do FAT: dois arquivos do mesmo minuto com 3 h de diferenca (2026-08-01)
 
 - [ ] **Perceber em que fuso o cartao carimba.** No LIST do FTP, o
