@@ -50,6 +50,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 
 #include "alarme/detector.h"
@@ -757,7 +758,46 @@ static void tarefa_coleta(void *arg) {
     int64_t selagem_forcada_us = 0;
 #endif
 
+    /*
+     * WATCHDOG — INSCRICAO DESTA TAREFA.
+     *
+     * Porque ESTA: e a tarefa que produz a prova. Se ela para, o coletor deixa
+     * de medir, de assinar e de gravar, e nao ha nada no aparelho que perceba —
+     * foi exatamente o que aconteceu em 2026-08-02, quando a placa parou as
+     * 18:45:29 e ficou 1690 s parada ate alguem olhar para a tela. A cadencia
+     * dela e conhecida e apertada (PERIODO_MS = 1000), o que faz dela tambem o
+     * melhor sensor de saude que ha: o cao e alimentado uma vez por segundo, e
+     * um timeout de 60 s so dispara com 60 voltas perdidas.
+     *
+     * DEPOIS da varredura de enderecos: aquele bloco de bring-up gasta ~12 s a
+     * falar com o barramento antes da primeira volta do laco, e inscrever-se
+     * antes dele punha a placa a reiniciar no arranque com o firmware de
+     * bancada. O cao so passa a vigiar quando ha um ritmo para vigiar.
+     *
+     * O NUMERO (60 s) e a conta que o justifica estao no sdkconfig.defaults,
+     * junto do CONFIG_ESP_TASK_WDT_TIMEOUT_S. Em resumo: o maior bloqueio
+     * LEGITIMO ja medido nesta tarefa e 21 s (docs/provas/2026-08-02-congelamento),
+     * e 60 s deixa 39 s de folga.
+     *
+     * Sem ESP_ERROR_CHECK: um coletor que nao consegue inscrever-se no watchdog
+     * ainda mede e ainda assina, e derrubar o laco da prova por causa da rede de
+     * seguranca seria a rede de seguranca a causar a avaria que existe para
+     * evitar. Fica alto no log e segue.
+     */
+    if (esp_task_wdt_add(NULL) != ESP_OK) {
+        ESP_LOGE(TAG, "coleta NAO entrou no watchdog: um congelamento desta "
+                      "tarefa volta a precisar de alguem a olhar para a tela");
+    }
+
     while (1) {
+        /*
+         * No TOPO do laco e nao no fim: o `vTaskDelay` la em baixo e o unico
+         * ponto em que esta tarefa dorme, e alimentar o cao logo a seguir a
+         * acordar mede a volta INTEIRA. Alimentar no fim media a volta menos o
+         * ultimo bloco, que e justamente onde vive a escrita no cartao.
+         */
+        esp_task_wdt_reset();
+
         int64_t agora = esp_timer_get_time();
 
         char data[11] = {0};

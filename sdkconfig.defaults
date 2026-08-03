@@ -102,3 +102,59 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 # num `sdkconfig.coletor` novo. Verificar de facto exige hardware — ver
 # TODO.md.
 CONFIG_NEWLIB_NANO_FORMAT=n
+
+# ============================================================================
+# Task Watchdog: PANICO em vez de "imprime e segue".
+#
+# PORQUE. Em 2026-08-02 a COL-ESP32-01 congelou as 18:45:29 com ~38 h de uptime
+# e ficou 1690 s (28,2 min) parada, ate o Afonso ver a tela travada e reiniciar
+# a mao. O cao ja estava ligado e ja estaria a ladrar — so que
+# `CONFIG_ESP_TASK_WDT_PANIC is not set` manda-o imprimir no serial e seguir, e
+# o serial dessa placa estava mudo pela armadilha do CDC. Um coletor em hospital
+# nao pode depender de alguem olhar para um monitor.
+# Prova e analise: docs/provas/2026-08-02-congelamento/LEIA.md
+CONFIG_ESP_TASK_WDT_PANIC=y
+
+# O TIMEOUT, E A CONTA QUE O ESCOLHE. Este e o numero perigoso do commit: curto
+# demais, ele transforma uma contencao RECUPERAVEL num ciclo de reboot e apaga a
+# prova em vez de a guardar.
+#
+#   piso    21 s  maior bloqueio LEGITIMO ja medido no laco de coleta. Nao e
+#                 hipotese: 2026-08-02, entre as 16:30 e as 17:30, mediram-se
+#                 paradas de 20 e 21 s (max do ciclo, contra 5,00 s de mediana
+#                 nas outras 33 meias-horas do dia) e a placa recuperou sozinha
+#                 SEM PERDER UMA LINHA — `seq` contiguo de 1 a 26250.
+#   causa   10 s  CONFIG_FATFS_TIMEOUT_MS. Dois donos do cartao (a coleta
+#                 escreve, o FTP le) disputam o mutex de volume do FatFs; uma ou
+#                 duas expiracoes consecutivas dao exatamente 20-21 s.
+#                 Ver docs/ARQUITETURA.md 4.2 e TODO.md (T12.1).
+#   escolha 60 s  = 6 x CONFIG_FATFS_TIMEOUT_MS. Cabem SEIS expiracoes
+#                 consecutivas do mutex numa so volta do laco; o pior caso ja
+#                 observado gastou duas.
+#
+#   MARGEM: 60 - 21 = 39 s de folga sobre o pior caso medido, ou seja o cao so
+#   dispara com quase o TRIPLO (2,9x) do maior bloqueio legitimo conhecido.
+#
+# O QUE ISTO CUSTA, e e o lado que o numero grande paga: a deteccao de um
+# congelamento passa a levar ate 60 s + arranque, em vez de instantanea. Contra
+# os 1690 s do incidente sao ~96% menos tempo parado — e um coletor que reinicia
+# em 1 minuto substitui um humano que talvez apareca em meia hora.
+#
+# NAO BAIXAR ESTE NUMERO sem repetir a medicao da cadencia do laco com o FTP a
+# servir um RETR grande em simultaneo. Um watchdog que reinicia a placa a meio
+# de um RETR de 7 MB do Hub e PIOR do que nao haver watchdog: destroi a
+# transferencia da prova para evitar uma avaria que nao esta a acontecer.
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
+
+# As tarefas inscritas sao a `coleta` e a `lvgl`, por esp_task_wdt_add() no
+# codigo (src/app/coleta.c, src/ui/ui.c), onde estao as justificacoes. NAO se
+# inscreve a `ftpd`: um RETR de 7 MB corre 80 s medidos num laco unico sem
+# cadencia propria, e inscreve-la era programar o reboot a meio da entrega.
+#
+# As duas tarefas IDLE ficam inscritas como ja estavam (as duas linhas abaixo
+# sao o default e estao aqui so para nao mudarem em silencio numa actualizacao
+# do IDF). Agora que ha panico elas passam a valer de verdade: uma tarefa que
+# gire sem ceder CPU durante 60 s reinicia a placa, e uma placa nesse estado nao
+# esta a fazer mais nada de util.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y

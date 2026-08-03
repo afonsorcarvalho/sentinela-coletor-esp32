@@ -34,6 +34,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 
 #include "app/coleta.h"
@@ -300,6 +301,22 @@ size_t heap_caps_get_free_size(unsigned caps) {
 size_t heap_caps_get_minimum_free_size(unsigned caps) {
     return caps == MALLOC_CAP_INTERNAL ? 1955 : 91;
 }
+
+/*
+ * --- Task Watchdog ---
+ *
+ * No-ops, e SEM contador, de proposito. As duas chamadas reais vivem dentro do
+ * `while (1)` da `tarefa_coleta`, que este env nunca corre — o teste alcanca o
+ * `manter_arquivo` e companhia, nao o laco infinito. Um contador aqui ficaria
+ * sempre a zero e um TEST_ASSERT sobre ele seria verde por nao conseguir
+ * falhar, que e exatamente o defeito que este projeto persegue.
+ *
+ * O timeout, o panico e o reinicio nao sao testaveis no host de forma nenhuma:
+ * sao CONFIG_ESP_TASK_WDT_* do IDF. A prova deles esta no artefato compilado
+ * (.pio/build/coletor) — ver a nota no sdkconfig.defaults.
+ */
+int esp_task_wdt_add(void *tarefa) { (void)tarefa; return ESP_OK; }
+int esp_task_wdt_reset(void) { return ESP_OK; }
 
 /*
  * #include do .c, como o test_arquivo_cauda faz: e o que da acesso ao

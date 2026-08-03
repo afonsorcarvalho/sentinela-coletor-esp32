@@ -4,9 +4,11 @@
 #include "freertos/task.h"
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "app/coleta.h"
+#include "app/motivo_reset.h"
 #include "armazenamento/sd.h"
 #include "aviso/buzzer.h"
 #include "aviso/padrao.h"
@@ -62,10 +64,42 @@ void app_main(void) {
         unsigned long livre = 0, total = 0;
         armazenamento_espaco_kb(&livre, &total);
         ESP_LOGI(TAG, "SD: %lu KB livres de %lu KB", livre, total);
-        /* Uma linha por arranque. Serve de prova de que o append chega mesmo ao
-         * cartao, e de historico de reinicios quando o coletor estiver em campo. */
-        armazenamento_anexar_linha(SD_PONTO_MONTAGEM "/arranques.txt",
-                                   "coletor arrancou");
+        /*
+         * Uma linha por arranque. Serve de prova de que o append chega mesmo ao
+         * cartao, e de historico de reinicios quando o coletor estiver em campo.
+         *
+         * Ate 2026-08-02 eram 56 linhas IDENTICAS de "coletor arrancou": nao
+         * diziam quando, nem porque, nem distinguiam um POWERON de um panico.
+         * Depois do congelamento de 28 minutos desse dia, o que faltava a este
+         * arquivo era exatamente a coluna do motivo — com o watchdog a reiniciar
+         * a placa, e ela que diz TASK_WDT em vez de deixar silencio.
+         *
+         * A HORA quase nunca vai estar aqui, e esta certo assim: esta linha corre
+         * ANTES do wifi_iniciar()/relogio_iniciar() la em baixo, esta placa nao
+         * tem RTC com bateria (relogio.h) e o NTP so responde segundos depois.
+         * Por isso o mesmo recurso do eventos.c — hora se houver, `uptime=` se
+         * nao houver — que da o `ms=684` do boot.log do projeto irmao. Mover a
+         * escrita para depois do NTP nao resolvia (ele e assincrono) e atrasava a
+         * prova de que o cartao aceita escrita.
+         *
+         * Separador ` | ` igual ao do eventos.log: dois arquivos no mesmo cartao,
+         * uma so forma de os partir em colunas.
+         */
+        char quando[40];
+        if (relogio_iso8601(quando, sizeof quando) != 0) {
+            snprintf(quando, sizeof quando, "uptime=%lldms",
+                     (long long)(esp_timer_get_time() / 1000));
+        }
+        int motivo = (int)esp_reset_reason();
+        char linha[96];
+        /* O NUMERO ao lado do nome, e nao so o nome: um motivo que o IDF
+         * acrescente amanha sai como "?" e sem o numero nao havia como o
+         * identificar a partir do cartao. Mesma forma do `POWERON(1)` do
+         * FITADIGITAL. */
+        snprintf(linha, sizeof linha, "%s | coletor arrancou | reset=%s(%d)",
+                 quando, motivo_reset_nome(motivo), motivo);
+        armazenamento_anexar_linha(SD_PONTO_MONTAGEM "/arranques.txt", linha);
+        ESP_LOGI(TAG, "arranque: reset=%s(%d)", motivo_reset_nome(motivo), motivo);
     } else {
         ESP_LOGW(TAG, "sem cartao SD: as leituras nao serao gravadas");
     }

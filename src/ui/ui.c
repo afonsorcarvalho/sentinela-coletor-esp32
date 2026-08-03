@@ -28,6 +28,7 @@
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "lvgl.h"
 
@@ -504,7 +505,35 @@ static void montar_shell(void) {
 }
 
 static void tarefa_lvgl(void *arg) {
+    /*
+     * WATCHDOG — INSCRICAO DESTA TAREFA. Ver a nota gemea em coleta.c e a conta
+     * do timeout em sdkconfig.defaults.
+     *
+     * Porque ESTA, alem da coleta: e a UNICA tarefa que pode morrer sem levar a
+     * coleta atras. Ela corre a prioridade 4, acima da coleta (3), portanto
+     * qualquer bloqueio dela que consuma CPU ja esfomeava a coleta e o cao
+     * disparava por la; o que so ela apanha e o outro modo — ficar presa a
+     * espera de algo (a trava do LVGL, o vsync do painel RGB) sem gastar ciclo
+     * nenhum. Nesse caso a coleta continua a gravar e o operador fica com a
+     * TELA CONGELADA, que foi literalmente o que o Afonso encontrou em
+     * 2026-08-02 as 19:13. Um coletor em hospital cujo vidro mente e um coletor
+     * avariado, mesmo que o cartao esteja limpo.
+     *
+     * E SEGURO inscreve-la porque o maior bloqueio legitimo dela e tres ordens
+     * de grandeza abaixo do timeout: nenhum caminho da UI toca no cartao
+     * (verificado — nao ha fopen nem armazenamento_* em src/ui/), portanto ela
+     * NUNCA espera pelo mutex de volume do FatFs, que e a fonte dos 20-21 s que
+     * mordem a coleta. O maior detentor da trava do LVGL e o memcpy de 768 000
+     * bytes do screen_dump (dezenas de ms), e a captura larga a trava ANTES de
+     * transmitir. Cadencia normal: 5 a 20 ms.
+     */
+    if (esp_task_wdt_add(NULL) != ESP_OK) {
+        ESP_LOGE(TAG, "lvgl NAO entrou no watchdog: uma tela congelada volta a "
+                      "depender de alguem a ver a tela");
+    }
+
     while (1) {
+        esp_task_wdt_reset();
         ui_lock();
         ui_dashboard_aplicar_pendente();
         uint32_t espera = lv_timer_handler();

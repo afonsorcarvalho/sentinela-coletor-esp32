@@ -301,9 +301,45 @@ sao 112 B transitorios que voltam. Nao e ai.
   duas saidas existem porque falham em situacoes diferentes — no incidente o
   MQTT calou-se as 17:04 e o cartao aceitou linhas ate as 18:45. O que falta
   agora e correr o soak e ler a curva.
-- [ ] **O watchdog da T15 transforma isto de "congelou por horas" em "reiniciou".**
-  Uma placa em hospital nao pode ficar 28 min parada sem ninguem saber — e este
-  incidente so foi visto porque alguem olhou para a tela.
+- [x] **O watchdog da T15 transforma isto de "congelou por horas" em "reiniciou"**
+  (2026-08-02). `CONFIG_ESP_TASK_WDT_PANIC=y` e `TIMEOUT_S=60`, no
+  `sdkconfig.defaults` (versionado) com a conta inteira em comentario.
+  Inscritas por `esp_task_wdt_add`: a **coleta** (produz a prova; cadencia de
+  1 s) e a **lvgl** (unica que pode morrer sem levar a coleta atras — a tela
+  congelada que o Afonso encontrou). **NAO inscrita: a `ftpd`** — um `RETR` de
+  7 MB corre 80 s medidos num laco sem cadencia propria, e inscreve-la era
+  programar o reboot a meio da entrega da prova.
+
+  **O numero (60 s) e o que este item tem de perigoso.** Piso: 21 s, o maior
+  bloqueio LEGITIMO ja medido no laco (2026-08-02, 16:30-17:30, contra 5,00 s de
+  mediana no resto do dia — e recuperou sozinho sem perder uma linha). Causa:
+  `CONFIG_FATFS_TIMEOUT_MS`=10000, uma ou duas expiracoes do mutex de volume com
+  dois donos do cartao. 60 s = 6 x esse timeout, **39 s de folga (2,9x)** sobre o
+  pior caso medido. **Nao baixar sem repetir a medicao da cadencia com o FTP a
+  servir um RETR grande em simultaneo.**
+
+  Prova no ARTEFATO, nao no menuconfig: `.pio/build/coletor/config/sdkconfig.h`
+  da `CONFIG_ESP_TASK_WDT_PANIC 1` / `TIMEOUT_S 60`, e o
+  `esp_task_wdt_config_t` que o `main_task` passa ao `esp_task_wdt_init` esta em
+  rodata `0x3c187b04` do `firmware.elf`: `60 ea 00 00` = 60000 ms e
+  `01 00 00 00` = `trigger_panic`. A armadilha do `sdkconfig.coletor` foi tratada
+  apagando-o e reconstruindo — o `diff` contra o anterior da EXATAMENTE as quatro
+  linhas do WDT e mais nada, o que tambem prova que nao havia nada de
+  nao-versionado la dentro.
+
+  **FALTA GRAVAR.** Nenhuma placa foi tocada (COM3 em soak, COM9 em producao).
+  Ate gravar, isto e um binario, nao um comportamento.
+
+- [ ] **Sem particao de coredump, o watchdog APAGA a prova que ele proprio
+  provoca.** A causa raiz do congelamento continua desconhecida; a partir de
+  agora a placa reinicia em 60 s e leva com ela o estado das tarefas no instante
+  da falha. Avaliado e NAO feito (nao se mexe em tabela de particoes sem o
+  Afonso): a flash e de **16 MB** e as particoes acabam em `0x420000`, portanto
+  ha **~11,9 MB livres** — uma `coredump` de 64 kB entra DEPOIS da `factory`, sem
+  mover `nvs` (0x9000) nem `phy_init` nem `factory` um unico byte. Risco para a
+  chave EC: **nenhum por construcao**, exatamente porque nada se move; o risco
+  que sobra e o de sempre, alguem correr `esptool erase_flash` a mao.
+  Hoje: `CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=1`.
 
 **Nota separada:** o Pi (`.211`) caiu no meio disto e **continua fora** mesmo com
 o coletor de volta. E outro problema, nao este.
@@ -413,12 +449,20 @@ caminho todo por ligar. O coletor grava (quando grava) e fica com o arquivo.
 
 ### `arranques.txt` nao serve de historico (2026-08-01)
 
-- [ ] **Carimbar o arranque com hora e motivo do reset.** Hoje sao 55 linhas
-  identicas `coletor arrancou` (`src/app/main.c:67`): nao dizem quando, nem
-  porque, nem distinguem um `POWERON` de um panico. Para o que o comentario diz
-  que ele existe — "historico de reinicios quando o coletor estiver em campo" —
-  falta-lhe tudo menos a contagem. O `esp_reset_reason()` e o relogio ja estao
-  a mao nesse ponto do arranque.
+- [x] **Carimbar o arranque com hora e motivo do reset** — FEITO 2026-08-02. A
+  linha passou a ser `<hora ou uptime=Nms> | coletor arrancou | reset=TASK_WDT(6)`,
+  com o separador ` | ` do `eventos.log` e o vocabulario do `prev_reset=POWERON(1)`
+  do FITADIGITAL. Depois de um reboot pelo watchdog o cartao **diz** TASK_WDT em
+  vez de deixar silencio.
+  O nome sai do `motivo_reset_nome()` (`src/app/motivo_reset.c`), C puro e
+  testado no host (`test_motivo_reset`, 5 casos) — recebe `int` em vez de
+  `esp_reset_reason_t` so para nao arrastar o IDF e poder correr no `env:native`.
+  **A HORA quase nunca vai la estar, e esta certo:** a escrita corre antes do
+  `wifi_iniciar()`/`relogio_iniciar()`, esta placa nao tem RTC com bateria e o
+  NTP e assincrono — cai sempre no `uptime=`, que e o mesmo `ms=684` do
+  `boot.log` do projeto irmao. O numero do motivo vai ao lado do nome
+  (`?(37)` se o IDF alargar o enum) porque sem ele um motivo novo era
+  indiagnosticavel a partir do cartao.
 
 ### `mtime` do FAT: dois arquivos do mesmo minuto com 3 h de diferenca (2026-08-01)
 
