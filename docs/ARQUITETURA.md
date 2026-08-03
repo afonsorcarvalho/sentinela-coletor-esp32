@@ -240,6 +240,24 @@ ciclo real quando o barramento está mudo). Cada volta:
    por esse número que o Odoo vê o drift entre desejada e aplicada. Leva
    também a folga de pilha da tarefa, de modo que a margem se mede sozinha em
    vez de depender de uma medição avulsa.
+
+   **E leva os MÍNIMOS de heap** (`heap_int_min_b`, `heap_dma_min_b`) — não os
+   livres — *acrescentado em 2026-08-02, depois de um congelamento de 38 h que
+   não se conseguiu diagnosticar*. O mínimo é monótono desde o arranque:
+   **cada amostra já carrega a pior hora vivida**, e é a série deles ao longo
+   dos dias que forma a curva. O livre de um instante, num payload retido que
+   só guarda a última amostra, não diz nada. Duas grandezas e não quatro
+   porque cada chave nova é contrato que o Hub e a SPA carregam para sempre;
+   o teto conhecido está escrito no `mqtt_payload.h` — se um soak mostrar
+   patamar, é aí que se acrescenta o livre, não antes.
+
+5b. Escreve os **quatro** números da heap no `eventos.log` a cada
+   `HEAP_LOG_US` (5 min). O log técnico não é contrato de ninguém, portanto
+   leva livre e mínimo das duas. Existe **em paralelo** ao MQTT porque as duas
+   saídas falham em situações diferentes: no incidente de 2026-08-02 o MQTT
+   calou-se às 17:04 e o cartão continuou a aceitar linhas até às 18:45. A
+   conta do intervalo (288 linhas/dia, ~22 KB/dia, teto de 256 KB rodado em
+   11 dias) está no comentário do `HEAP_LOG_US`.
 6. Sonda presença do SD a cada `SD_VERIFICA_US` (5 s reais, medidos em
    microssegundos) via `armazenamento_reavaliar()`.
 7. Atualiza aviso de "sem cartão" (UI + buzzer) todo ciclo, não só na
@@ -287,8 +305,13 @@ encontrado em revisão ou na bancada:
   com 16 canais o teto de 99 partes queimava em ~7 voltas e o coletor voltava a
   emudecer — o defeito que a regra acima existe para fechar, por porta nova.
   `s_recuperou_nesta_volta` limita a uma; a segunda entrada larga e sai.
-- **`eventos_registrar` só nas transições.** São dois `fopen` num cartão cujo CS
-  mora atrás do expansor I2C. Nunca por leitura.
+- **`eventos_registrar` nas transições e num prazo próprio — nunca por leitura.**
+  São dois `fopen` num cartão cujo CS mora atrás do expansor I2C. A regra
+  original era "só nas transições"; em 2026-08-02 abriu-se **uma** exceção, a
+  linha de heap de 5 em 5 minutos, e ela é a exceção precisamente porque tem
+  prazo próprio e ritmo de diagnóstico, não de coleta. Chamar isto a cada
+  leitura seriam 34 560 pares de `fopen` por dia no mesmo cartão que grava a
+  prova.
 
 Tudo isto corre na **tarefa de coleta**, e tem de continuar assim — mas a razão
 mudou na T12. **Já não é o barramento**: o `sd.c` passou a serializá-lo, e é
