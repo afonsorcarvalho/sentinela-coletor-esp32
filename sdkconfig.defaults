@@ -158,3 +158,17 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
 # esta a fazer mais nada de util.
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
+
+# COREDUMP PARA A FLASH, acrescentado em 2026-08-02 no mesmo folego que o
+# watchdog acima — e por causa dele.
+#
+# O watchdog apaga a prova que ele proprio provoca: reinicia em 60 s e leva o
+# estado das tarefas junto. Sem um lugar onde o por, tinhamos trocado "congelou
+# por horas" por "reinicia, causa desconhecida para sempre" — e a causa do
+# congelamento de 2026-08-02 as 18:45:29 continua por explicar.
+#
+# A particao vive em 0x420000, DEPOIS da `factory`, e as tres que ja existiam
+# nao se movem um unico byte. E essa a condicao inteira da seguranca: regravar
+# a tabela nao toca na `nvs` (0x9000, 64K) onde vive a chave privada EC, que
+# nao se recupera. Ver o comentario no partitions.csv.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y

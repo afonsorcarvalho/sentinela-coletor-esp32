@@ -12,7 +12,21 @@
 # EC (T7), o PIN de provisionamento e a config aplicada (T11). Aumentar mais
 # tarde obrigaria a apagar o que la estivesse — e a chave privada nao se recupera.
 #
+# coredump acrescentada em 2026-08-02, DEPOIS da `factory` e de proposito: as
+# tres particoes acima nao se movem um unico byte, portanto regravar esta tabela
+# nao toca na `nvs` onde vive a chave privada EC. Essa e a condicao inteira da
+# seguranca desta mudanca — quem a editar tem de manter a `nvs` em 0x9000 com
+# 0x10000, ou obriga a re-enrolar o coletor no Odoo.
+#
+# Existe porque o watchdog (T15) apaga a prova que ele proprio provoca: reinicia
+# em 60 s e leva o estado das tarefas junto. Sem coredump trocavamos "congelou
+# por horas" por "reinicia, causa desconhecida para sempre" — e a causa do
+# congelamento de 2026-08-02 as 18:45:29 continua por explicar.
+#
+# 64 KB chegam para o estado das tarefas desta aplicacao. Sobram ~11,7 MB.
+#
 # Name,     Type, SubType,  Offset,   Size
 nvs,        data, nvs,      0x9000,   0x10000
 phy_init,   data, phy,      0x19000,  0x1000
 factory,    app,  factory,  0x20000,  0x400000
+coredump,   data, coredump, 0x420000, 0x10000
