@@ -5,6 +5,58 @@ Design: [docs_sentinela/2-DESIGN.md](docs_sentinela/2-DESIGN.md) · Handoff: [do
 
 ## Em curso
 
+### `ftpd.c`: RETR/LIST presos quando o CONTROLO morre a meio (2026-08-04)
+
+Retomando o "cliente a desistir a meio de um RETR" que a T12 nunca tinha
+testado (ver "O FTP para de transferir..." abaixo). Diagnosticado ontem a
+noite: `comando_retr`/`comando_listar` so notam que o Hub sumiu quando o
+`send` no socket de DADOS falha. Um par que continue a aceitar bytes
+devagar no canal de dados, mesmo com o CONTROLO morto (RST ou FIN), prende
+a sessao para sempre — e o `421` a quem chega a seguir deixa de ser
+passageiro.
+
+- [x] **Fix aplicado em `src/rede/ftpd.c`**: `ctrl_caiu()`. **Nao usa
+  `select`** — a primeira versao usava (mesmo padrao do `drenar_extra`), e a
+  bancada mostrou 500 chamadas seguidas sem UM evento sequer, mesmo muito
+  depois do RST. A pista era falsa: o RST nunca tinha saido a serio (ver
+  ferramenta de prova, abaixo) — mas a versao final ficou melhor mesmo assim,
+  e sem depender de o `select` deste lwip propagar estado de ligacao morta.
+  Poe o socket sem-bloqueio SO PARA A CHAMADA e pergunta directo por um
+  `recv(MSG_PEEK)`: `EWOULDBLOCK` e vivo, `0` e FIN, outro erro (`ECONNRESET`)
+  e a queda. Chamada a par do `drenar_extra()` nos dois loops de
+  transferencia (RETR e LIST). Compila limpo (`pio run -e coletor`).
+  **Ainda nao commitado.**
+- [x] **Gravado nas duas placas** (2026-08-04): COM9 e COM3 (N4 fora durante
+  a gravacao, reposto a seguir — precisou de tres tentativas por COM3 ter
+  ficado presa a meio de duas gravacoes anteriores, resolvido so ao tirar o
+  USB da tomada e repor, [[gravacao-interrompida-so-sai-com-tomada]]), as
+  duas em `0x00020000`, hash verificado.
+- [x] **Ferramenta de prova nova**: `tools/ftp_prova_ctrl_rst.py` — RETR de
+  proposito, RST no controlo a meio (SO_LINGER a zero, sem QUIT), confere
+  que o servidor fecha os dados poucos segundos depois (nao so no fim do
+  ficheiro nem no timeout de inactividade de 60 s) e que uma ligacao nova
+  logo a seguir leva `220`, nao `421`. **Armadilha propria encontrada e
+  corrigida**: o `ftplib` guarda um `makefile()` sobre o MESMO socket
+  (`f.file`, usado para ler as respostas de controlo) — o Python conta
+  referencias por baixo, e fechar so `f.sock` NAO fecha o descritor a serio
+  enquanto `f.file` continuar vivo. As duas primeiras rondas de teste
+  "falharam" (2 MB entregues depois do "RST") porque nenhum RST tinha saido
+  para a rede — nao era o firmware. So depois de fechar os dois (`f.file` E
+  `f.sock`) e que a prova passou a valer alguma coisa.
+- [x] **Confirmado em hardware** (2026-08-04), `192.168.0.197`
+  (`COL-ESP32-01`, a da COM3 — confirmado pelo nome dos ficheiros e por
+  `.parcial` de hoje com leituras `ok` reais, N4 ligado): `tools/ftp_prova_ctrl_rst.py`
+  passa — dados fecham em 0.0 s depois do RST, sessao nova aceite em 0.0 s
+  (antes: `421 Too many connections` preso).
+- [ ] **A da COM9 (`COL-ESP32-02`) nao apareceu num varrimento a
+  `192.168.0.0/24` porta 21**, antes nem depois de gravar. Gravada por USB na
+  mesma (a gravacao nao precisa de rede); falta so confirmar que ela sobe
+  Wi-Fi e correr a mesma prova.
+- [ ] **O IP do coletor nao aparece em lado nenhum da interface** — nem na
+  tela, nem em log facil de achar sem varrer a rede porta a porta. Vale um
+  campo no `sentinela/status/coletor/<id>` (que ja e retido) ou na propria
+  UI, para nao repetir este varrimento da proxima vez.
+
 ### T12 — Servidor FTP read-only (2026-07-31, ramo `feat/ftpd-read-only`)
 
 Plano expandido em

@@ -12,9 +12,11 @@
  * "estado partilhado com o gancho" mais abaixo. Ler isso antes de mexer.
  */
 #include <dirent.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -300,6 +302,35 @@ static void drenar_extra(void) {
 }
 
 /*
+ * Nao bloqueante: verdadeiro so se o CONTROLO morreu (FIN ordeiro ou RST),
+ * nunca por haver dados a espera nele — o cliente FTP nao manda comando novo
+ * a meio de um RETR/LIST, portanto "ha algo para ler" so acontece quando esse
+ * algo e o fim da ligacao.
+ *
+ * Sem isto, um RETR/LIST so nota que o Hub sumiu quando o `send` no socket de
+ * DADOS falhar — e se o par continuar a aceitar bytes devagar (Wi-Fi ruim,
+ * cliente pendurado) esse `send` nunca falha, a sessao nunca acaba, e o 421
+ * aos que chegam a seguir vira permanente em vez de passageiro.
+ *
+ * Sem `select`, de proposito: poe-se o socket sem-bloqueio SO PARA ESTA
+ * CHAMADA e pergunta-se directo por um `recv(MSG_PEEK)` — sem dado nenhum
+ * devolve `EWOULDBLOCK` (vivo, silencioso — o normal a meio de um RETR); 0 e
+ * FIN; erro a serio (por exemplo `ECONNRESET`) e a queda que se anda a
+ * procurar. Mesma forma da pergunta, sem depender de o `select` propagar
+ * estado de ligacao morta em vez de so "ha dado novo".
+ */
+static int ctrl_caiu(int ctrl) {
+    int on = 1;
+    ioctl(ctrl, FIONBIO, &on);
+    char pico;
+    int n = recv(ctrl, &pico, 1, MSG_PEEK);
+    int falhou = n < 0 && errno != EWOULDBLOCK && errno != EAGAIN;
+    int off = 0;
+    ioctl(ctrl, FIONBIO, &off);
+    return n == 0 || falhou;
+}
+
+/*
  * Aceita a ligacao de dados do PASV. Devolve o socket ligado, ou -1.
  *
  * CONSOME SEMPRE o `*dados`: fecha-o e poe-no a -1 em TODOS os caminhos de
@@ -489,6 +520,7 @@ static void comando_listar(int ctrl, int *dados, const char *caminho, int so_nom
         if (enviar_tudo(c, s_linha_lst, bytes) != 0) { erro = 1; break; }
         /* Uma segunda ligacao nao espera pelo fim da listagem. */
         drenar_extra();
+        if (ctrl_caiu(ctrl)) { erro = 1; break; }
     }
     close(c);
     fechar_directorio();
@@ -536,6 +568,7 @@ static void comando_retr(int ctrl, int *dados, const char *caminho) {
         vTaskDelay(1);
         /* Um download grande nao pode deixar o proximo cliente pendurado. */
         drenar_extra();
+        if (ctrl_caiu(ctrl)) { erro = 1; break; }
     }
     close(c);
     fechar_leitura();
